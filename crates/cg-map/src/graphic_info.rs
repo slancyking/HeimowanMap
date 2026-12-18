@@ -100,7 +100,7 @@ impl GraphicCatalog {
         bytes: &[u8],
         include: impl Fn(i32) -> bool,
     ) {
-        for record in bytes.chunks_exact(RECORD_SIZE) {
+        for record in bytes.as_chunks::<RECORD_SIZE>().0 {
             if let Some(map_id) = map_id(record) {
                 if include(map_id) {
                     // The client loads GraphicInfo files in a fixed order and the
