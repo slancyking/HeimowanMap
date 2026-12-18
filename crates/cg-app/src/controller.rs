@@ -1978,6 +1978,7 @@ mod tests {
         );
         assert_eq!(None, controller.status_error);
 
+        std::thread::sleep(Duration::from_millis(25));
         write_test_map(&full, 3, 1, &[0xC000, 0xC000, 0xC000]);
         controller.refresh_loaded_map_if_changed(relative);
 
