@@ -8,4 +8,7 @@
 - Runtime integration is read-only: no process memory writes, DLL injection,
   remote threads, game function calls, input automation, or packet modification.
 - The product name, icon, theme, and interface are original to this project.
+- The application icon is deterministically drawn by
+  `tools/generate-app-icon.ps1` and embedded into release executables from
+  `assets/app-icon.png`.
 

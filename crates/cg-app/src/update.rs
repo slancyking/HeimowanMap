@@ -9,6 +9,9 @@ const MANIFEST_URL: &str =
     "https://github.com/slancyking/HeimowanMap/releases/latest/download/latest.json";
 const RELEASE_PREFIX: &str = "https://github.com/slancyking/HeimowanMap/releases/download/";
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct UpdateManifest {
     pub version: String,
@@ -125,7 +128,7 @@ impl UpdateManager {
 }
 
 fn fetch_manifest() -> Result<UpdateManifest, String> {
-    let output = Command::new("curl.exe")
+    let output = hidden_command("curl.exe")
         .args([
             "-fsSL",
             "--connect-timeout",
@@ -177,7 +180,7 @@ fn download_and_prepare(manifest: &UpdateManifest) -> Result<(PathBuf, PathBuf),
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).map_err(|error| format!("无法创建更新目录：{error}"))?;
     let zip = root.join(&manifest.asset.name);
-    let status = Command::new("curl.exe")
+    let status = hidden_command("curl.exe")
         .args([
             "-fsSL",
             "--connect-timeout",
@@ -200,7 +203,7 @@ fn download_and_prepare(manifest: &UpdateManifest) -> Result<(PathBuf, PathBuf),
     }
     let extract = root.join("extract");
     fs::create_dir_all(&extract).map_err(|error| error.to_string())?;
-    let status = Command::new("tar.exe")
+    let status = hidden_command("tar.exe")
         .args(["-xf"])
         .arg(&zip)
         .arg("-C")
@@ -220,7 +223,7 @@ fn launch_replacement(script: &Path, new_exe: &Path) -> bool {
     let Ok(current) = std::env::current_exe() else {
         return false;
     };
-    Command::new("powershell.exe")
+    hidden_command("powershell.exe")
         .args([
             "-NoProfile",
             "-ExecutionPolicy",
@@ -239,7 +242,7 @@ fn launch_replacement(script: &Path, new_exe: &Path) -> bool {
 }
 
 fn hash_file(path: &Path) -> Result<String, String> {
-    let output = Command::new("powershell.exe")
+    let output = hidden_command("powershell.exe")
         .args([
             "-NoProfile",
             "-Command",
@@ -260,6 +263,16 @@ fn update_dir() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
         .join("HeimowanMap")
         .join("update")
+}
+
+fn hidden_command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
 }
 
 pub fn is_newer(current: &str, candidate: &str) -> bool {

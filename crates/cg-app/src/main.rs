@@ -12,6 +12,8 @@ use eframe::egui::{self, pos2, ViewportBuilder, ViewportCommand, WindowLevel};
 use eframe::App;
 use std::time::Duration;
 
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon.png");
+
 struct DesktopApp {
     controller: AppController,
     presentation: cg_ui::app::MapperUi,
@@ -95,6 +97,9 @@ fn main() -> eframe::Result {
     let mut viewport = ViewportBuilder::default()
         .with_title(initial_title.clone())
         .with_min_inner_size([920.0, 620.0]);
+    let icon = eframe::icon_data::from_png_bytes(APP_ICON_PNG)
+        .expect("the embedded application icon must be a valid PNG");
+    viewport = viewport.with_icon(icon);
     if let Some(bounds) = saved_bounds {
         viewport = viewport
             .with_inner_size([bounds.width as f32, bounds.height as f32])

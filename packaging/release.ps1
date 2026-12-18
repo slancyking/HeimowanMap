@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.2.0"
+    [string]$Version = "0.2.1"
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,6 +10,7 @@ try {
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace --offline
     cargo build --release --target x86_64-pc-windows-msvc --offline
+    cargo run --release --package embed-icon --offline -- target\x86_64-pc-windows-msvc\release\cg-app.exe assets\app-icon.png
 
     $stage = Join-Path $root "dist\staging"
     $dist = Join-Path $root "dist"
