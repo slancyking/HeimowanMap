@@ -1020,6 +1020,21 @@ impl MapperUi {
                     );
                     return;
                 };
+                let badge_label = self.t("当前地图");
+                let unnamed_map = self.t("地图名未识别");
+                let badge_name = if view.map_name.trim().is_empty() {
+                    unnamed_map.as_str()
+                } else {
+                    view.map_name.trim()
+                };
+                let badge_text_width = current_map_badge_text_width(canvas.width());
+                let badge_rect = current_map_badge_rect(
+                    &painter,
+                    canvas,
+                    badge_text_width,
+                    &badge_label,
+                    badge_name,
+                );
                 self.ensure_texture(&ctx, scene);
                 let nearby_guidance = if view.stair_guidance {
                     nearby_exit_guidance(view.player, &scene.stairs, &scene.teleports).filter(
@@ -1047,8 +1062,16 @@ impl MapperUi {
                 };
                 let guidance_rect = nearby_guidance.map(|_| {
                     let width = (canvas.width() - 24.0).clamp(260.0, 460.0);
-                    Rect::from_center_size(
-                        pos2(canvas.center().x, canvas.top() + 28.0),
+                    let default_top = canvas.top() + 8.0;
+                    let badge_overlaps = canvas.center().x - width * 0.5 < badge_rect.right() + 8.0
+                        && default_top < badge_rect.bottom() + 8.0;
+                    let top = if badge_overlaps {
+                        badge_rect.bottom() + 8.0
+                    } else {
+                        default_top
+                    };
+                    Rect::from_min_size(
+                        pos2(canvas.center().x - width * 0.5, top),
                         vec2(width, 40.0),
                     )
                 });
@@ -1057,6 +1080,10 @@ impl MapperUi {
                         .hover_pos()
                         .is_some_and(|pointer| rect.contains(pointer))
                 });
+                let pointer_on_map_name = response
+                    .hover_pos()
+                    .is_some_and(|pointer| badge_rect.contains(pointer));
+                let pointer_on_map_chrome = pointer_on_guidance || pointer_on_map_name;
                 if pointer_on_guidance && !guidance_is_route {
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -1160,10 +1187,10 @@ impl MapperUi {
                     painter.add(Shape::mesh(mesh));
                 }
 
-                if let Some(hover) = response
-                    .hover_pos()
-                    .filter(|pointer| !guidance_rect.is_some_and(|rect| rect.contains(*pointer)))
-                {
+                if let Some(hover) = response.hover_pos().filter(|pointer| {
+                    !pointer_on_map_chrome
+                        && !guidance_rect.is_some_and(|rect| rect.contains(*pointer))
+                }) {
                     let map_position = isometric_inverse(hover - origin, cw, ch);
                     let east = map_position.x.floor() as i32;
                     let south = map_position.y.floor() as i32;
@@ -1175,7 +1202,7 @@ impl MapperUi {
                 } else {
                     self.hover_cell = None;
                 }
-                if response.double_clicked() && !pointer_on_guidance {
+                if response.double_clicked() && !pointer_on_map_chrome {
                     if let Some(cell) = self.hover_cell {
                         actions.push(UiAction::Navigate(cell));
                     }
@@ -1316,6 +1343,14 @@ impl MapperUi {
                     );
                     painter.circle_stroke(target, 12.0 + phase * 5.0, Stroke::new(2.5, color));
                 }
+                paint_current_map_badge(
+                    &painter,
+                    badge_rect,
+                    badge_text_width,
+                    &badge_label,
+                    badge_name,
+                    theme,
+                );
                 if let (Some(cursor), Some(cell)) = (response.hover_pos(), self.hover_cell) {
                     let hover_radius = 14.0_f32.max(10.0 + self.zoom * 2.0);
                     let hovering_annotation = view
@@ -2155,6 +2190,98 @@ pub(crate) fn hover_tooltip_rect(cursor: Pos2, size: Vec2, canvas: Rect) -> Rect
     Rect::from_min_size(min, size)
 }
 
+fn current_map_badge_text_width(canvas_width: f32) -> f32 {
+    (canvas_width * 0.42).clamp(110.0, 320.0)
+}
+
+fn current_map_badge_size(label_size: Vec2, name_size: Vec2, canvas_width: f32) -> Vec2 {
+    let width = (label_size.x.max(name_size.x) + 50.0).min((canvas_width - 24.0).max(120.0));
+    let height = (10.0 + label_size.y + 2.0 + name_size.y + 10.0).max(52.0);
+    vec2(width, height)
+}
+
+fn current_map_badge_rect(
+    painter: &egui::Painter,
+    canvas: Rect,
+    text_width: f32,
+    label: &str,
+    name: &str,
+) -> Rect {
+    let label_galley = painter.layout(
+        label.to_owned(),
+        egui::FontId::proportional(11.5),
+        Color32::WHITE,
+        text_width,
+    );
+    let name_galley = painter.layout(
+        name.to_owned(),
+        egui::FontId::proportional(17.0),
+        Color32::WHITE,
+        text_width,
+    );
+    let size = current_map_badge_size(label_galley.size(), name_galley.size(), canvas.width());
+    Rect::from_min_size(canvas.left_top() + vec2(12.0, 12.0), size)
+}
+
+fn paint_current_map_badge(
+    painter: &egui::Painter,
+    rect: Rect,
+    text_width: f32,
+    label: &str,
+    name: &str,
+    theme: &Theme,
+) {
+    painter.rect_filled(
+        rect.translate(vec2(0.0, 2.0)),
+        9.0,
+        Color32::from_black_alpha(55),
+    );
+    painter.rect_filled(
+        rect,
+        9.0,
+        Color32::from_rgba_unmultiplied(theme.panel.r(), theme.panel.g(), theme.panel.b(), 238),
+    );
+    painter.rect_stroke(
+        rect,
+        9.0,
+        Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(
+                theme.selection.r(),
+                theme.selection.g(),
+                theme.selection.b(),
+                185,
+            ),
+        ),
+        egui::StrokeKind::Inside,
+    );
+    let dot_center = pos2(rect.left() + 17.0, rect.top() + 20.0);
+    painter.circle_filled(dot_center, 4.2, theme.selection);
+    painter.circle_stroke(dot_center, 6.2, Stroke::new(1.0, theme.muted));
+
+    let label_galley = painter.layout(
+        label.to_owned(),
+        egui::FontId::proportional(11.5),
+        theme.muted,
+        text_width,
+    );
+    let label_pos = pos2(rect.left() + 32.0, rect.top() + 8.0);
+    let label_height = label_galley.size().y;
+    painter.galley(label_pos, label_galley, theme.muted);
+
+    let name_galley = painter.layout(
+        name.to_owned(),
+        egui::FontId::proportional(17.0),
+        theme.text,
+        text_width,
+    );
+    painter.galley(
+        pos2(rect.left() + 32.0, label_pos.y + label_height + 2.0),
+        name_galley,
+        theme.text,
+    );
+}
+
 fn point_label(view: &ViewModel, cell: Cell, text: &str) -> String {
     match view.player {
         Some(player) if player == cell => format!("●  {text}  {}", format_cell(cell)),
@@ -2171,6 +2298,16 @@ fn point_label(view: &ViewModel, cell: Cell, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_map_badge_wraps_within_a_narrow_canvas() {
+        assert!((current_map_badge_text_width(320.0) - 134.4).abs() < 0.01);
+        assert_eq!(current_map_badge_text_width(1200.0), 320.0);
+
+        let size = current_map_badge_size(vec2(46.0, 13.0), vec2(134.0, 40.0), 320.0);
+        assert_eq!(size, vec2(184.0, 75.0));
+        assert!(12.0 + size.x <= 320.0 - 12.0);
+    }
 
     #[test]
     fn isometric_fit_shows_the_entire_map_at_one_hundred_percent() {
