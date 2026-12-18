@@ -5,6 +5,7 @@ mod game_text;
 mod local_maps;
 mod map_package;
 mod map_source;
+mod update;
 
 use controller::AppController;
 use eframe::egui::{self, pos2, ViewportBuilder, ViewportCommand, WindowLevel};
@@ -32,6 +33,10 @@ impl DesktopApp {
 impl App for DesktopApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.controller.poll_if_due();
+        if self.controller.exit_requested() {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
         ctx.request_repaint_after(Duration::from_millis(if self.controller.is_running() {
             50
         } else {

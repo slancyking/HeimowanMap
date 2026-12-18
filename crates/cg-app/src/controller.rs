@@ -1,5 +1,6 @@
 use crate::game_text::{display_text, display_ui_text};
 use crate::local_maps::{gathering_points, GatheringNavError, GuideState};
+use crate::update::UpdateManager;
 use cg_clues::chat_log::ChatLogReader;
 use cg_clues::{find_farthest_excluding_arrival, ClueCache};
 use cg_core::{Cell, CollisionMode};
@@ -73,6 +74,7 @@ pub struct AppController {
     title_drop_started: Option<Instant>,
     scene_revision: u64,
     guide: GuideState,
+    update: UpdateManager,
 }
 
 impl AppController {
@@ -131,6 +133,8 @@ impl AppController {
         let windows = list_game_windows();
         let selected_process_id = windows.first().map(|window| window.process_id);
         let guide = GuideState::load(app_data.join("HeimowanMap"));
+        let mut update = UpdateManager::new(env!("CARGO_PKG_VERSION"));
+        update.check_async();
         Self {
             settings_store,
             settings,
@@ -158,10 +162,12 @@ impl AppController {
             title_drop_started: None,
             scene_revision: 0,
             guide,
+            update,
         }
     }
 
     pub fn poll_if_due(&mut self) {
+        self.update.poll();
         let now = Instant::now();
         if !self.tracker.is_running() {
             let refresh_due = self
@@ -186,6 +192,10 @@ impl AppController {
 
     pub fn is_running(&self) -> bool {
         self.tracker.is_running()
+    }
+
+    pub fn exit_requested(&self) -> bool {
+        self.update.exit_requested()
     }
 
     pub fn apply(&mut self, action: UiAction) {
@@ -266,6 +276,12 @@ impl AppController {
                     }
                 }
                 self.save_settings();
+            }
+            UiAction::CheckForUpdates => {
+                self.update.check_async();
+            }
+            UiAction::InstallUpdate => {
+                self.update.install_available();
             }
             UiAction::SetDarkMode(dark) => {
                 self.settings.dark_mode = dark;
@@ -779,6 +795,8 @@ impl AppController {
             annotation_visibility,
             map_annotations,
             live_annotations,
+            update_status: self.ui_text(&self.update.status_text()),
+            update_can_install: self.update.can_install(),
         }
     }
 
@@ -1298,6 +1316,7 @@ mod tests {
             title_drop_started: None,
             scene_revision: 0,
             guide: GuideState::load(temp.path().join("guide")),
+            update: UpdateManager::new("test"),
         };
         let map = MapData {
             width: 4,

@@ -211,6 +211,8 @@ pub struct ViewModel {
     pub annotation_visibility: AnnotationVisibility,
     pub map_annotations: Vec<AnnotationView>,
     pub live_annotations: Vec<AnnotationView>,
+    pub update_status: String,
+    pub update_can_install: bool,
 }
 
 impl ViewModel {
@@ -271,6 +273,8 @@ pub enum UiAction {
     },
     DeleteAnnotation(String),
     SetAnnotationVisible(AnnotationKind, bool),
+    CheckForUpdates,
+    InstallUpdate,
     SetGatheringOpen(bool),
     SetGatheringSkill(GatheringSkill),
     SelectGatheringItem(Option<String>),

@@ -1676,6 +1676,21 @@ impl MapperUi {
             RichText::new(self.t("只控制主地图是否叠加；地图库中仍会显示全部个人标注。")).small(),
         );
         ui.add_space(8.0);
+        ui.separator();
+        ui.label(RichText::new(self.t("软件更新")).strong());
+        ui.label(view.update_status.as_str());
+        ui.horizontal(|ui| {
+            if ui.button(self.t("检查 GitHub 更新")).clicked() {
+                actions.push(UiAction::CheckForUpdates);
+            }
+            if view.update_can_install && ui.button(self.t("下载并更新")).clicked() {
+                actions.push(UiAction::InstallUpdate);
+            }
+        });
+        ui.label(
+            RichText::new(self.t("更新只替换程序，不会删除设置、标注或本机地图资料。")).small(),
+        );
+        ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button(self.t("取消")).clicked() {
                 self.modal = None;
