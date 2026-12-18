@@ -1,0 +1,2306 @@
+//! Original egui presentation layer.
+
+use crate::icon_cache::GatheringIconCache;
+use crate::map_view::{
+    annotation_color, annotation_glyph, annotation_kind_label, paint_annotation_marker,
+    MapLibraryUi,
+};
+use crate::theme::Theme;
+use crate::view_model::{
+    direction_arrow, ConnectionStatus, GatheringItemView, GatheringLocationView,
+    GatheringPointView, MapScene, StairPoint, UiAction, ViewModel,
+};
+use cg_clues::parse_coordinate;
+use cg_core::chinese::{ui_text, ChineseScript};
+use cg_core::Cell;
+use cg_guide::{AnnotationKind, CoordinatePrecision, GatheringSkill, MarkerOrigin};
+use cg_map::MarkerKind;
+use eframe::egui::{
+    self, pos2, vec2, Align2, Color32, FontData, FontDefinitions, FontFamily, Id, Key, Pos2, Rect,
+    RichText, Sense, Shape, Stroke, TextureHandle, TextureOptions, Vec2,
+};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Modal {
+    Coordinate,
+    Guide,
+    About,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RightTab {
+    All,
+    Stairs,
+    Teleports,
+    Npcs,
+    Clues,
+    Annotations,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RightKind {
+    Stair,
+    Teleport,
+    Npc,
+    Clue,
+    Annotation(AnnotationKind),
+}
+
+struct RightEntry {
+    kind: RightKind,
+    key: String,
+    label: String,
+    cell: Cell,
+    note: String,
+}
+
+const NEARBY_STAIR_RADIUS: i32 = 8;
+const NEARBY_TELEPORT_RADIUS: i32 = 6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GuidanceKind {
+    Stair(MarkerKind),
+    Teleport,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NearbyGuidance {
+    cell: Cell,
+    kind: GuidanceKind,
+    distance: i32,
+    arrow: &'static str,
+}
+
+impl NearbyGuidance {
+    fn key(self) -> String {
+        match self.kind {
+            GuidanceKind::Stair(_) => {
+                format!("stair:{}:{}", self.cell.east, self.cell.south)
+            }
+            GuidanceKind::Teleport => {
+                format!("teleport:{}:{}", self.cell.east, self.cell.south)
+            }
+        }
+    }
+
+    fn marker_name(self) -> &'static str {
+        match self.kind {
+            GuidanceKind::Stair(kind) => marker_name(kind),
+            GuidanceKind::Teleport => marker_name(MarkerKind::Teleport),
+        }
+    }
+}
+
+pub struct MapperUi {
+    modal: Option<Modal>,
+    right_tab: RightTab,
+    right_filter: String,
+    coordinate_input: String,
+    coordinate_error: Option<String>,
+    settings_dir: String,
+    texture: Option<(u64, TextureHandle)>,
+    zoom: f32,
+    scene_key: Option<String>,
+    center: Pos2,
+    manual_pan: bool,
+    last_player: Option<Cell>,
+    last_dark_mode: Option<bool>,
+    blink_epoch: Instant,
+    show_left: bool,
+    show_right: bool,
+    hover_cell: Option<Cell>,
+    guide_section: usize,
+    script: ChineseScript,
+    gathering_filter: String,
+    annotation_filter: Option<AnnotationKind>,
+    library_view: MapLibraryUi,
+    gathering_icons: GatheringIconCache,
+}
+
+impl Default for MapperUi {
+    fn default() -> Self {
+        Self {
+            modal: None,
+            right_tab: RightTab::All,
+            right_filter: String::new(),
+            coordinate_input: String::new(),
+            coordinate_error: None,
+            settings_dir: String::new(),
+            texture: None,
+            zoom: 1.0,
+            scene_key: None,
+            center: Pos2::ZERO,
+            manual_pan: false,
+            last_player: None,
+            last_dark_mode: None,
+            blink_epoch: Instant::now(),
+            show_left: true,
+            show_right: true,
+            hover_cell: None,
+            guide_section: 0,
+            script: ChineseScript::Traditional,
+            gathering_filter: String::new(),
+            annotation_filter: None,
+            library_view: MapLibraryUi::default(),
+            gathering_icons: GatheringIconCache::default(),
+        }
+    }
+}
+
+impl MapperUi {
+    fn t(&self, text: &str) -> String {
+        ui_text(text, self.script)
+    }
+
+    pub fn install_fonts(ctx: &egui::Context) {
+        let candidates = [
+            r"C:\Windows\Fonts\msyh.ttc",
+            r"C:\Windows\Fonts\msyh.ttf",
+            r"C:\Windows\Fonts\simsun.ttc",
+            r"C:\Windows\Fonts\simhei.ttf",
+        ];
+        let Some(bytes) = candidates.iter().find_map(|path| std::fs::read(path).ok()) else {
+            return;
+        };
+        let mut fonts = FontDefinitions::default();
+        fonts.font_data.insert(
+            "heimowan-cjk".to_owned(),
+            Arc::new(FontData::from_owned(bytes)),
+        );
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            fonts
+                .families
+                .entry(family)
+                .or_default()
+                .insert(0, "heimowan-cjk".to_owned());
+        }
+        ctx.set_fonts(fonts);
+    }
+
+    pub fn show(&mut self, root_ui: &mut egui::Ui, view: &ViewModel) -> Vec<UiAction> {
+        let ctx = root_ui.ctx().clone();
+        self.script = view.chinese_script;
+        let theme = Theme::for_dark_mode(view.dark_mode);
+        if self.last_dark_mode != Some(view.dark_mode) {
+            theme.apply(&ctx);
+            self.last_dark_mode = Some(view.dark_mode);
+        }
+
+        let mut actions = Vec::new();
+        self.synchronize_scene(view);
+        self.handle_shortcuts(&ctx, view, &mut actions);
+        self.top_bar(root_ui, view, &theme, &mut actions);
+        self.bottom_bar(root_ui, view, &theme, &mut actions);
+        let width = ctx.content_rect().width();
+        if width >= 1040.0 {
+            self.right_side(root_ui, view, &theme, &mut actions);
+        }
+        if width >= 820.0 && self.show_left {
+            self.left_side(root_ui, view, &theme, &mut actions);
+        }
+        self.central_map(root_ui, view, &theme, &mut actions);
+        if width < 1040.0 && self.show_right {
+            self.right_bottom(root_ui, view, &theme, &mut actions);
+        }
+        self.modals(&ctx, view, &mut actions);
+        self.library_view.show(root_ui, view, &mut actions);
+
+        if view.follow_player
+            || view.connection == ConnectionStatus::WaitingForLogin
+            || matches!(view.connection, ConnectionStatus::Error(_))
+        {
+            ctx.request_repaint_after(Duration::from_millis(40));
+        }
+        if actions
+            .iter()
+            .any(|action| matches!(action, UiAction::SetChineseScript(_)))
+        {
+            ctx.request_repaint();
+        }
+        actions
+    }
+
+    fn synchronize_scene(&mut self, view: &ViewModel) {
+        let Some(scene) = view.scene.as_ref() else {
+            self.scene_key = None;
+            self.texture = None;
+            self.last_player = None;
+            return;
+        };
+        if self.scene_key.as_deref() != Some(scene.key.as_str()) {
+            self.scene_key = Some(scene.key.clone());
+            self.texture = None;
+            self.right_tab = RightTab::All;
+            self.annotation_filter = None;
+            self.right_filter.clear();
+            self.zoom = view.zoom.clamp(1.0, 16.0);
+            self.manual_pan = false;
+            let map_center = pos2(
+                scene.pixels.width as f32 * 0.5,
+                scene.pixels.height as f32 * 0.5,
+            );
+            self.center = if self.zoom <= 1.001 {
+                map_center
+            } else {
+                view.player
+                    .map(|cell| pos2(cell.east as f32 + 0.5, cell.south as f32 + 0.5))
+                    .unwrap_or(map_center)
+            };
+        }
+        if self.last_player != view.player {
+            self.last_player = view.player;
+            if view.follow_player {
+                self.manual_pan = false;
+            }
+        }
+    }
+
+    fn handle_shortcuts(
+        &mut self,
+        ctx: &egui::Context,
+        view: &ViewModel,
+        actions: &mut Vec<UiAction>,
+    ) {
+        let coordinate_shortcut =
+            ctx.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, Key::Q));
+        if coordinate_shortcut {
+            self.coordinate_input.clear();
+            self.coordinate_error = None;
+            self.modal = Some(Modal::Coordinate);
+        }
+        if ctx.input(|input| input.key_pressed(Key::Escape)) {
+            if self.modal.is_some() {
+                self.modal = None;
+            } else if view.selected_cell.is_some() {
+                actions.push(UiAction::CancelNavigation);
+            }
+        }
+    }
+
+    fn top_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &ViewModel,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+    ) {
+        egui::Panel::top("top-bar")
+            .exact_size(58.0)
+            .frame(egui::Frame::new().fill(theme.surface).inner_margin(10.0))
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        RichText::new(self.t("黑魔丸地图助手"))
+                            .strong()
+                            .size(18.0)
+                            .color(theme.accent),
+                    );
+                    ui.separator();
+
+                    let selected_text = view
+                        .selected_process_id
+                        .and_then(|pid| {
+                            view.windows
+                                .iter()
+                                .find(|window| window.process_id == pid)
+                                .map(|window| window.display.clone())
+                        })
+                        .unwrap_or_else(|| self.t("选择游戏窗口"));
+                    let window_selection = ui.add_enabled_ui(!view.detection_running, |ui| {
+                        egui::ComboBox::from_id_salt("window-selector")
+                            .width(240.0)
+                            .selected_text(selected_text)
+                            .show_ui(ui, |ui| {
+                                for window in &view.windows {
+                                    if ui
+                                        .selectable_label(
+                                            view.selected_process_id == Some(window.process_id),
+                                            &window.display,
+                                        )
+                                        .clicked()
+                                    {
+                                        actions.push(UiAction::SelectWindow(window.process_id));
+                                    }
+                                }
+                            });
+                    });
+                    if view.detection_running {
+                        window_selection
+                            .response
+                            .on_hover_text(self.t("停止检测后才能切换游戏窗口"));
+                    }
+
+                    let (dot, color) = match &view.connection {
+                        ConnectionStatus::Online => ("●", theme.clue),
+                        ConnectionStatus::WaitingForLogin => ("◌", theme.selection),
+                        ConnectionStatus::Stopped => ("○", theme.muted),
+                        ConnectionStatus::Error(_) => ("!", theme.route_unknown),
+                    };
+                    ui.label(RichText::new(dot).color(color).strong());
+                    ui.label(view.status_text());
+                    if ui
+                        .selectable_label(view.gathering.open, self.t("采集"))
+                        .on_hover_text(self.t("按技能和等级查找采集物"))
+                        .clicked()
+                    {
+                        actions.push(UiAction::SetGatheringOpen(!view.gathering.open));
+                    }
+                    if ui
+                        .button(match view.chinese_script {
+                            ChineseScript::Traditional => "地圖庫",
+                            ChineseScript::Simplified => "地图库",
+                        })
+                        .on_hover_text(self.t("不需要开始游戏即可查看固定地图"))
+                        .clicked()
+                    {
+                        actions.push(UiAction::OpenLibrary);
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("⚙").on_hover_text(self.t("设置")).clicked() {
+                            self.settings_dir = view.cg_dir.clone().unwrap_or_default();
+                            self.modal = Some(Modal::Settings);
+                        }
+                        let theme_toggle_hint = if view.dark_mode {
+                            self.t("当前为夜间模式，点击切换日间模式")
+                        } else {
+                            self.t("当前为日间模式，点击切换夜间模式")
+                        };
+                        if theme_toggle_button(ui, theme, view.dark_mode)
+                            .on_hover_text(theme_toggle_hint)
+                            .clicked()
+                        {
+                            actions.push(UiAction::SetDarkMode(!view.dark_mode));
+                        }
+                        if ui.selectable_label(view.top_most, self.t("置顶")).clicked() {
+                            actions.push(UiAction::SetTopMost(!view.top_most));
+                        }
+
+                        if view.detection_running {
+                            if ui.button(self.t("■ 停止")).clicked() {
+                                actions.push(UiAction::Stop);
+                            }
+                        } else {
+                            let enabled = view.selected_process_id.is_some();
+                            if ui
+                                .add_enabled(enabled, egui::Button::new(self.t("▶ 开始")))
+                                .clicked()
+                            {
+                                if let Some(pid) = view.selected_process_id {
+                                    actions.push(UiAction::Start(pid));
+                                }
+                            }
+                        }
+                    });
+                });
+            });
+    }
+
+    fn left_side(
+        &mut self,
+        root_ui: &mut egui::Ui,
+        view: &ViewModel,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+    ) {
+        egui::Panel::left("left-tools")
+            .exact_size(190.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(theme.panel).inner_margin(12.0))
+            .show(root_ui, |ui| {
+                ui.heading(self.t("探索工具"));
+                ui.add_space(4.0);
+                if ui
+                    .add_sized(
+                        [160.0, 34.0],
+                        egui::Button::new(self.t("⌖ 坐标定位  Ctrl+Q")),
+                    )
+                    .clicked()
+                {
+                    self.coordinate_input.clear();
+                    self.coordinate_error = None;
+                    self.modal = Some(Modal::Coordinate);
+                }
+                ui.add_space(8.0);
+                let mut npc = view.npc_visible;
+                if ui.checkbox(&mut npc, self.t("显示 NPC")).changed() {
+                    actions.push(UiAction::SetNpcVisible(npc));
+                }
+                let mut follow = view.follow_player;
+                if ui.checkbox(&mut follow, self.t("跟随角色")).changed() {
+                    actions.push(UiAction::SetFollow(follow));
+                }
+                let mut stair_guidance = view.stair_guidance;
+                if ui
+                    .checkbox(&mut stair_guidance, self.t("楼梯方向提示"))
+                    .on_hover_text(self.t("靠近楼梯时显示大方向箭头、剩余格数和一键导航提示"))
+                    .changed()
+                {
+                    actions.push(UiAction::SetStairGuidance(stair_guidance));
+                }
+                ui.add_space(16.0);
+                ui.label(RichText::new(self.t("图例")).strong());
+                legend_row(ui, &self.t("可通行"), theme.walkable);
+                legend_row(ui, &self.t("不可通行"), theme.wall);
+                legend_row(ui, &self.t("墙体内部"), theme.wall_interior);
+                legend_row(ui, &self.t("未探索"), theme.unexplored);
+                legend_row(ui, &self.t("楼梯 / 出口"), theme.selection);
+                legend_row(ui, &self.t("传送点"), theme.teleport);
+                legend_row(ui, "NPC", theme.npc);
+                legend_row(ui, &self.t("道具坐标"), theme.clue);
+                ui.add_space(12.0);
+                ui.separator();
+                ui.label(
+                    RichText::new(self.t("只读游戏数据\n不注入、不写内存、不自动操作"))
+                        .small()
+                        .color(theme.muted),
+                );
+            });
+    }
+
+    fn right_side(
+        &mut self,
+        root_ui: &mut egui::Ui,
+        view: &ViewModel,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+    ) {
+        egui::Panel::right("right-info")
+            .exact_size(282.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(theme.panel).inner_margin(12.0))
+            .show(root_ui, |ui| {
+                self.right_content(ui, view, theme, actions);
+            });
+    }
+
+    fn right_bottom(
+        &mut self,
+        root_ui: &mut egui::Ui,
+        view: &ViewModel,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+    ) {
+        egui::Panel::bottom("right-drawer")
+            .exact_size(180.0)
+            .frame(egui::Frame::new().fill(theme.panel).inner_margin(10.0))
+            .show(root_ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(self.t("地图信息")).strong());
+                    if ui
+                        .button(self.t(if self.show_right { "收起" } else { "展开" }))
+                        .clicked()
+                    {
+                        self.show_right = !self.show_right;
+                    }
+                });
+                if self.show_right {
+                    egui::ScrollArea::both().show(ui, |ui| {
+                        self.right_content(ui, view, theme, actions);
+                    });
+                }
+            });
+    }
+
+    fn right_content(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &ViewModel,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+    ) {
+        if view.gathering.open {
+            self.gathering_content(ui, view, theme, actions);
+            return;
+        }
+        ui.heading(self.t("地图标记"));
+        let Some(scene) = view.scene.as_ref() else {
+            ui.label(RichText::new(self.t("等待读取地图…")).color(theme.muted));
+            return;
+        };
+
+        let all_title = self.t("全部");
+        let stairs_label = self.t("楼梯 / 出口");
+        let teleports_label = self.t("传送点");
+        let clues_label = self.t("道具坐标");
+        let annotations_label = self.t("用户标注");
+        let annotation_count = view.map_annotations.len();
+        let all_count = scene.stairs.len()
+            + scene.teleports.len()
+            + scene.npcs.len()
+            + scene.clues.len()
+            + annotation_count;
+        let all_tab = format!("{all_title} {all_count}");
+        let stairs_tab = format!("{stairs_label} {}", scene.stairs.len());
+        let teleports_tab = format!("{teleports_label} {}", scene.teleports.len());
+        let npcs_tab = format!("NPC {}", scene.npcs.len());
+        let clues_tab = format!("{clues_label} {}", scene.clues.len());
+        let annotations_tab = format!("{annotations_label} {annotation_count}");
+        ui.horizontal_wrapped(|ui| {
+            tab_button(ui, &mut self.right_tab, RightTab::All, &all_tab);
+            tab_button(ui, &mut self.right_tab, RightTab::Stairs, &stairs_tab);
+            tab_button(ui, &mut self.right_tab, RightTab::Teleports, &teleports_tab);
+            tab_button(ui, &mut self.right_tab, RightTab::Npcs, &npcs_tab);
+            tab_button(ui, &mut self.right_tab, RightTab::Clues, &clues_tab);
+            tab_button(
+                ui,
+                &mut self.right_tab,
+                RightTab::Annotations,
+                &annotations_tab,
+            );
+        });
+        ui.separator();
+
+        if self.right_tab == RightTab::Annotations {
+            ui.horizontal_wrapped(|ui| {
+                let all_label = self.t(&format!("全部 {annotation_count}"));
+                if ui
+                    .selectable_label(self.annotation_filter.is_none(), all_label)
+                    .clicked()
+                {
+                    self.annotation_filter = None;
+                }
+                for kind in AnnotationKind::ALL {
+                    let count = view
+                        .map_annotations
+                        .iter()
+                        .filter(|annotation| annotation.kind == kind)
+                        .count();
+                    let label = format!(
+                        "{} {count}",
+                        self.t(match kind {
+                            AnnotationKind::Npc => "NPC",
+                            AnnotationKind::Gathering => "采集",
+                            AnnotationKind::LevelOneMonster => "1 等怪物",
+                            AnnotationKind::SpecialEvent => "特殊事件",
+                        })
+                    );
+                    if ui
+                        .selectable_label(self.annotation_filter == Some(kind), label)
+                        .clicked()
+                    {
+                        self.annotation_filter = Some(kind);
+                    }
+                }
+            });
+            ui.separator();
+        }
+
+        let search_hint = self.t("搜索名称或坐标");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.right_filter)
+                .hint_text(search_hint)
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(4.0);
+
+        let mut entries = Vec::with_capacity(all_count);
+        for point in &scene.stairs {
+            entries.push(RightEntry {
+                kind: RightKind::Stair,
+                key: format!("stair:{}:{}", point.cell.east, point.cell.south),
+                label: point_label(view, point.cell, &self.t(marker_name(point.kind))),
+                cell: point.cell,
+                note: String::new(),
+            });
+        }
+        let teleport_text = self.t("◆ 传送点");
+        for cell in &scene.teleports {
+            entries.push(RightEntry {
+                kind: RightKind::Teleport,
+                key: format!("teleport:{}:{}", cell.east, cell.south),
+                label: point_label(view, *cell, &teleport_text),
+                cell: *cell,
+                note: String::new(),
+            });
+        }
+        for npc in &scene.npcs {
+            entries.push(RightEntry {
+                kind: RightKind::Npc,
+                key: npc.key.clone(),
+                label: point_label(view, npc.cell, &format!("● {}", npc.name)),
+                cell: npc.cell,
+                note: String::new(),
+            });
+        }
+        for clue in &scene.clues {
+            entries.push(RightEntry {
+                kind: RightKind::Clue,
+                key: clue.key.clone(),
+                label: point_label(view, clue.cell, &format!("♦ {}", clue.name)),
+                cell: clue.cell,
+                note: String::new(),
+            });
+        }
+        for annotation in &view.map_annotations {
+            entries.push(RightEntry {
+                kind: RightKind::Annotation(annotation.kind),
+                key: annotation.id.clone(),
+                label: point_label(
+                    view,
+                    annotation.cell,
+                    &format!("{} {}", annotation_glyph(annotation.kind), annotation.name),
+                ),
+                cell: annotation.cell,
+                note: annotation.note.clone(),
+            });
+        }
+
+        let selected_tab = self.right_tab;
+        entries.retain(|entry| match selected_tab {
+            RightTab::All => true,
+            RightTab::Stairs => entry.kind == RightKind::Stair,
+            RightTab::Teleports => entry.kind == RightKind::Teleport,
+            RightTab::Npcs => entry.kind == RightKind::Npc,
+            RightTab::Clues => entry.kind == RightKind::Clue,
+            RightTab::Annotations => matches!(entry.kind, RightKind::Annotation(_)),
+        });
+        if selected_tab == RightTab::Annotations {
+            if let Some(kind) = self.annotation_filter {
+                entries.retain(|entry| entry.kind == RightKind::Annotation(kind));
+            }
+        }
+        entries.retain(|entry| matches_right_filter(entry, &self.right_filter));
+        sort_right_entries(&mut entries, view.player);
+
+        let list_height = (ui.available_height() - 120.0).max(160.0);
+        egui::ScrollArea::vertical()
+            .max_height(list_height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if entries.is_empty() {
+                    ui.label(RichText::new(self.t("没有匹配的坐标")).color(theme.muted));
+                }
+                for entry in &entries {
+                    let accent = match entry.kind {
+                        RightKind::Stair => theme.selection,
+                        RightKind::Teleport => theme.teleport,
+                        RightKind::Npc => theme.npc,
+                        RightKind::Clue => theme.clue,
+                        RightKind::Annotation(kind) => annotation_color(kind),
+                    };
+                    item_button(ui, view, entry, accent, theme, actions);
+                    if !entry.note.is_empty() {
+                        ui.label(
+                            RichText::new(format!("　{}：{}", self.t("备注"), entry.note))
+                                .size(14.0)
+                                .color(theme.text.gamma_multiply(if theme.dark {
+                                    0.80
+                                } else {
+                                    0.78
+                                })),
+                        );
+                        ui.add_space(2.0);
+                    }
+                }
+            });
+        ui.separator();
+        ui.label(RichText::new(self.t("路线摘要")).strong());
+        if let Some(route) = &view.route {
+            ui.label(self.t(&format!(
+                "目标 {} · {} 步{}",
+                format_cell(route.target),
+                route.path.len().saturating_sub(1),
+                if route.uses_unknown {
+                    " · 经过未知区域"
+                } else if route.approximate {
+                    " · 模糊方向"
+                } else {
+                    ""
+                }
+            )));
+            if route.uses_unknown {
+                ui.label(
+                    RichText::new(self.t("路线经过未探明区域，已用红色虚线提示"))
+                        .color(theme.route_unknown),
+                );
+            }
+        } else {
+            ui.label(
+                RichText::new(self.t("在列表选择项目，或双击地图 / 输入坐标")).color(theme.muted),
+            );
+        }
+    }
+
+    fn gathering_content(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &ViewModel,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+    ) {
+        ui.horizontal(|ui| {
+            ui.heading(self.t("采集资料"));
+            if ui.small_button(self.t("返回地图标记")).clicked() {
+                actions.push(UiAction::SetGatheringOpen(false));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (skill, label) in [
+                (GatheringSkill::Mining, "挖掘"),
+                (GatheringSkill::Hunting, "狩猎"),
+                (GatheringSkill::Logging, "伐木"),
+                (GatheringSkill::Cutting, "剪取"),
+            ] {
+                if ui
+                    .selectable_label(view.gathering.skill == skill, self.t(label))
+                    .clicked()
+                {
+                    actions.push(UiAction::SetGatheringSkill(skill));
+                }
+            }
+        });
+        ui.separator();
+        let gathering_hint = self.t("搜索采集物或等级");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.gathering_filter)
+                .hint_text(gathering_hint)
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(3.0);
+        if let Some(message) = &view.gathering.message {
+            ui.label(RichText::new(message).color(theme.route_unknown));
+        }
+        if !view.gathering_visible {
+            ui.label(
+                RichText::new(self.t("采集坐标显示已关闭，可在设置中开启。"))
+                    .small()
+                    .color(theme.muted),
+            );
+        }
+
+        let filter = normalize_filter_text(&self.gathering_filter);
+        let mut entries: Vec<&GatheringItemView> =
+            view.gathering
+                .items
+                .iter()
+                .filter(|item| {
+                    filter.is_empty()
+                        || normalize_filter_text(&item.name).contains(&filter)
+                        || item.level.to_string() == filter
+                        || item.locations.iter().any(|location| {
+                            normalize_filter_text(&location.map_name).contains(&filter)
+                        })
+                })
+                .collect();
+        entries.sort_by(|left, right| {
+            (left.level, left.name.as_str(), left.id.as_str()).cmp(&(
+                right.level,
+                right.name.as_str(),
+                right.id.as_str(),
+            ))
+        });
+        let has_entries = !entries.is_empty();
+
+        let list_height = (ui.available_height() - 70.0).max(180.0);
+        egui::ScrollArea::vertical()
+            .max_height(list_height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let mut previous_level = None;
+                for item in entries {
+                    if previous_level != Some(item.level) {
+                        previous_level = Some(item.level);
+                        ui.add_space(5.0);
+                        ui.label(
+                            RichText::new(self.t(&format!("等级 {}", item.level)))
+                                .strong()
+                                .color(theme.muted),
+                        );
+                    }
+                    let current_count = item
+                        .locations
+                        .iter()
+                        .filter(|location| location.is_current_map)
+                        .count();
+                    let color = Color32::from_rgb(item.color[0], item.color[1], item.color[2]);
+                    let symbol = item
+                        .name
+                        .chars()
+                        .find(|value| !value.is_whitespace())
+                        .unwrap_or('◆');
+                    let selected =
+                        view.gathering.selected_item.as_deref() == Some(item.id.as_str());
+                    let special = if item.special {
+                        format!(" · {}", self.t("特殊任务"))
+                    } else {
+                        String::new()
+                    };
+                    let count = if current_count > 0 {
+                        format!(" · {}", self.t(&format!("本图 {current_count}")))
+                    } else if item.locations.is_empty() {
+                        format!(" · {}", self.t("暂无精确位置"))
+                    } else {
+                        format!(" · {}", self.t(&format!("{} 处", item.locations.len())))
+                    };
+                    let label =
+                        RichText::new(format!("◆ {symbol}  {}{special}  {count}", item.name));
+                    let response = ui
+                        .add_sized(
+                            [ui.available_width(), 30.0],
+                            egui::Button::new(label.color(if selected {
+                                theme.text
+                            } else {
+                                color
+                            }))
+                            .selected(selected),
+                        )
+                        .on_hover_text(self.t(if item.special {
+                            "特殊任务道具；按地点说明查看，不当作普通采集点"
+                        } else {
+                            "单击展开或收起位置"
+                        }));
+                    if response.clicked() {
+                        actions.push(UiAction::SelectGatheringItem(Some(item.id.clone())));
+                    }
+                    if selected {
+                        self.gathering_locations(ui, item, theme, actions);
+                    }
+                }
+                if view.gathering.items.is_empty() {
+                    ui.label(RichText::new(self.t("没有可用的采集资料")).color(theme.muted));
+                } else if !has_entries {
+                    ui.label(RichText::new(self.t("没有匹配的采集物")).color(theme.muted));
+                }
+            });
+    }
+
+    fn gathering_locations(
+        &mut self,
+        ui: &mut egui::Ui,
+        item: &GatheringItemView,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+    ) {
+        ui.indent(format!("gather-{}", item.id), |ui| {
+            if item.locations.is_empty() {
+                ui.label(
+                    RichText::new(self.t("这张资料包还没有可核对的位置，暂不绘制地图标记。"))
+                        .small()
+                        .color(theme.muted),
+                );
+            }
+            for location in &item.locations {
+                let current = location.is_current_map;
+                let coordinate = match (location.east, location.south) {
+                    (Some(east), Some(south)) => format!("({east},{south})"),
+                    _ => self.t("无精确格子"),
+                };
+                let precision = match location.precision {
+                    CoordinatePrecision::Exact => String::new(),
+                    CoordinatePrecision::Nearby => self.t("附近 · "),
+                    CoordinatePrecision::Area => self.t("范围资料 · "),
+                };
+                let current_label = if current {
+                    format!("{} · ", self.t("当前地图"))
+                } else {
+                    String::new()
+                };
+                let origin = if location.origin == MarkerOrigin::Personal {
+                    self.t("我的")
+                } else {
+                    self.t("内置")
+                };
+                let text = format!(
+                    "{current_label}{} {precision}{coordinate} [{origin}]",
+                    location.map_name
+                );
+                let mut label = RichText::new(text).small();
+                if current && location.can_navigate {
+                    label = label.color(theme.accent);
+                } else if location.precision != CoordinatePrecision::Exact {
+                    label = label.color(theme.muted);
+                }
+                let response = ui
+                    .add(egui::Button::new(label).frame(false))
+                    .on_hover_text(self.t(if current && location.can_navigate {
+                        "双击设为导航目标"
+                    } else if location.can_navigate {
+                        "当前位置不在这张地图，可双击查看说明"
+                    } else {
+                        "该资料不能直接导航"
+                    }));
+                if response.double_clicked() {
+                    actions.push(UiAction::NavigateGathering {
+                        location_id: location.id.clone(),
+                    });
+                }
+                self.gathering_location_detail(ui, location, theme);
+            }
+        });
+    }
+
+    fn gathering_location_detail(
+        &self,
+        ui: &mut egui::Ui,
+        location: &GatheringLocationView,
+        theme: &Theme,
+    ) {
+        if !location.place.is_empty() && location.place != location.map_name {
+            ui.label(
+                RichText::new(format!("  {}", location.place))
+                    .small()
+                    .color(theme.muted),
+            );
+        }
+        if !location.note.is_empty() {
+            ui.label(
+                RichText::new(format!("  {}", location.note))
+                    .small()
+                    .color(theme.muted),
+            );
+        }
+    }
+
+    fn central_map(
+        &mut self,
+        root_ui: &mut egui::Ui,
+        view: &ViewModel,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+    ) {
+        let ctx = root_ui.ctx().clone();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme.surface))
+            .show(root_ui, |ui| {
+                if view.scene.is_some() {
+                    ui.horizontal(|ui| {
+                        if ui.button("−").clicked() {
+                            self.zoom = (self.zoom / 1.25).max(1.0);
+                            actions.push(UiAction::SetZoom(self.zoom));
+                        }
+                        ui.label(format!("{:.0}%", self.zoom * 100.0));
+                        if ui.button("+").clicked() {
+                            self.zoom = (self.zoom * 1.25).min(16.0);
+                            actions.push(UiAction::SetZoom(self.zoom));
+                        }
+                        if ui.button("100%").clicked() {
+                            self.zoom = 1.0;
+                            actions.push(UiAction::SetZoom(1.0));
+                        }
+                        if ui
+                            .add_enabled(
+                                view.player.is_some(),
+                                egui::Button::new(self.t("居中角色")),
+                            )
+                            .on_hover_text(self.t("将地图重新居中到角色"))
+                            .clicked()
+                        {
+                            if let Some(player) = view.player {
+                                self.center =
+                                    pos2(player.east as f32 + 0.5, player.south as f32 + 0.5);
+                                self.manual_pan = false;
+                            }
+                        }
+                    });
+                }
+                let available = ui.available_size();
+                let (canvas, response) = ui.allocate_exact_size(
+                    available.max(vec2(320.0, 240.0)),
+                    Sense::click_and_drag(),
+                );
+                let painter = ui.painter_at(canvas);
+                let Some(scene) = view.scene.as_ref() else {
+                    painter.rect_filled(canvas, 10.0, theme.panel);
+                    painter.text(
+                        canvas.center(),
+                        Align2::CENTER_CENTER,
+                        match &view.connection {
+                            ConnectionStatus::Stopped => self.t("选择游戏窗口并点击“开始”"),
+                            ConnectionStatus::WaitingForLogin => self.t("等待角色登入…"),
+                            ConnectionStatus::Error(message) => message.clone(),
+                            ConnectionStatus::Online => self.t("正在读取地图…"),
+                        },
+                        egui::FontId::proportional(17.0),
+                        theme.muted,
+                    );
+                    return;
+                };
+                self.ensure_texture(&ctx, scene);
+                let nearby_guidance = if view.stair_guidance {
+                    nearby_exit_guidance(view.player, &scene.stairs, &scene.teleports).filter(
+                        |guidance| {
+                            view.route
+                                .as_ref()
+                                .is_none_or(|route| route.target == guidance.cell)
+                        },
+                    )
+                } else {
+                    None
+                };
+                let guidance_is_route = nearby_guidance.is_some_and(|guidance| {
+                    view.route
+                        .as_ref()
+                        .is_some_and(|route| route.target == guidance.cell)
+                });
+                let guidance_remaining = if guidance_is_route {
+                    view.route
+                        .as_ref()
+                        .map(|route| route.path.len().saturating_sub(1) as i32)
+                        .unwrap_or(0)
+                } else {
+                    nearby_guidance.map_or(0, |guidance| guidance.distance)
+                };
+                let guidance_rect = nearby_guidance.map(|_| {
+                    let width = (canvas.width() - 24.0).clamp(260.0, 460.0);
+                    Rect::from_center_size(
+                        pos2(canvas.center().x, canvas.top() + 28.0),
+                        vec2(width, 40.0),
+                    )
+                });
+                let pointer_on_guidance = guidance_rect.is_some_and(|rect| {
+                    response
+                        .hover_pos()
+                        .is_some_and(|pointer| rect.contains(pointer))
+                });
+                if pointer_on_guidance && !guidance_is_route {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if response.clicked() && pointer_on_guidance && !guidance_is_route {
+                    if let Some(guidance) = nearby_guidance {
+                        actions.push(UiAction::SelectItem {
+                            key: guidance.key(),
+                            cell: guidance.cell,
+                        });
+                    }
+                }
+
+                let map_size = vec2(scene.pixels.width as f32, scene.pixels.height as f32);
+                let map_center = pos2(map_size.x * 0.5, map_size.y * 0.5);
+                let (base_cw, base_ch) = fit_isometric_cells(map_size, canvas.size());
+                let mut cw = base_cw * self.zoom;
+                let mut ch = base_ch * self.zoom;
+                if response.hovered() && !pointer_on_guidance {
+                    let wheel_steps = ui.input(|input| {
+                        input
+                            .events
+                            .iter()
+                            .filter_map(|event| match event {
+                                egui::Event::MouseWheel { unit, delta, .. } => Some(match unit {
+                                    egui::MouseWheelUnit::Line => delta.y,
+                                    egui::MouseWheelUnit::Point => delta.y / 40.0,
+                                    egui::MouseWheelUnit::Page => delta.y * 10.0,
+                                }),
+                                _ => None,
+                            })
+                            .sum::<f32>()
+                    });
+                    if wheel_steps.abs() > f32::EPSILON {
+                        let new_zoom = (self.zoom * 1.25_f32.powf(wheel_steps)).clamp(1.0, 16.0);
+                        if (new_zoom - self.zoom).abs() > f32::EPSILON {
+                            if let Some(cursor) = response.hover_pos() {
+                                self.center = center_after_cursor_zoom(
+                                    self.center,
+                                    canvas.center(),
+                                    cursor,
+                                    base_cw,
+                                    base_ch,
+                                    self.zoom,
+                                    new_zoom,
+                                );
+                            }
+                            self.zoom = new_zoom;
+                            cw = base_cw * new_zoom;
+                            ch = base_ch * new_zoom;
+                            if new_zoom <= 1.001 {
+                                self.center = map_center;
+                                self.manual_pan = false;
+                            } else {
+                                self.manual_pan = true;
+                            }
+                            actions.push(UiAction::SetZoom(new_zoom));
+                        }
+                    }
+                }
+                if let Some(player) = view.player {
+                    if self.zoom <= 1.001 {
+                        self.center = map_center;
+                    } else if view.follow_player && !self.manual_pan {
+                        let target = pos2(player.east as f32 + 0.5, player.south as f32 + 0.5);
+                        self.center = self.center.lerp(target, 0.36);
+                    }
+                }
+                if response.dragged() && !pointer_on_guidance {
+                    self.manual_pan = true;
+                    let delta = isometric_inverse(response.drag_delta(), cw, ch);
+                    self.center -= delta;
+                }
+                let origin = canvas.center() - isometric_raw(self.center.x, self.center.y, cw, ch);
+                if let Some((_, texture)) = &self.texture {
+                    let map_width = scene.pixels.width as f32;
+                    let map_height = scene.pixels.height as f32;
+                    let corners = [
+                        (origin + isometric_raw(0.0, 0.0, cw, ch), pos2(0.0, 0.0)),
+                        (
+                            origin + isometric_raw(map_width, 0.0, cw, ch),
+                            pos2(1.0, 0.0),
+                        ),
+                        (
+                            origin + isometric_raw(map_width, map_height, cw, ch),
+                            pos2(1.0, 1.0),
+                        ),
+                        (
+                            origin + isometric_raw(0.0, map_height, cw, ch),
+                            pos2(0.0, 1.0),
+                        ),
+                    ];
+                    let mut mesh = egui::Mesh::with_texture(texture.id());
+                    for (position, uv) in corners {
+                        mesh.vertices.push(egui::epaint::Vertex {
+                            pos: position,
+                            uv,
+                            color: Color32::WHITE,
+                        });
+                    }
+                    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+                    painter.add(Shape::mesh(mesh));
+                }
+
+                if let Some(hover) = response
+                    .hover_pos()
+                    .filter(|pointer| !guidance_rect.is_some_and(|rect| rect.contains(*pointer)))
+                {
+                    let map_position = isometric_inverse(hover - origin, cw, ch);
+                    let east = map_position.x.floor() as i32;
+                    let south = map_position.y.floor() as i32;
+                    self.hover_cell = (east >= 0
+                        && south >= 0
+                        && east < scene.pixels.width as i32
+                        && south < scene.pixels.height as i32)
+                        .then_some(Cell::new(east, south));
+                } else {
+                    self.hover_cell = None;
+                }
+                if response.double_clicked() && !pointer_on_guidance {
+                    if let Some(cell) = self.hover_cell {
+                        actions.push(UiAction::Navigate(cell));
+                    }
+                }
+
+                let to_screen = |cell: Cell| {
+                    origin + isometric_raw(cell.east as f32 + 0.5, cell.south as f32 + 0.5, cw, ch)
+                };
+                if let Some(route) = view.route.as_ref() {
+                    let points: Vec<Pos2> =
+                        route.path.iter().map(|cell| to_screen(*cell)).collect();
+                    if points.len() >= 2 {
+                        let color = if route.uses_unknown || route.approximate {
+                            theme.route_unknown
+                        } else {
+                            theme.route
+                        };
+                        for shape in Shape::dashed_line(&points, Stroke::new(3.0, color), 9.0, 6.0)
+                        {
+                            painter.add(shape);
+                        }
+                    }
+                }
+                for point in &scene.stairs {
+                    let center = to_screen(point.cell);
+                    painter.circle_filled(center, 5.0, theme.selection);
+                    painter.circle_stroke(center, 6.5, Stroke::new(1.5, Color32::BLACK));
+                }
+                for cell in &scene.teleports {
+                    painter.circle_filled(to_screen(*cell), 5.5, theme.teleport);
+                }
+                for (index, point) in scene.gathering.iter().enumerate() {
+                    let mut center = to_screen(point.cell);
+                    let overlap = scene
+                        .gathering
+                        .iter()
+                        .take(index)
+                        .filter(|other| other.cell == point.cell)
+                        .count();
+                    if overlap > 0 {
+                        let direction = if overlap.is_multiple_of(2) { 1.0 } else { -1.0 };
+                        center += vec2(direction * 8.0 * overlap.div_ceil(2) as f32, -7.0);
+                    }
+                    let icon_texture = point.icon_path.as_deref().and_then(|path| {
+                        self.gathering_icons
+                            .texture(&ctx, path)
+                            .map(TextureHandle::id)
+                    });
+                    paint_gathering_icon(
+                        &painter,
+                        center,
+                        point,
+                        view.gathering.selected_item.as_deref() == Some(point.item_id.as_str()),
+                        self.blink_epoch.elapsed().as_millis() / 420,
+                        icon_texture,
+                    );
+                }
+                for annotation in &view.live_annotations {
+                    paint_annotation_marker(
+                        &painter,
+                        to_screen(annotation.cell),
+                        annotation,
+                        false,
+                    );
+                }
+                if view.npc_visible {
+                    for npc in &scene.npcs {
+                        let center = to_screen(npc.cell);
+                        painter.circle_filled(center, 6.5, theme.npc);
+                        painter.circle_stroke(center, 8.0, Stroke::new(1.5, Color32::WHITE));
+                    }
+                }
+                for clue in &scene.clues {
+                    let center = to_screen(clue.cell);
+                    let points = vec![
+                        center + vec2(0.0, -7.0),
+                        center + vec2(7.0, 0.0),
+                        center + vec2(0.0, 7.0),
+                        center + vec2(-7.0, 0.0),
+                    ];
+                    painter.add(Shape::convex_polygon(
+                        points,
+                        theme.clue,
+                        Stroke::new(1.0, Color32::WHITE),
+                    ));
+                }
+                if let Some(selected) = view.selected_cell {
+                    let blink_on = (self.blink_epoch.elapsed().as_millis() / 420).is_multiple_of(2);
+                    if blink_on {
+                        painter.circle_stroke(
+                            to_screen(selected),
+                            (cw * 0.55).max(6.0),
+                            Stroke::new(3.0, theme.selection),
+                        );
+                    }
+                }
+                if let Some(player) = view.player {
+                    let center = to_screen(player);
+                    painter.circle_filled(center, 6.0, theme.accent);
+                    painter.circle_stroke(center, 9.0, Stroke::new(2.0, Color32::WHITE));
+                    painter.line_segment(
+                        [center - vec2(11.0, 0.0), center + vec2(11.0, 0.0)],
+                        Stroke::new(1.0, Color32::WHITE),
+                    );
+                    painter.line_segment(
+                        [center - vec2(0.0, 11.0), center + vec2(0.0, 11.0)],
+                        Stroke::new(1.0, Color32::WHITE),
+                    );
+                }
+                if let (Some(guidance), Some(player)) = (nearby_guidance, view.player) {
+                    let from = to_screen(player);
+                    let target = to_screen(guidance.cell);
+                    let delta = target - from;
+                    if delta.length_sq() > 4.0 {
+                        let direction = delta.normalized();
+                        let length = delta.length().clamp(34.0, 72.0);
+                        let end = from + direction * length;
+                        let perpendicular = vec2(-direction.y, direction.x);
+                        for (width, color) in [(7.0, Color32::BLACK), (3.5, theme.selection)] {
+                            painter.line_segment([from, end], Stroke::new(width, color));
+                            painter.line_segment(
+                                [end, end - direction * 11.0 + perpendicular * 6.0],
+                                Stroke::new(width, color),
+                            );
+                            painter.line_segment(
+                                [end, end - direction * 11.0 - perpendicular * 6.0],
+                                Stroke::new(width, color),
+                            );
+                        }
+                    }
+                    let phase = (self.blink_epoch.elapsed().as_secs_f32() % 1.0).min(1.0);
+                    let alpha = (210.0 * (1.0 - phase) + 55.0) as u8;
+                    let color = Color32::from_rgba_unmultiplied(
+                        theme.selection.r(),
+                        theme.selection.g(),
+                        theme.selection.b(),
+                        alpha,
+                    );
+                    painter.circle_stroke(target, 12.0 + phase * 5.0, Stroke::new(2.5, color));
+                }
+                if let (Some(cursor), Some(cell)) = (response.hover_pos(), self.hover_cell) {
+                    let hover_radius = 14.0_f32.max(10.0 + self.zoom * 2.0);
+                    let hovering_annotation = view
+                        .live_annotations
+                        .iter()
+                        .find(|annotation| to_screen(annotation.cell).distance(cursor) <= 18.0);
+                    let hovering_gathering = scene
+                        .gathering
+                        .iter()
+                        .find(|point| to_screen(point.cell).distance(cursor) <= hover_radius);
+                    let raw = if let Some(annotation) = hovering_annotation {
+                        let kind = annotation_kind_label(annotation.kind, self.script);
+                        if annotation.note.is_empty() {
+                            format!(
+                                "{kind} · {}\n东 {}, 南 {}\n备注：无",
+                                annotation.name, annotation.cell.east, annotation.cell.south
+                            )
+                        } else {
+                            format!(
+                                "{kind} · {}\n东 {}, 南 {}\n备注：{}",
+                                annotation.name,
+                                annotation.cell.east,
+                                annotation.cell.south,
+                                annotation.note
+                            )
+                        }
+                    } else {
+                        match hovering_gathering {
+                            Some(point) => format!(
+                                "{} Lv.{} · 东 {}, 南 {}",
+                                point.name, point.level, cell.east, cell.south
+                            ),
+                            None => format!("东 {}, 南 {}", cell.east, cell.south),
+                        }
+                    };
+                    let text = ui_text(&raw, view.chinese_script);
+                    let text_color = theme.text;
+                    let tooltip_size = if hovering_annotation.is_some() {
+                        14.5
+                    } else {
+                        13.5
+                    };
+                    let galley = painter.layout(
+                        text,
+                        egui::FontId::proportional(tooltip_size),
+                        text_color,
+                        320.0,
+                    );
+                    let tooltip =
+                        hover_tooltip_rect(cursor, galley.size() + vec2(14.0, 8.0), canvas);
+                    painter.rect_filled(
+                        tooltip.translate(vec2(2.0, 2.0)),
+                        5.0,
+                        Color32::from_black_alpha(45),
+                    );
+                    painter.rect_filled(tooltip, 5.0, theme.surface);
+                    painter.rect_stroke(
+                        tooltip,
+                        5.0,
+                        Stroke::new(1.0, theme.muted),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.galley(tooltip.min + vec2(7.0, 4.0), galley, text_color);
+                }
+                if let (Some(guidance), Some(rect)) = (nearby_guidance, guidance_rect) {
+                    painter.rect_filled(
+                        rect.translate(vec2(0.0, 2.0)),
+                        10.0,
+                        Color32::from_black_alpha(55),
+                    );
+                    painter.rect_filled(rect, 10.0, theme.panel);
+                    painter.rect_stroke(
+                        rect,
+                        10.0,
+                        Stroke::new(1.5, theme.selection),
+                        egui::StrokeKind::Inside,
+                    );
+                    let symbol = if guidance.distance == 0 {
+                        "✓"
+                    } else {
+                        guidance.arrow
+                    };
+                    painter.text(
+                        pos2(rect.left() + 26.0, rect.center().y),
+                        Align2::CENTER_CENTER,
+                        symbol,
+                        egui::FontId::proportional(24.0),
+                        theme.selection,
+                    );
+                    let name = self.t(guidance.marker_name());
+                    let text = if guidance.distance == 0 {
+                        self.t(&format!("{name} · 已到达"))
+                    } else if guidance_is_route {
+                        self.t(&format!("{name} · 正在导航 · 还差 {guidance_remaining} 步"))
+                    } else {
+                        self.t(&format!(
+                            "{name} · 还差 {} 格 · 点击导航",
+                            guidance.distance
+                        ))
+                    };
+                    painter.text(
+                        pos2(rect.left() + 50.0, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        text,
+                        egui::FontId::proportional(14.0),
+                        theme.text,
+                    );
+                }
+            });
+    }
+
+    fn ensure_texture(&mut self, ctx: &egui::Context, scene: &MapScene) {
+        if self
+            .texture
+            .as_ref()
+            .is_some_and(|(revision, _)| *revision == scene.revision)
+        {
+            return;
+        }
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [scene.pixels.width, scene.pixels.height],
+            &scene.pixels.rgba,
+        );
+        let texture = ctx.load_texture(
+            format!("map-{}-{}", scene.key, scene.revision),
+            image,
+            TextureOptions::NEAREST,
+        );
+        self.texture = Some((scene.revision, texture));
+    }
+
+    fn bottom_bar(
+        &mut self,
+        root_ui: &mut egui::Ui,
+        view: &ViewModel,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+    ) {
+        egui::Panel::bottom("bottom-status")
+            .exact_size(42.0)
+            .frame(egui::Frame::new().fill(theme.surface).inner_margin(9.0))
+            .show(root_ui, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(player) = view.player {
+                        ui.label(self.t(&format!("角色位置 {}", format_cell(player))));
+                    } else {
+                        ui.label(RichText::new(self.t("角色位置 --")).color(theme.muted));
+                    }
+                    if let Some(path) = &view.map_path {
+                        ui.separator();
+                        ui.label(RichText::new(path).small().color(theme.muted));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(self.t("关于")).clicked() {
+                            self.modal = Some(Modal::About);
+                        }
+                        if ui.button(self.t("支持作者")).clicked() {
+                            self.modal = Some(Modal::About);
+                        }
+                        if ui.button(self.t("使用说明")).clicked() {
+                            self.modal = Some(Modal::Guide);
+                        }
+                        if view.route.is_some() && ui.button(self.t("取消导航 Esc")).clicked() {
+                            actions.push(UiAction::CancelNavigation);
+                        }
+                    });
+                });
+                if let Some(error) = &view.status_error {
+                    ui.label(RichText::new(error).small().color(theme.route_unknown));
+                }
+            });
+    }
+
+    fn modals(&mut self, ctx: &egui::Context, view: &ViewModel, actions: &mut Vec<UiAction>) {
+        let Some(modal) = self.modal else {
+            return;
+        };
+        let mut open = true;
+        let title = self.t(match modal {
+            Modal::Coordinate => "坐标定位",
+            Modal::Guide => "使用说明",
+            Modal::About => "关于与支持",
+            Modal::Settings => "设置",
+        });
+        egui::Window::new(title)
+            .id(Id::new("heimowan-modal"))
+            .collapsible(false)
+            .resizable(modal == Modal::Guide)
+            .default_width(if modal == Modal::Guide { 560.0 } else { 430.0 })
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut open)
+            .show(ctx, |ui| match modal {
+                Modal::Coordinate => self.coordinate_modal(ui, view, actions),
+                Modal::Guide => self.guide_modal(ui),
+                Modal::About => self.about_modal(ui),
+                Modal::Settings => self.settings_modal(ui, view, actions),
+            });
+        if !open {
+            self.modal = None;
+        }
+        if ctx.input(|input| input.key_pressed(Key::Escape)) {
+            self.modal = None;
+        }
+    }
+
+    fn coordinate_modal(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &ViewModel,
+        actions: &mut Vec<UiAction>,
+    ) {
+        ui.label(
+            self.t("输入坐标，或直接粘贴一段攻略。支持“123 123”“123,123”“123，123”及全角数字。"),
+        );
+        let coordinate_hint = self.t("例如：与谷口守卫(561,387)说话");
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut self.coordinate_input)
+                .hint_text(coordinate_hint)
+                .desired_width(f32::INFINITY),
+        );
+        response.request_focus();
+        if let Some(error) = &self.coordinate_error {
+            ui.colored_label(ui.visuals().error_fg_color, self.t(error));
+        }
+        ui.add_space(8.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button(self.t("取消")).clicked() {
+                self.modal = None;
+            }
+            if ui.button(self.t("确定")).clicked()
+                || ui.input(|input| input.key_pressed(Key::Enter))
+            {
+                self.confirm_coordinate(view, actions);
+            }
+        });
+    }
+
+    fn confirm_coordinate(&mut self, view: &ViewModel, actions: &mut Vec<UiAction>) {
+        let Some(cell) = parse_coordinate(&self.coordinate_input) else {
+            self.coordinate_error = Some("请输入两个非负数".to_owned());
+            return;
+        };
+        if let Some(scene) = view.scene.as_ref() {
+            if cell.east >= scene.pixels.width as i32 || cell.south >= scene.pixels.height as i32 {
+                self.coordinate_error = Some("请输入地图范围内的坐标".to_owned());
+                return;
+            }
+        }
+        if self.zoom > 1.001 {
+            self.center = pos2(cell.east as f32 + 0.5, cell.south as f32 + 0.5);
+            self.manual_pan = true;
+        }
+        actions.push(UiAction::Navigate(cell));
+        self.modal = None;
+        self.coordinate_error = None;
+    }
+
+    fn guide_modal(&mut self, ui: &mut egui::Ui) {
+        let sections = [
+            "快速开始",
+            "导航与路线",
+            "地图库与采集",
+            "NPC 与地图标记",
+            "登出与恢复",
+            "常见问题",
+        ];
+        ui.horizontal_wrapped(|ui| {
+            for (index, title) in sections.iter().enumerate() {
+                if ui
+                    .selectable_label(self.guide_section == index, self.t(title))
+                    .clicked()
+                {
+                    self.guide_section = index;
+                }
+            }
+        });
+        ui.separator();
+        let text = match self.guide_section {
+            0 => "1. 自动发现游戏目录，也可在设置中指定 BlueCG 文件夹。\n2. 在顶部选择游戏窗口，点击“开始”。\n3. 程序只读运行中的地图与实体数据，不会操作角色。\n4. 首次进入地图时直接显示角色周围区域，走过后会补全已探明区域。",
+            1 => "• 双击地图任意格，或点击“坐标定位”（Ctrl+Q）。\n• 坐标框也能直接粘贴“NPC(561,387)说话”这类攻略片段。\n• 优先在已探明通路中选择实际距离最近的路线；只有无已探明通路时才穿越未知区域，并整条显示为红色虚线。\n• 勾选左侧“楼梯方向提示”后，靠近楼梯、洞口、传送石或传送点时会显示粗方向箭头、剩余格数和高亮圈；点击提示条可直接导航。关闭它不会影响出口、楼梯标记和原有寻路。\n• 按 Esc 取消当前导航。",
+            2 => "• “地图库”会在独立窗口打开，不需要开始检测，也不会停止实时地图。可按名称、别名、编号或采集物搜索固定地图。\n• 顶部“采集”会把右侧列表切到采集资料。选择技能、等级和物品后可查看各位置；当前地图的精确坐标可以双击导航。\n• 跨地图或“附近”“全域”等模糊位置只作说明。设置中的“显示采集坐标”控制地图上的图标。",
+            3 => "• 勾选“显示 NPC”后，运行时 map_unit 实体表中的 NPC 会以青色圆点显示。\n• 楼梯、传送点和道具坐标使用不同颜色与形状。\n• 右侧“全部”聚合所有坐标并按距角色从近到远排序，可搜索名称或坐标；再次选择同一项即可停止闪烁。",
+            4 => "登出后程序不会停止检测，而是显示“等待登入”并继续轮询。重新登入同一张地图时会保留导航目标；只有切换地图才清除旧目标。换账号后窗口下拉项会更新为新的“线路名 · 角色名”。",
+            _ => "• 无法检测：确认选择的是 BlueCG 窗口，必要时以相同权限运行本程序。\n• 地图无法读取：在设置中确认游戏目录正确。\n• 路线经过黑色区域：表示该区域尚未探明，接近后会自动更新。\n• 软件不会注入 DLL、写进程内存或调用游戏函数。",
+        };
+        ui.add_space(6.0);
+        ui.label(self.t(text));
+    }
+
+    fn about_modal(&mut self, ui: &mut egui::Ui) {
+        ui.heading(self.t("黑魔丸地图助手"));
+        ui.label(self.t("独立 Rust 重写 · 原创界面"));
+        ui.label(self.t("所有功能免费，游戏内道具仅用于自愿支持维护。"));
+        ui.separator();
+        ui.label(self.t("本项目独立实现地图解析、导航、内存只读适配与界面，并感谢原项目 WindOfNet/CgStairFinder 在地图格式和游戏数据研究方面提供的参考。"));
+        ui.label(self.t("许可证：MIT"));
+        ui.label(self.t("隐私：不上传数据，不包含遥测，只读取用户选择的游戏进程与本地文件。"));
+        ui.label(self.t("只读声明：不写进程内存、不注入 DLL、不创建远程线程、不自动操作。"));
+    }
+
+    fn settings_modal(&mut self, ui: &mut egui::Ui, view: &ViewModel, actions: &mut Vec<UiAction>) {
+        ui.label(self.t("BlueCG 游戏目录"));
+        let directory_hint = self.t(r"例如：C:\BlueCG 或 F:\BlueCG");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.settings_dir)
+                .hint_text(directory_hint)
+                .desired_width(f32::INFINITY),
+        );
+        ui.label(
+            RichText::new(
+                self.t(
+                    "设置优先保存在程序旁边，并镜像到 %APPDATA%\\HeimowanMap，便于不同版本目录继承偏好。",
+                ),
+            )
+            .small(),
+        );
+        ui.add_space(10.0);
+        let mut simplify = view.chinese_script == ChineseScript::Simplified;
+        if ui
+            .checkbox(&mut simplify, self.t("界面与游戏文字使用简体"))
+            .changed()
+        {
+            actions.push(UiAction::SetChineseScript(if simplify {
+                ChineseScript::Simplified
+            } else {
+                ChineseScript::Traditional
+            }));
+        }
+        ui.label(
+            RichText::new(self.t("切换后立即生效，无需重启；缓存仍保存游戏原始文本。")).small(),
+        );
+        ui.add_space(8.0);
+        let mut gathering_visible = view.gathering_visible;
+        if ui
+            .checkbox(&mut gathering_visible, self.t("显示采集坐标"))
+            .changed()
+        {
+            actions.push(UiAction::SetGatheringVisible(gathering_visible));
+        }
+        ui.label(
+            RichText::new(self.t("开启后按当前技能和选中的采集物，在地图上显示具体采集图标。"))
+                .small(),
+        );
+        ui.add_space(8.0);
+        ui.separator();
+        ui.label(RichText::new(self.t("主地图显示玩家标注")).strong());
+        for (kind, label) in [
+            (AnnotationKind::Npc, "NPC 标注"),
+            (AnnotationKind::Gathering, "采集标注"),
+            (AnnotationKind::LevelOneMonster, "1 等怪物标注"),
+            (AnnotationKind::SpecialEvent, "特殊事件标注"),
+        ] {
+            let mut visible = view.annotation_visibility.is_visible(kind);
+            if ui.checkbox(&mut visible, self.t(label)).changed() {
+                actions.push(UiAction::SetAnnotationVisible(kind, visible));
+            }
+        }
+        ui.label(
+            RichText::new(self.t("只控制主地图是否叠加；地图库中仍会显示全部个人标注。")).small(),
+        );
+        ui.add_space(8.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button(self.t("取消")).clicked() {
+                self.modal = None;
+            }
+            if ui.button(self.t("保存")).clicked() {
+                actions.push(UiAction::SetGameDirectory(
+                    self.settings_dir.trim().to_owned(),
+                ));
+                self.modal = None;
+            }
+        });
+    }
+}
+
+fn legend_row(ui: &mut egui::Ui, label: &str, color: Color32) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+        ui.painter().rect_filled(rect, 3.0, color);
+        ui.label(label);
+    });
+}
+
+fn theme_toggle_button(ui: &mut egui::Ui, theme: &Theme, dark_mode: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(34.0, 28.0), Sense::click());
+    let background = if response.is_pointer_button_down_on() {
+        theme.accent.gamma_multiply(0.28)
+    } else if response.hovered() {
+        theme.accent.gamma_multiply(0.18)
+    } else {
+        theme.surface
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 6.0, background);
+    let center = rect.center();
+    let icon_color = if dark_mode {
+        Color32::from_rgb(255, 207, 102)
+    } else {
+        Color32::from_rgb(225, 143, 25)
+    };
+    if dark_mode {
+        // Shift the background-colored cutout to turn the disc into a crescent moon.
+        let moon_center = center + vec2(-1.0, 0.0);
+        painter.circle_filled(moon_center, 7.2, icon_color);
+        painter.circle_filled(moon_center + vec2(4.2, -2.3), 6.2, background);
+    } else {
+        painter.circle_filled(center, 3.5, icon_color);
+        for ray in 0..8 {
+            let angle = ray as f32 * std::f32::consts::TAU / 8.0;
+            let direction = vec2(angle.cos(), angle.sin());
+            painter.line_segment(
+                [center + direction * 5.3, center + direction * 7.8],
+                Stroke::new(1.8, icon_color),
+            );
+        }
+    }
+    response
+}
+
+fn tab_button(ui: &mut egui::Ui, current: &mut RightTab, value: RightTab, text: &str) {
+    if ui.selectable_label(*current == value, text).clicked() {
+        *current = value;
+    }
+}
+
+fn kind_rank(kind: RightKind) -> u8 {
+    match kind {
+        RightKind::Stair => 0,
+        RightKind::Npc => 1,
+        RightKind::Teleport => 2,
+        RightKind::Clue => 3,
+        RightKind::Annotation(_) => 4,
+    }
+}
+
+fn sort_right_entries(entries: &mut [RightEntry], player: Option<Cell>) {
+    entries.sort_by(|left, right| {
+        let distance_order = player
+            .map(|player| {
+                let left_distance = distance_squared(player, left.cell);
+                let right_distance = distance_squared(player, right.cell);
+                left_distance.cmp(&right_distance)
+            })
+            .unwrap_or(std::cmp::Ordering::Equal);
+        distance_order
+            .then_with(|| kind_rank(left.kind).cmp(&kind_rank(right.kind)))
+            .then_with(|| left.cell.east.cmp(&right.cell.east))
+            .then_with(|| left.cell.south.cmp(&right.cell.south))
+            .then_with(|| left.label.cmp(&right.label))
+    });
+}
+
+fn distance_squared(player: Cell, cell: Cell) -> i64 {
+    let east = i64::from(cell.east) - i64::from(player.east);
+    let south = i64::from(cell.south) - i64::from(player.south);
+    east * east + south * south
+}
+
+fn chebyshev_distance(player: Cell, cell: Cell) -> i32 {
+    (cell.east - player.east)
+        .abs()
+        .max((cell.south - player.south).abs())
+}
+
+fn marker_rank(kind: MarkerKind) -> u8 {
+    match kind {
+        MarkerKind::TeleportStone => 0,
+        MarkerKind::CaveEntrance => 1,
+        MarkerKind::StairUp => 2,
+        MarkerKind::StairDown => 3,
+        MarkerKind::StairJump => 4,
+        MarkerKind::StairUnknown => 5,
+        MarkerKind::Teleport => 6,
+    }
+}
+
+fn nearby_exit_guidance(
+    player: Option<Cell>,
+    stairs: &[StairPoint],
+    teleports: &[Cell],
+) -> Option<NearbyGuidance> {
+    let player = player?;
+    let mut best_stair: Option<(i32, i64, u8, i32, i32, MarkerKind)> = None;
+    for point in stairs {
+        let distance = chebyshev_distance(player, point.cell);
+        if distance > NEARBY_STAIR_RADIUS {
+            continue;
+        }
+        let candidate = (
+            distance,
+            distance_squared(player, point.cell),
+            marker_rank(point.kind),
+            point.cell.east,
+            point.cell.south,
+            point.kind,
+        );
+        if best_stair.is_none_or(|best| {
+            (
+                candidate.0,
+                candidate.1,
+                candidate.2,
+                candidate.3,
+                candidate.4,
+            ) < (best.0, best.1, best.2, best.3, best.4)
+        }) {
+            best_stair = Some(candidate);
+        }
+    }
+    if let Some((distance, _, _, east, south, kind)) = best_stair {
+        let cell = Cell::new(east, south);
+        return Some(NearbyGuidance {
+            cell,
+            kind: GuidanceKind::Stair(kind),
+            distance,
+            arrow: direction_arrow(player, cell),
+        });
+    }
+
+    let mut best_teleport: Option<(i32, i64, i32, i32)> = None;
+    for cell in teleports {
+        let distance = chebyshev_distance(player, *cell);
+        if distance > NEARBY_TELEPORT_RADIUS {
+            continue;
+        }
+        let candidate = (
+            distance,
+            distance_squared(player, *cell),
+            cell.east,
+            cell.south,
+        );
+        if best_teleport.is_none_or(|best| candidate < best) {
+            best_teleport = Some(candidate);
+        }
+    }
+    best_teleport.map(|(distance, _, east, south)| {
+        let cell = Cell::new(east, south);
+        NearbyGuidance {
+            cell,
+            kind: GuidanceKind::Teleport,
+            distance,
+            arrow: direction_arrow(player, cell),
+        }
+    })
+}
+
+fn normalize_filter_text(text: &str) -> String {
+    text.chars()
+        .filter(|ch| !ch.is_whitespace() && !matches!(ch, ',' | '，' | '(' | ')' | '（' | '）'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn matches_right_filter(entry: &RightEntry, filter: &str) -> bool {
+    let filter = normalize_filter_text(filter);
+    filter.is_empty()
+        || normalize_filter_text(&entry.label).contains(&filter)
+        || normalize_filter_text(&entry.note).contains(&filter)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ListButtonColors {
+    fill: Color32,
+    border: Option<Color32>,
+    text: Color32,
+}
+
+fn list_button_colors(
+    theme: &Theme,
+    accent: Color32,
+    selected: bool,
+    hovered: bool,
+) -> ListButtonColors {
+    ListButtonColors {
+        fill: if hovered {
+            theme.accent.gamma_multiply(0.16)
+        } else {
+            theme.surface
+        },
+        border: if selected {
+            Some(theme.selection)
+        } else if hovered {
+            Some(theme.accent.gamma_multiply(0.55))
+        } else {
+            None
+        },
+        text: accent,
+    }
+}
+
+pub(crate) fn styled_list_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    accent: Color32,
+    height: f32,
+    selected: bool,
+    theme: &Theme,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let colors = list_button_colors(theme, accent, selected, response.hovered());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 6.0, colors.fill);
+    if let Some(border) = colors.border {
+        painter.rect_stroke(
+            rect,
+            6.0,
+            Stroke::new(if selected { 2.0 } else { 1.0 }, border),
+            egui::StrokeKind::Inside,
+        );
+    }
+    painter.text(
+        pos2(rect.left() + 12.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(14.0),
+        colors.text,
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+fn item_button(
+    ui: &mut egui::Ui,
+    view: &ViewModel,
+    entry: &RightEntry,
+    accent: Color32,
+    theme: &Theme,
+    actions: &mut Vec<UiAction>,
+) {
+    let selected = view.selected_key.as_deref() == Some(entry.key.as_str());
+    if styled_list_button(ui, &entry.label, accent, 30.0, selected, theme).clicked() {
+        actions.push(UiAction::SelectItem {
+            key: entry.key.clone(),
+            cell: entry.cell,
+        });
+    }
+}
+
+fn marker_name(kind: MarkerKind) -> &'static str {
+    match kind {
+        MarkerKind::StairUp => "↑ 上楼",
+        MarkerKind::StairDown => "↓ 下楼",
+        MarkerKind::StairJump => "⇄ 可移动",
+        MarkerKind::StairUnknown => "◆ 楼梯",
+        MarkerKind::CaveEntrance => "◆ 洞口",
+        MarkerKind::TeleportStone => "◆ 传送石",
+        MarkerKind::Teleport => "◆ 传送点",
+    }
+}
+
+pub(crate) fn paint_gathering_icon(
+    painter: &egui::Painter,
+    center: Pos2,
+    point: &GatheringPointView,
+    selected: bool,
+    blink_half_seconds: u128,
+    texture: Option<egui::TextureId>,
+) {
+    let nearby = point.precision != CoordinatePrecision::Exact;
+    let alpha = if nearby { 175 } else { 255 };
+    let fill =
+        Color32::from_rgba_unmultiplied(point.color[0], point.color[1], point.color[2], alpha);
+    if nearby {
+        painter.circle_stroke(center, 11.5, Stroke::new(1.5, fill));
+    }
+    let rect = Rect::from_center_size(center, vec2(21.0, 21.0));
+    painter.rect_filled(
+        rect.translate(vec2(0.0, 1.5)),
+        6.0,
+        Color32::from_black_alpha(75),
+    );
+    painter.rect_filled(rect, 5.0, fill);
+    if let Some(texture) = texture {
+        painter.rect_filled(rect.shrink(1.0), 4.0, Color32::from_white_alpha(205));
+        painter.image(
+            texture,
+            rect.shrink(1.0),
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+    let blink = selected && blink_half_seconds.is_multiple_of(2);
+    painter.rect_stroke(
+        rect,
+        5.0,
+        Stroke::new(
+            if selected { 2.0 } else { 1.2 },
+            if blink {
+                Color32::from_rgb(255, 226, 92)
+            } else {
+                Color32::WHITE
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    if texture.is_none() {
+        let luminance = 0.299 * f32::from(point.color[0])
+            + 0.587 * f32::from(point.color[1])
+            + 0.114 * f32::from(point.color[2]);
+        let text_color = if luminance > 155.0 {
+            Color32::from_rgb(26, 32, 40)
+        } else {
+            Color32::WHITE
+        };
+        let glyph = point
+            .name
+            .chars()
+            .find(|value| !value.is_whitespace())
+            .unwrap_or('◆');
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            glyph,
+            egui::FontId::proportional(13.0),
+            text_color,
+        );
+    }
+}
+
+fn format_cell(cell: Cell) -> String {
+    format!("({}, {})", cell.east, cell.south)
+}
+
+pub(crate) fn fit_isometric_cells(map_size: Vec2, canvas_size: Vec2) -> (f32, f32) {
+    let available_width = (canvas_size.x - 16.0).max(1.0);
+    let available_height = (canvas_size.y - 16.0).max(1.0);
+    let diagonal = (map_size.x + map_size.y).max(1.0);
+    let cw = (available_width / diagonal)
+        .min(available_height * 2.0 / diagonal)
+        .max(0.01);
+    (cw, cw / 2.0)
+}
+
+pub(crate) fn isometric_raw(east: f32, south: f32, cw: f32, ch: f32) -> Vec2 {
+    vec2((east + south) * cw, (south - east) * ch)
+}
+
+pub(crate) fn isometric_inverse(position: Vec2, cw: f32, ch: f32) -> Vec2 {
+    let diagonal = position.x / cw;
+    let vertical = position.y / ch;
+    vec2((diagonal - vertical) * 0.5, (diagonal + vertical) * 0.5)
+}
+
+pub(crate) fn center_after_cursor_zoom(
+    center: Pos2,
+    canvas_center: Pos2,
+    cursor: Pos2,
+    base_cw: f32,
+    base_ch: f32,
+    old_zoom: f32,
+    new_zoom: f32,
+) -> Pos2 {
+    let unit_offset = isometric_inverse(cursor - canvas_center, base_cw, base_ch);
+    let zoom_offset = 1.0 / old_zoom - 1.0 / new_zoom;
+    center + unit_offset * zoom_offset
+}
+
+pub(crate) fn hover_tooltip_rect(cursor: Pos2, size: Vec2, canvas: Rect) -> Rect {
+    let mut min = cursor + vec2(14.0, 18.0);
+    let initial = Rect::from_min_size(min, size);
+    if initial.right() > canvas.right() - 4.0 {
+        min.x = cursor.x - size.x - 10.0;
+    }
+    if initial.bottom() > canvas.bottom() - 4.0 {
+        min.y = cursor.y - size.y - 10.0;
+    }
+    let max_x = (canvas.right() - size.x - 4.0).max(canvas.left() + 4.0);
+    let max_y = (canvas.bottom() - size.y - 4.0).max(canvas.top() + 4.0);
+    min.x = min.x.clamp(canvas.left() + 4.0, max_x);
+    min.y = min.y.clamp(canvas.top() + 4.0, max_y);
+    Rect::from_min_size(min, size)
+}
+
+fn point_label(view: &ViewModel, cell: Cell, text: &str) -> String {
+    match view.player {
+        Some(player) if player == cell => format!("●  {text}  {}", format_cell(cell)),
+        Some(player) => format!(
+            "{}  {}  {}",
+            direction_arrow(player, cell),
+            text,
+            format_cell(cell)
+        ),
+        None => format!("{text}  {}", format_cell(cell)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isometric_fit_shows_the_entire_map_at_one_hundred_percent() {
+        let (cw, ch) = fit_isometric_cells(vec2(100.0, 50.0), vec2(816.0, 616.0));
+        let diagonal = 150.0;
+
+        assert!((cw * diagonal - 800.0).abs() < 0.001);
+        assert!((ch - cw / 2.0).abs() < 0.001);
+        assert!((ch * diagonal - 400.0).abs() < 0.001);
+        assert!(cw * diagonal <= 800.0);
+        assert!(ch * diagonal <= 600.0);
+    }
+
+    #[test]
+    fn isometric_projection_and_hover_inverse_agree() {
+        let (cw, ch) = fit_isometric_cells(vec2(100.0, 50.0), vec2(816.0, 616.0));
+        let raw = isometric_raw(37.25, 18.5, cw, ch);
+
+        let mapped_back = isometric_inverse(raw, cw, ch);
+
+        assert!((mapped_back.x - 37.25).abs() < 0.001);
+        assert!((mapped_back.y - 18.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn zooming_around_the_cursor_keeps_the_same_map_position_under_it() {
+        let center = pos2(50.0, 40.0);
+        let canvas_center = pos2(400.0, 300.0);
+        let cursor = pos2(560.0, 340.0);
+        let (base_cw, base_ch) = fit_isometric_cells(vec2(100.0, 50.0), vec2(816.0, 616.0));
+        let old_zoom = 1.0;
+        let new_zoom = 1.25;
+        let world_before = center
+            + isometric_inverse(
+                cursor - canvas_center,
+                base_cw * old_zoom,
+                base_ch * old_zoom,
+            );
+
+        let next_center = center_after_cursor_zoom(
+            center,
+            canvas_center,
+            cursor,
+            base_cw,
+            base_ch,
+            old_zoom,
+            new_zoom,
+        );
+        let world_after = next_center
+            + isometric_inverse(
+                cursor - canvas_center,
+                base_cw * new_zoom,
+                base_ch * new_zoom,
+            );
+
+        assert!((world_before.x - world_after.x).abs() < 0.0001);
+        assert!((world_before.y - world_after.y).abs() < 0.0001);
+    }
+
+    #[test]
+    fn hover_coordinate_tooltip_is_placed_next_to_the_cursor() {
+        let canvas = Rect::from_min_size(pos2(100.0, 50.0), vec2(300.0, 200.0));
+        let cursor = pos2(180.0, 120.0);
+
+        let tooltip = hover_tooltip_rect(cursor, vec2(100.0, 26.0), canvas);
+
+        assert_eq!(tooltip.min, pos2(194.0, 138.0));
+    }
+
+    #[test]
+    fn hover_coordinate_tooltip_flips_at_the_right_and_bottom_edges() {
+        let canvas = Rect::from_min_size(pos2(100.0, 50.0), vec2(300.0, 200.0));
+        let cursor = pos2(390.0, 240.0);
+
+        let tooltip = hover_tooltip_rect(cursor, vec2(100.0, 26.0), canvas);
+
+        assert_eq!(tooltip.min, pos2(280.0, 204.0));
+        assert!(tooltip.right() <= canvas.right() - 4.0);
+        assert!(tooltip.bottom() <= canvas.bottom() - 4.0);
+    }
+
+    #[test]
+    fn aggregated_right_entries_are_sorted_nearest_first() {
+        let mut entries = vec![
+            test_entry(RightKind::Clue, "远处宝箱", 10, 10),
+            test_entry(RightKind::Npc, "附近士兵", 2, 1),
+            test_entry(RightKind::Teleport, "传送点", 1, 1),
+        ];
+
+        sort_right_entries(&mut entries, Some(Cell::new(1, 1)));
+
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.label.split(" (").next().unwrap())
+                .collect::<Vec<_>>(),
+            ["传送点", "附近士兵", "远处宝箱"]
+        );
+    }
+
+    #[test]
+    fn right_search_normalizes_coordinate_spaces_and_commas() {
+        let mut entry = test_entry(RightKind::Npc, "士兵毕安札", 493, 605);
+        entry.note = "需要携带解毒药".into();
+
+        assert!(matches_right_filter(&entry, "493, 605"));
+        assert!(matches_right_filter(&entry, "493605"));
+        assert!(matches_right_filter(&entry, "毕安札"));
+        assert!(matches_right_filter(&entry, "解毒药"));
+        assert!(!matches_right_filter(&entry, "582617"));
+    }
+
+    #[test]
+    fn selected_list_items_keep_type_color_and_only_add_a_border() {
+        let theme = Theme::light();
+        let accent = Color32::from_rgb(30, 120, 210);
+        let normal = list_button_colors(&theme, accent, false, false);
+        let selected = list_button_colors(&theme, accent, true, false);
+        assert_eq!(normal.text, accent);
+        assert_eq!(selected.text, accent);
+        assert_eq!(selected.border, Some(theme.selection));
+        assert_eq!(normal.border, None);
+    }
+
+    #[test]
+    fn nearby_guidance_prefers_the_nearest_stair_over_teleports() {
+        let player = Cell::new(10, 10);
+        let stairs = [
+            StairPoint {
+                cell: Cell::new(10, 15),
+                kind: MarkerKind::StairDown,
+            },
+            StairPoint {
+                cell: Cell::new(13, 11),
+                kind: MarkerKind::StairUp,
+            },
+            StairPoint {
+                cell: Cell::new(25, 25),
+                kind: MarkerKind::StairUnknown,
+            },
+        ];
+        let teleports = [Cell::new(11, 10)];
+
+        let guidance = nearby_exit_guidance(Some(player), &stairs, &teleports).unwrap();
+
+        assert_eq!(Cell::new(13, 11), guidance.cell);
+        assert_eq!(GuidanceKind::Stair(MarkerKind::StairUp), guidance.kind);
+        assert_eq!(3, guidance.distance);
+        assert_eq!("↗", guidance.arrow);
+        assert_eq!("stair:13:11", guidance.key());
+    }
+
+    #[test]
+    fn nearby_guidance_falls_back_to_a_close_teleport_then_hides() {
+        let player = Cell::new(10, 10);
+        let far_stair = [StairPoint {
+            cell: Cell::new(19, 10),
+            kind: MarkerKind::StairUp,
+        }];
+        let teleports = [Cell::new(10, 15)];
+
+        let guidance = nearby_exit_guidance(Some(player), &far_stair, &teleports).unwrap();
+        assert_eq!(Cell::new(10, 15), guidance.cell);
+        assert_eq!(GuidanceKind::Teleport, guidance.kind);
+        assert_eq!(5, guidance.distance);
+        assert_eq!("↘", guidance.arrow);
+
+        let far_teleports = [Cell::new(10, 30)];
+        assert!(nearby_exit_guidance(Some(player), &far_stair, &far_teleports).is_none());
+        assert!(nearby_exit_guidance(None, &far_stair, &teleports).is_none());
+    }
+
+    #[test]
+    fn standing_on_a_cave_entrance_gets_the_arrival_highlight() {
+        let player = Cell::new(116, 64);
+        let entrances = [StairPoint {
+            cell: player,
+            kind: MarkerKind::CaveEntrance,
+        }];
+
+        let guidance = nearby_exit_guidance(Some(player), &entrances, &[]).unwrap();
+
+        assert_eq!(player, guidance.cell);
+        assert_eq!(GuidanceKind::Stair(MarkerKind::CaveEntrance), guidance.kind);
+        assert_eq!(0, guidance.distance);
+        assert_eq!("stair:116:64", guidance.key());
+    }
+
+    fn test_entry(kind: RightKind, label: &str, east: i32, south: i32) -> RightEntry {
+        RightEntry {
+            kind,
+            key: format!("{kind:?}:{east}:{south}"),
+            label: format!("{label} ({east}, {south})"),
+            cell: Cell::new(east, south),
+            note: String::new(),
+        }
+    }
+}

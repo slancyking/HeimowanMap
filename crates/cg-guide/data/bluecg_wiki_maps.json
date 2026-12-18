@@ -1,0 +1,642 @@
+{
+  "maps": [
+    {
+      "id": "bluecg:map/0/402.dat",
+      "name": "莎莲娜",
+      "aliases": [
+        "莎蓮娜島"
+      ],
+      "category": "野外",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\402.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/2000.dat",
+      "name": "伊尔村",
+      "aliases": [
+        "伊爾村"
+      ],
+      "category": "城镇",
+      "region": "芙蕾雅岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\2000.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/2400.dat",
+      "name": "亚留特村",
+      "aliases": [
+        "亞留特村"
+      ],
+      "category": "城镇",
+      "region": "芙蕾雅岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\2400.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/3000.dat",
+      "name": "加纳村",
+      "aliases": [
+        "加納村"
+      ],
+      "category": "城镇",
+      "region": "索奇亚岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\3000.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/3200.dat",
+      "name": "奇利村",
+      "aliases": [
+        "奇利村"
+      ],
+      "category": "城镇",
+      "region": "索奇亚岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\3200.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/4000.dat",
+      "name": "杰诺瓦镇",
+      "aliases": [
+        "傑諾瓦鎮"
+      ],
+      "category": "城镇",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\4000.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/4200.dat",
+      "name": "蒂娜村",
+      "aliases": [
+        "蒂娜村"
+      ],
+      "category": "城镇",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\4200.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/4300.dat",
+      "name": "阿巴尼斯村",
+      "aliases": [
+        "阿巴尼斯村"
+      ],
+      "category": "城镇",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\4300.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/4400.dat",
+      "name": "魔法大学",
+      "aliases": [
+        "魔法大學"
+      ],
+      "category": "建筑",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\4400.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/4404.dat",
+      "name": "青龙的洞窟 地下1楼",
+      "aliases": [
+        "青龍的洞窟 地下1樓"
+      ],
+      "category": "洞窟",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\4404.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/4405.dat",
+      "name": "青龙的洞窟 地下2楼",
+      "aliases": [
+        "青龍的洞窟 地下2樓"
+      ],
+      "category": "洞窟",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\4405.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/4409.dat",
+      "name": "青龙之巢",
+      "aliases": [
+        "青龍之巢"
+      ],
+      "category": "洞窟",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\4409.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/4410.dat",
+      "name": "魔法大学内部",
+      "aliases": [
+        "魔法大學內部"
+      ],
+      "category": "建筑",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\4410.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/13001.dat",
+      "name": "洪恩大风穴",
+      "aliases": [
+        "角笛大風穴",
+        "洪恩大風穴"
+      ],
+      "category": "洞窟",
+      "region": "索奇亚岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\13001.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/14000.dat",
+      "name": "莎莲娜西方洞窟 地下1楼",
+      "aliases": [
+        "莎蓮娜西方洞窟 地下1樓",
+        "莎蓮娜西邊洞窟 地下1樓"
+      ],
+      "category": "洞窟",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\14000.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/14001.dat",
+      "name": "莎莲娜西方洞窟 地下2楼",
+      "aliases": [
+        "莎蓮娜西方洞窟 地下2樓",
+        "莎蓮娜西邊洞窟 地下2樓"
+      ],
+      "category": "洞窟",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\14001.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/14002.dat",
+      "name": "莎莲娜西方洞窟 地下3楼",
+      "aliases": [
+        "莎蓮娜西方洞窟 地下3樓",
+        "莎蓮娜西邊洞窟 地下3樓"
+      ],
+      "category": "洞窟",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\14002.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/15003.dat",
+      "name": "索奇亚海底洞窟 地下2楼",
+      "aliases": [
+        "索奇亞海底洞窟 地下2樓"
+      ],
+      "category": "洞窟",
+      "region": "索奇亚岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\15003.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/15004.dat",
+      "name": "索奇亚海底洞窟 地下1楼",
+      "aliases": [
+        "索奇亞海底洞窟 地下1樓"
+      ],
+      "category": "洞窟",
+      "region": "索奇亚岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\15004.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/15005.dat",
+      "name": "索奇亚海底洞窟 地下1楼",
+      "aliases": [
+        "索奇亞海底洞窟 地下1樓",
+        "另一地形"
+      ],
+      "category": "洞窟",
+      "region": "索奇亚岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\15005.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/15006.dat",
+      "name": "莎莲娜海底洞窟 地下2楼",
+      "aliases": [
+        "莎蓮娜海底洞窟 地下2樓",
+        "另一地形"
+      ],
+      "category": "洞窟",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\15006.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/15203.dat",
+      "name": "海贼之岛",
+      "aliases": [
+        "海賊之島",
+        "海賊的島嶼"
+      ],
+      "category": "野外",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\15203.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/15303.dat",
+      "name": "海贼之森",
+      "aliases": [
+        "海賊之森",
+        "海賊的森林"
+      ],
+      "category": "野外",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\15303.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/15593.dat",
+      "name": "维诺亚海底洞窟 地下2楼",
+      "aliases": [
+        "維諾亞海底洞窟 地下2樓"
+      ],
+      "category": "洞窟",
+      "region": "芙蕾雅岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\15593.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/15594.dat",
+      "name": "维诺亚海底洞窟 地下3楼",
+      "aliases": [
+        "維諾亞海底洞窟 地下3樓"
+      ],
+      "category": "洞窟",
+      "region": "芙蕾雅岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\15594.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/33000.dat",
+      "name": "米内葛尔岛",
+      "aliases": [
+        "米內葛爾島"
+      ],
+      "category": "野外",
+      "region": "米内葛尔岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\33000.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/33500.dat",
+      "name": "坎那贝拉村",
+      "aliases": [
+        "坎那貝拉村"
+      ],
+      "category": "城镇",
+      "region": "米内葛尔岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\33500.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/34000.dat",
+      "name": "南恰拉山 第1通路",
+      "aliases": [
+        "南恰拉山 第1通路"
+      ],
+      "category": "洞窟",
+      "region": "米内葛尔岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\34000.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/34002.dat",
+      "name": "南恰拉山 第2通路",
+      "aliases": [
+        "南恰拉山 第2通路"
+      ],
+      "category": "洞窟",
+      "region": "米内葛尔岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\34002.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/34013.dat",
+      "name": "海峡通道 地下1楼",
+      "aliases": [
+        "海峽通道 地下1樓"
+      ],
+      "category": "洞窟",
+      "region": "米内葛尔岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\34013.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/34014.dat",
+      "name": "海峡通道 地下2楼",
+      "aliases": [
+        "海峽通道 地下2樓"
+      ],
+      "category": "洞窟",
+      "region": "米内葛尔岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\34014.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/34015.dat",
+      "name": "海峡通道 地下3楼",
+      "aliases": [
+        "海峽通道 地下3樓"
+      ],
+      "category": "洞窟",
+      "region": "米内葛尔岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\34015.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/46013.dat",
+      "name": "伊利斯矿山 地下1楼",
+      "aliases": [
+        "伊利斯礦山 地下1樓"
+      ],
+      "category": "洞窟",
+      "region": "库鲁克斯岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\46013.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/59501.dat",
+      "name": "温迪尔平原",
+      "aliases": [
+        "溫迪爾平原"
+      ],
+      "category": "野外",
+      "region": "艾夏岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\59501.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/59502.dat",
+      "name": "梅布尔隘地",
+      "aliases": [
+        "梅布爾隘地"
+      ],
+      "category": "野外",
+      "region": "艾夏岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\59502.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/59505.dat",
+      "name": "光之路",
+      "aliases": [
+        "辛梅爾光之路"
+      ],
+      "category": "野外",
+      "region": "辛梅尔",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\59505.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/59520.dat",
+      "name": "艾尔莎岛",
+      "aliases": [
+        "艾爾莎島"
+      ],
+      "category": "野外",
+      "region": "艾夏岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\59520.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/59679.dat",
+      "name": "黑历史之石洞 第1层",
+      "aliases": [
+        "黑歷史之石洞 第1層"
+      ],
+      "category": "洞窟",
+      "region": "艾夏岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\59679.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/59680.dat",
+      "name": "黑历史之石洞 第2层",
+      "aliases": [
+        "黑歷史之石洞 第2層"
+      ],
+      "category": "洞窟",
+      "region": "艾夏岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\59680.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/59697.dat",
+      "name": "崩塌的入口 地下1楼",
+      "aliases": [
+        "崩壞的入口 地下1樓"
+      ],
+      "category": "洞窟",
+      "region": "艾夏岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\59697.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/59698.dat",
+      "name": "崩塌的入口 地下2楼",
+      "aliases": [
+        "崩壞的入口 地下2樓"
+      ],
+      "category": "洞窟",
+      "region": "艾夏岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\59698.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/65448.dat",
+      "name": "织之岛",
+      "aliases": [
+        "織之島"
+      ],
+      "category": "野外",
+      "region": "辛梅尔",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\65448.dat"
+        }
+      ]
+    }
+  ]
+}

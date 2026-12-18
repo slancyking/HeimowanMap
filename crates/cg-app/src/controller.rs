@@ -1,0 +1,2057 @@
+use crate::game_text::{display_text, display_ui_text};
+use crate::local_maps::{gathering_points, GatheringNavError, GuideState};
+use cg_clues::chat_log::ChatLogReader;
+use cg_clues::{find_farthest_excluding_arrival, ClueCache};
+use cg_core::{Cell, CollisionMode};
+use cg_game::game_reader::{GameReader, GameSnapshot};
+use cg_game::identity::{format_display_name, Identity};
+use cg_game::session::{ConnectionState, DetectionTracker, PollInput};
+use cg_game::windows::{list_game_windows, WindowInfo};
+use cg_guide::{AnnotationKind, CoordinatePrecision, NavigationRejection};
+use cg_map::{
+    find_stairs, find_teleports, infer_collision_mode, GraphicCatalog, GraphicCatalogCache,
+    MapColors, MapData, MapPixels, MarkerKind, TerrainMap,
+};
+use cg_route::{RoutePlan, RoutePlanner};
+use cg_settings::{import_legacy_cg_stair_finder, Settings, SettingsStore, WindowBounds};
+use cg_ui::view_model::{
+    AnnotationVisibility, ConnectionStatus, MapLibraryView, MapScene, NamedPoint, RouteView,
+    StairPoint, UiAction, ViewModel, WindowChoice,
+};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const ONLINE_TITLE_GRACE: Duration = Duration::from_millis(1500);
+const FULL_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const PLAYER_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+struct LoadedMap {
+    key: String,
+    pixels: Arc<MapPixels>,
+    terrain: Arc<TerrainMap>,
+    catalog: Option<Arc<GraphicCatalog>>,
+    tile_fingerprint: u64,
+    flags_fingerprint: u64,
+    stairs: Vec<StairPoint>,
+    teleports: Vec<Cell>,
+    revision: u64,
+    source_stamp: Option<FileStamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    length: u64,
+    modified: Option<SystemTime>,
+}
+
+pub struct AppController {
+    settings_store: SettingsStore,
+    settings: Settings,
+    windows: Vec<WindowInfo>,
+    selected_process_id: Option<u32>,
+    tracker: DetectionTracker,
+    reader: Option<(u32, GameReader)>,
+    catalog_cache: GraphicCatalogCache,
+    loaded: Option<LoadedMap>,
+    snapshot: GameSnapshot,
+    route: Option<Arc<RoutePlan>>,
+    route_key: Option<(Cell, Cell, u64)>,
+    selected_cell: Option<Cell>,
+    current_zoom: f32,
+    automatic_clue_disabled_maps: HashSet<String>,
+    automatic_target: bool,
+    arrival_map_path: Option<String>,
+    arrival_cell: Option<Cell>,
+    clue_reader: ChatLogReader,
+    clue_initialized: bool,
+    status_error: Option<String>,
+    last_poll: Option<Instant>,
+    last_player_poll: Option<Instant>,
+    last_window_refresh: Option<Instant>,
+    title_drop_started: Option<Instant>,
+    scene_revision: u64,
+    guide: GuideState,
+}
+
+impl AppController {
+    pub fn new() -> Self {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let portable = exe_dir.join("settings.json");
+        let app_data = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| exe_dir.clone());
+        let fallback = app_data.join("HeimowanMap").join("settings.json");
+        let legacy_paths = [
+            exe_dir.join("CgStairFinder.json"),
+            app_data.join("CgStairFinder").join("CgStairFinder.json"),
+        ];
+        let settings_store = SettingsStore::new(portable, fallback);
+        let mut dirty = false;
+        let previous_fallbacks = [
+            app_data.join("DamowanMap").join("settings.json"),
+            app_data.join("WanwanMap").join("settings.json"),
+        ];
+        let mut settings = if settings_store.exists() {
+            settings_store.load()
+        } else if let Some(previous) = previous_fallbacks.iter().find(|path| path.is_file()) {
+            dirty = true;
+            SettingsStore::new(previous, previous).load()
+        } else {
+            let imported = legacy_paths
+                .iter()
+                .find_map(|path| import_legacy_cg_stair_finder(path));
+            dirty = imported.is_some();
+            imported.unwrap_or_default()
+        };
+        let active_clues = ClueCache::from_records(settings.clues.clone()).records(unix_now());
+        if active_clues != settings.clues {
+            settings.clues = active_clues;
+            dirty = true;
+        }
+        if settings
+            .cg_dir
+            .as_ref()
+            .is_none_or(|directory| !directory.is_dir())
+        {
+            if let Some(directory) = discover_game_directory() {
+                settings.cg_dir = Some(directory);
+                dirty = true;
+            }
+        }
+        if dirty {
+            let _ = settings_store.save(&settings);
+            let _ = settings_store.save_fallback(&settings);
+        }
+        let windows = list_game_windows();
+        let selected_process_id = windows.first().map(|window| window.process_id);
+        let guide = GuideState::load(app_data.join("HeimowanMap"));
+        Self {
+            settings_store,
+            settings,
+            windows,
+            selected_process_id,
+            tracker: DetectionTracker::default(),
+            reader: None,
+            catalog_cache: GraphicCatalogCache::default(),
+            loaded: None,
+            snapshot: GameSnapshot::default(),
+            route: None,
+            route_key: None,
+            selected_cell: None,
+            current_zoom: 1.0,
+            automatic_clue_disabled_maps: HashSet::new(),
+            automatic_target: false,
+            arrival_map_path: None,
+            arrival_cell: None,
+            clue_reader: ChatLogReader::default(),
+            clue_initialized: false,
+            status_error: None,
+            last_poll: None,
+            last_player_poll: None,
+            last_window_refresh: None,
+            title_drop_started: None,
+            scene_revision: 0,
+            guide,
+        }
+    }
+
+    pub fn poll_if_due(&mut self) {
+        let now = Instant::now();
+        if !self.tracker.is_running() {
+            let refresh_due = self
+                .last_window_refresh
+                .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(2));
+            if refresh_due {
+                self.refresh_windows();
+                self.last_window_refresh = Some(now);
+            }
+            return;
+        }
+        let full_due = interval_due(self.last_poll, now, FULL_POLL_INTERVAL);
+        if full_due {
+            self.last_poll = Some(now);
+            self.last_player_poll = Some(now);
+            self.poll();
+        } else if interval_due(self.last_player_poll, now, PLAYER_POLL_INTERVAL) {
+            self.last_player_poll = Some(now);
+            self.poll_player();
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.tracker.is_running()
+    }
+
+    pub fn apply(&mut self, action: UiAction) {
+        match action {
+            UiAction::SelectWindow(process_id) => {
+                if !self.tracker.is_running() {
+                    self.selected_process_id = Some(process_id);
+                    self.status_error = None;
+                }
+            }
+            UiAction::Start(process_id) => {
+                self.selected_process_id = Some(process_id);
+                self.tracker.start(process_id);
+                self.reader = None;
+                self.snapshot = GameSnapshot::default();
+                self.loaded = None;
+                self.route = None;
+                self.route_key = None;
+                self.selected_cell = None;
+                self.automatic_target = false;
+                self.arrival_map_path = None;
+                self.arrival_cell = None;
+                self.status_error = None;
+                self.last_poll = None;
+                self.last_player_poll = None;
+                self.last_window_refresh = None;
+                self.clue_reader.reset();
+                self.clue_initialized = false;
+                self.poll();
+            }
+            UiAction::Stop => {
+                self.tracker.stop();
+                self.reader = None;
+                self.snapshot = GameSnapshot::default();
+                self.route = None;
+                self.route_key = None;
+                self.selected_cell = None;
+                self.automatic_target = false;
+                self.arrival_map_path = None;
+                self.arrival_cell = None;
+                self.status_error = None;
+                self.last_player_poll = None;
+                self.refresh_windows();
+                self.last_window_refresh = Some(Instant::now());
+            }
+            UiAction::SetNpcVisible(visible) => {
+                self.settings.npc_visible = visible;
+                self.save_settings();
+                self.last_poll = None;
+            }
+            UiAction::SetChineseScript(script) => {
+                self.settings.game_text_script = script;
+                self.save_settings();
+            }
+            UiAction::SetFollow(follow) => {
+                self.settings.follow_player = follow;
+                self.save_settings();
+            }
+            UiAction::SetStairGuidance(enabled) => {
+                self.settings.stair_guidance = enabled;
+                self.save_settings();
+            }
+            UiAction::SetGatheringVisible(visible) => {
+                self.settings.gathering_visible = visible;
+                self.save_settings();
+            }
+            UiAction::SetAnnotationVisible(kind, visible) => {
+                match kind {
+                    AnnotationKind::Npc => self.settings.annotation_npc_visible = visible,
+                    AnnotationKind::Gathering => {
+                        self.settings.annotation_gathering_visible = visible
+                    }
+                    AnnotationKind::LevelOneMonster => {
+                        self.settings.annotation_monster_visible = visible
+                    }
+                    AnnotationKind::SpecialEvent => {
+                        self.settings.annotation_event_visible = visible
+                    }
+                }
+                self.save_settings();
+            }
+            UiAction::SetDarkMode(dark) => {
+                self.settings.dark_mode = dark;
+                self.save_settings();
+                self.recolor_loaded_map();
+                self.guide.recolor_offline(dark);
+            }
+            UiAction::SetTopMost(top_most) => {
+                self.settings.top_most = top_most;
+                self.save_settings();
+            }
+            UiAction::SetZoom(zoom) => {
+                self.current_zoom = zoom.clamp(1.0, 16.0);
+                if let Some(path) = self.tracker.visible_map_path() {
+                    self.settings
+                        .map_zooms
+                        .insert(path.to_ascii_lowercase(), self.current_zoom);
+                    self.save_settings();
+                }
+            }
+            UiAction::SaveZoom { key, zoom } => {
+                self.settings.map_zooms.insert(key, zoom);
+                self.save_settings();
+            }
+            UiAction::Navigate(cell) => {
+                self.tracker.select_item(None);
+                self.automatic_target = false;
+                self.selected_cell = Some(cell);
+                self.tracker.set_target(Some(cell));
+                self.rebuild_route();
+            }
+            UiAction::SelectItem { key, cell } => {
+                if self.tracker.selected_item() == Some(key.as_str()) {
+                    self.tracker.select_item(None);
+                    self.tracker.set_target(None);
+                    self.selected_cell = None;
+                    self.route = None;
+                    self.route_key = None;
+                } else {
+                    self.automatic_target = false;
+                    self.tracker.select_item(Some(key));
+                    self.selected_cell = Some(cell);
+                    self.tracker.set_target(Some(cell));
+                    self.rebuild_route();
+                }
+            }
+            UiAction::CancelNavigation => {
+                if self.automatic_target {
+                    if let Some(path) = self.tracker.visible_map_path() {
+                        self.automatic_clue_disabled_maps
+                            .insert(path.to_ascii_lowercase());
+                    }
+                }
+                self.automatic_target = false;
+                self.tracker.select_item(None);
+                self.tracker.set_target(None);
+                self.selected_cell = None;
+                self.route = None;
+                self.route_key = None;
+            }
+            UiAction::SetGameDirectory(directory) => {
+                let path = PathBuf::from(directory);
+                if path.is_dir() {
+                    self.settings.cg_dir = Some(path);
+                    self.catalog_cache = GraphicCatalogCache::default();
+                    self.loaded = None;
+                    self.arrival_map_path = None;
+                    self.arrival_cell = None;
+                    self.status_error = None;
+                    self.save_settings();
+                } else {
+                    self.status_error = Some("游戏目录不存在".to_owned());
+                }
+            }
+            UiAction::OpenLibrary => {
+                self.guide.open_library();
+            }
+            UiAction::CloseLibrary => {
+                self.guide.close_library();
+            }
+            UiAction::SearchLibrary(query) => {
+                self.guide.set_library_query(query);
+            }
+            UiAction::OpenLibraryMap(map_id) => {
+                let game_dir = self.settings.cg_dir.clone();
+                if let Err(error) = self.guide.open_library_map(
+                    &map_id,
+                    game_dir.as_deref(),
+                    self.settings.dark_mode,
+                ) {
+                    self.guide.open_library_error(error);
+                }
+            }
+            UiAction::SetLibraryGatheringFilter(filter) => {
+                self.guide.set_library_gathering_filter(filter);
+            }
+            UiAction::ExportMapPackage(path) => {
+                self.guide.export_package(
+                    Path::new(&path),
+                    self.settings.cg_dir.as_deref(),
+                    unix_now(),
+                );
+            }
+            UiAction::ImportMapPackage(path) => {
+                self.guide.import_package(Path::new(&path), unix_now());
+            }
+            UiAction::AddAnnotation {
+                map_key,
+                kind,
+                cell,
+                name,
+                note,
+            } => {
+                if let Err(error) =
+                    self.guide
+                        .add_annotation(&map_key, kind, cell, &name, &note, unix_now())
+                {
+                    self.guide
+                        .set_package_status(format!("添加标注失败：{error}"));
+                } else {
+                    self.guide.set_package_status("已保存标注");
+                }
+            }
+            UiAction::UpdateAnnotation {
+                id,
+                kind,
+                name,
+                note,
+            } => {
+                if let Err(error) =
+                    self.guide
+                        .update_annotation(&id, kind, &name, &note, unix_now())
+                {
+                    self.guide
+                        .set_package_status(format!("修改标注失败：{error}"));
+                } else {
+                    self.guide.set_package_status("已更新标注");
+                }
+            }
+            UiAction::DeleteAnnotation(id) => {
+                if let Err(error) = self.guide.delete_annotation(&id) {
+                    self.guide
+                        .set_package_status(format!("删除标注失败：{error}"));
+                } else {
+                    self.guide.set_package_status("已删除标注");
+                }
+            }
+            UiAction::SetGatheringOpen(open) => {
+                self.guide.set_gathering_open(open);
+            }
+            UiAction::SetGatheringSkill(skill) => {
+                self.guide.set_gathering_skill(skill);
+            }
+            UiAction::SelectGatheringItem(item_id) => {
+                self.guide.select_gathering_item(item_id);
+            }
+            UiAction::NavigateGathering { location_id } => {
+                self.apply_gathering_navigation(&location_id);
+            }
+        }
+    }
+
+    fn apply_gathering_navigation(&mut self, location_id: &str) {
+        let current_map_id = self
+            .tracker
+            .visible_map_path()
+            .and_then(|path| self.guide.map_id_for_path(path))
+            .map(str::to_owned);
+        match self
+            .guide
+            .gathering_navigation_target(location_id, current_map_id.as_deref())
+        {
+            Ok(cell) => {
+                let in_bounds = self.loaded.as_ref().is_some_and(|loaded| {
+                    cell.east >= 0
+                        && cell.south >= 0
+                        && cell.east < loaded.terrain.width()
+                        && cell.south < loaded.terrain.height()
+                });
+                if !in_bounds {
+                    self.guide.set_gathering_message(Some(
+                        "这条采集坐标超出当前地图范围，不能导航".to_owned(),
+                    ));
+                    return;
+                }
+                self.tracker.select_item(Some(location_id.to_owned()));
+                self.automatic_target = false;
+                self.selected_cell = Some(cell);
+                self.tracker.set_target(Some(cell));
+                self.rebuild_route();
+                if self.route.is_none() {
+                    self.guide.set_gathering_message(Some(
+                        "当前无法到达这个坐标，或角色位置尚未读取".to_owned(),
+                    ));
+                } else {
+                    self.guide.set_gathering_message(None);
+                }
+            }
+            Err(error) => {
+                let message = match error {
+                    GatheringNavError::NoCurrentMap => "请先开始检测并进入对应地图".to_owned(),
+                    GatheringNavError::Rejected { reason, location } => match reason {
+                        NavigationRejection::MissingLocation => "找不到这条采集坐标".to_owned(),
+                        NavigationRejection::DifferentMap => {
+                            let place = location
+                                .map(|(_, place, _)| place)
+                                .filter(|place| !place.is_empty())
+                                .unwrap_or_else(|| "另一张地图".to_owned());
+                            format!("这个坐标位于另一张地图，需要先到达：{place}")
+                        }
+                        NavigationRejection::Imprecise => {
+                            let detail = location
+                                .and_then(|(_, _, precision)| {
+                                    (precision != CoordinatePrecision::Exact).then_some(
+                                        match precision {
+                                            CoordinatePrecision::Nearby => "这是附近位置",
+                                            CoordinatePrecision::Area => "这是范围资料",
+                                            CoordinatePrecision::Exact => "",
+                                        },
+                                    )
+                                })
+                                .unwrap_or("资料精度不足");
+                            format!("{detail}，只能查看，不能直接导航")
+                        }
+                        NavigationRejection::OutOfBounds => {
+                            "这条采集坐标没有明确格子，不能导航".to_owned()
+                        }
+                    },
+                };
+                self.guide.set_gathering_message(Some(message));
+            }
+        }
+    }
+
+    pub fn top_most(&self) -> bool {
+        self.settings.top_most
+    }
+
+    pub fn window_bounds(&self) -> Option<WindowBounds> {
+        self.settings.window
+    }
+
+    pub fn set_window_bounds(&mut self, bounds: WindowBounds) {
+        if bounds.width >= 320 && bounds.height >= 240 {
+            self.settings.window = Some(bounds);
+        }
+    }
+
+    pub fn flush_settings(&self) {
+        self.save_settings();
+    }
+
+    pub fn window_title(&self) -> String {
+        match self.tracker.connection() {
+            ConnectionState::Stopped => self.ui_text("黑魔丸地图助手"),
+            ConnectionState::Online => {
+                let identity = self.game_text(&self.tracker.display_name());
+                if identity.is_empty() {
+                    self.ui_text("黑魔丸地图助手 · 已连接")
+                } else {
+                    format!("{} · {identity}", self.ui_text("黑魔丸地图助手"))
+                }
+            }
+            ConnectionState::WaitingForLogin => {
+                let dots = ".".repeat(
+                    (SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|duration| duration.as_millis() / 500)
+                        .unwrap_or(0)
+                        % 3) as usize
+                        + 1,
+                );
+                self.ui_text(&format!("黑魔丸地图助手 - 离线中{dots}"))
+            }
+        }
+    }
+
+    pub fn view_model(&self) -> ViewModel {
+        let windows = self
+            .windows
+            .iter()
+            .map(|window| {
+                let display = if self.selected_process_id == Some(window.process_id)
+                    && !self.tracker.display_name().is_empty()
+                {
+                    self.game_text(&self.tracker.display_name())
+                } else {
+                    let identity = Identity::resolve(&window.title, None);
+                    let display =
+                        format_display_name(&identity.line_name, &identity.character_name);
+                    if display.is_empty() {
+                        self.game_text(&window.title)
+                    } else {
+                        self.game_text(&display)
+                    }
+                };
+                WindowChoice {
+                    process_id: window.process_id,
+                    display,
+                }
+            })
+            .collect();
+
+        let connection = match &self.status_error {
+            Some(error) => ConnectionStatus::Error(self.ui_text(error)),
+            None => match self.tracker.connection() {
+                ConnectionState::Stopped => ConnectionStatus::Stopped,
+                ConnectionState::WaitingForLogin => ConnectionStatus::WaitingForLogin,
+                ConnectionState::Online => ConnectionStatus::Online,
+            },
+        };
+        let visible_path = self.tracker.visible_map_path();
+        let current_map_id = visible_path
+            .and_then(|path| self.guide.map_id_for_path(path))
+            .map(str::to_owned);
+        let live_gathering = if self.settings.gathering_visible {
+            current_map_id.as_deref().map_or_else(Vec::new, |map_id| {
+                let selected = self.guide.gathering_item();
+                let skill = selected.is_none().then_some(self.guide.gathering_skill());
+                gathering_points(
+                    self.guide.gathering(),
+                    self.guide.data_dir(),
+                    map_id,
+                    skill,
+                    selected,
+                    self.settings.game_text_script,
+                )
+            })
+        } else {
+            Vec::new()
+        };
+        let visible_scene = visible_path.and_then(|path| {
+            let loaded = self.loaded.as_ref()?;
+            if !loaded.key.eq_ignore_ascii_case(path)
+                || self.tracker.connection() != ConnectionState::Online
+            {
+                return None;
+            }
+            let now = unix_now();
+            let clue_cache = ClueCache::from_records(self.settings.clues.clone());
+            let clues = clue_cache
+                .for_source_map(path, now)
+                .into_iter()
+                .map(|clue| NamedPoint {
+                    cell: Cell::new(clue.east, clue.south),
+                    name: self.game_text(&clue.name),
+                    key: clue_selection_key(&clue.name, clue.east, clue.south),
+                })
+                .collect();
+            let npcs = if self.settings.npc_visible {
+                self.snapshot
+                    .npcs
+                    .iter()
+                    .map(|npc| NamedPoint {
+                        cell: Cell::new(npc.east, npc.south),
+                        name: self.game_text(&npc.name),
+                        key: format!("npc:{}:{}", npc.east, npc.south),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let nearest_teleport_stone = self.snapshot.player.and_then(|player| {
+                loaded
+                    .stairs
+                    .iter()
+                    .filter(|point| point.kind == MarkerKind::TeleportStone)
+                    .min_by_key(|point| {
+                        let east = i64::from(point.cell.east) - i64::from(player.east);
+                        let south = i64::from(point.cell.south) - i64::from(player.south);
+                        (
+                            east * east + south * south,
+                            point.cell.south,
+                            point.cell.east,
+                        )
+                    })
+                    .map(|point| point.cell)
+            });
+            let mut stairs: Vec<StairPoint> = loaded
+                .stairs
+                .iter()
+                .filter(|point| {
+                    point.kind != MarkerKind::TeleportStone
+                        || self.snapshot.player.is_none()
+                        || Some(point.cell) == nearest_teleport_stone
+                })
+                .cloned()
+                .collect();
+            for portal in &self.snapshot.portals {
+                let cell = Cell::new(portal.east, portal.south);
+                if !stairs.iter().any(|point| point.cell == cell) {
+                    stairs.push(StairPoint {
+                        cell,
+                        kind: MarkerKind::CaveEntrance,
+                    });
+                }
+            }
+            Some(Arc::new(MapScene {
+                revision: loaded.revision,
+                key: loaded.key.clone(),
+                pixels: Arc::clone(&loaded.pixels),
+                terrain: Arc::clone(&loaded.terrain),
+                stairs,
+                teleports: loaded.teleports.clone(),
+                npcs,
+                clues,
+                gathering: live_gathering.clone(),
+            }))
+        });
+        let player = visible_scene.as_ref().and(self.snapshot.player);
+        let route = self
+            .route
+            .as_deref()
+            .filter(|_| visible_scene.is_some())
+            .map(|plan| RouteView {
+                path: plan.path.clone(),
+                target: plan.path.last().copied().unwrap_or(Cell::new(0, 0)),
+                uses_unknown: plan.uses_unknown,
+                approximate: plan.approximate,
+            });
+
+        let gathering = self
+            .guide
+            .gathering_view(current_map_id.as_deref(), self.settings.game_text_script);
+        let annotation_visibility = AnnotationVisibility {
+            npc: self.settings.annotation_npc_visible,
+            gathering: self.settings.annotation_gathering_visible,
+            level_one_monster: self.settings.annotation_monster_visible,
+            special_event: self.settings.annotation_event_visible,
+        };
+        let map_annotations = if visible_scene.is_some() {
+            visible_path
+                .map(|path| self.guide.annotation_views(path))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let live_annotations = map_annotations
+            .iter()
+            .filter(|annotation| annotation_visibility.is_visible(annotation.kind))
+            .cloned()
+            .collect();
+        let library = MapLibraryView {
+            open: self.guide.library_open(),
+            query: self.guide.library_query().to_owned(),
+            results: if self.guide.library_open() {
+                self.guide.library_results(
+                    self.settings.cg_dir.as_deref(),
+                    self.settings.game_text_script,
+                )
+            } else {
+                Vec::new()
+            },
+            selected: if self.guide.library_open() {
+                self.guide.offline_view(
+                    self.settings.gathering_visible,
+                    self.guide.library_gathering_filter(),
+                    self.settings.game_text_script,
+                )
+            } else {
+                None
+            },
+            message: self
+                .guide
+                .library_message()
+                .map(|message| self.ui_text(message)),
+            gathering_filter: self.guide.library_gathering_filter(),
+            package_status: self
+                .guide
+                .package_status()
+                .map(|status| self.ui_text(status)),
+        };
+        ViewModel {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            windows,
+            selected_process_id: self.selected_process_id,
+            detection_running: self.tracker.is_running(),
+            connection,
+            connection_detail: self
+                .status_error
+                .as_deref()
+                .map(|error| self.ui_text(error))
+                .unwrap_or_else(|| self.ui_text("只读检测运行中")),
+            identity_display: self.game_text(&self.tracker.display_name()),
+            map_name: self.game_text(&self.snapshot.map_name),
+            map_path: visible_path.map(str::to_owned),
+            player,
+            scene: visible_scene,
+            route,
+            selected_key: self.tracker.selected_item().map(str::to_owned),
+            selected_cell: self.selected_cell,
+            npc_visible: self.settings.npc_visible,
+            chinese_script: self.settings.game_text_script,
+            follow_player: self.settings.follow_player,
+            stair_guidance: self.settings.stair_guidance,
+            gathering_visible: self.settings.gathering_visible,
+            dark_mode: self.settings.dark_mode,
+            top_most: self.settings.top_most,
+            zoom: self.current_zoom,
+            cg_dir: self
+                .settings
+                .cg_dir
+                .as_ref()
+                .map(|path| path.display().to_string()),
+            status_error: self
+                .status_error
+                .as_deref()
+                .map(|error| self.ui_text(error)),
+            gathering,
+            library,
+            annotation_visibility,
+            map_annotations,
+            live_annotations,
+        }
+    }
+
+    fn poll(&mut self) {
+        self.refresh_windows();
+        if !self.tracker.is_running() {
+            return;
+        }
+        let Some(process_id) = self.selected_process_id else {
+            return;
+        };
+        let title = self
+            .windows
+            .iter()
+            .find(|window| window.process_id == process_id)
+            .map(|window| window.title.clone())
+            .unwrap_or_default();
+        if ConnectionState::from_title(&title) != ConnectionState::Online {
+            if should_hold_title_drop(
+                self.tracker.connection() == ConnectionState::Online,
+                &mut self.title_drop_started,
+                Instant::now(),
+            ) {
+                return;
+            }
+            self.title_drop_started = None;
+            self.status_error = None;
+            self.tracker.observe(PollInput {
+                process_id,
+                title: &title,
+                memory_identity: None,
+                map_path: None,
+            });
+            self.route = None;
+            self.route_key = None;
+            return;
+        }
+        self.title_drop_started = None;
+
+        if self.reader.as_ref().map(|(pid, _)| *pid) != Some(process_id) {
+            match GameReader::open(process_id) {
+                Ok(reader) => self.reader = Some((process_id, reader)),
+                Err(_) => {
+                    self.status_error = Some(
+                        "无法打开游戏进程；若游戏以管理员身份运行，请以相同权限启动".to_owned(),
+                    );
+                    return;
+                }
+            }
+        }
+        self.status_error = None;
+        let Some((_, reader)) = self.reader.as_ref() else {
+            return;
+        };
+        let mut snapshot = reader.read(self.settings.npc_visible);
+        if snapshot.map_path.is_none() && self.snapshot.map_path.is_some() {
+            snapshot.map_path = self.snapshot.map_path.clone();
+            snapshot.map_name = self.snapshot.map_name.clone();
+            snapshot.player = self.snapshot.player;
+            snapshot.portals = self.snapshot.portals.clone();
+            snapshot.npcs = self.snapshot.npcs.clone();
+            snapshot.collision_mode = self.snapshot.collision_mode;
+        }
+        self.tracker.observe(PollInput {
+            process_id,
+            title: &title,
+            memory_identity: Some(&snapshot.memory_identity),
+            map_path: snapshot.map_path.as_deref(),
+        });
+        if let Some(target) = self.tracker.target() {
+            self.selected_cell = Some(target);
+        } else {
+            self.selected_cell = None;
+            self.automatic_target = false;
+        }
+        if self.tracker.connection() != ConnectionState::Online {
+            self.route = None;
+            self.route_key = None;
+            return;
+        }
+        self.snapshot = snapshot;
+        if let Some(path) = self.tracker.visible_map_path().map(str::to_owned) {
+            self.guide.learn_runtime_map(
+                self.settings.cg_dir.as_deref(),
+                &path,
+                &self.snapshot.map_name,
+                unix_now(),
+            );
+            self.record_map_arrival(&path, self.snapshot.player);
+            if self
+                .loaded
+                .as_ref()
+                .is_none_or(|loaded| !loaded.key.eq_ignore_ascii_case(&path))
+            {
+                self.load_map(&path);
+            } else {
+                self.refresh_loaded_map_if_changed(&path);
+            }
+            self.poll_chat_clues(&path);
+            self.rebuild_route();
+        }
+    }
+
+    fn poll_player(&mut self) {
+        if self.tracker.connection() != ConnectionState::Online {
+            return;
+        }
+        let Some((_, reader)) = self.reader.as_ref() else {
+            return;
+        };
+        let Some(player) = reader.read_player_if_active() else {
+            return;
+        };
+        if self.snapshot.player == Some(player) {
+            return;
+        }
+        self.snapshot.player = Some(player);
+        self.rebuild_route();
+    }
+
+    fn refresh_windows(&mut self) {
+        self.windows = list_game_windows();
+        self.last_window_refresh = Some(Instant::now());
+        if !self.tracker.is_running() {
+            if let Some(selected) = self.selected_process_id {
+                if !self
+                    .windows
+                    .iter()
+                    .any(|window| window.process_id == selected)
+                {
+                    self.selected_process_id = self.windows.first().map(|window| window.process_id);
+                }
+            } else {
+                self.selected_process_id = self.windows.first().map(|window| window.process_id);
+            }
+        }
+    }
+
+    fn load_map(&mut self, relative_path: &str) {
+        self.reload_map(relative_path, false);
+    }
+
+    fn refresh_loaded_map_if_changed(&mut self, relative_path: &str) {
+        let Some(game_dir) = self.settings.cg_dir.as_deref() else {
+            return;
+        };
+        let Some(stamp) = file_stamp(&game_dir.join(relative_path)) else {
+            return;
+        };
+        let Some(loaded) = self.loaded.as_ref() else {
+            return;
+        };
+        if !loaded.key.eq_ignore_ascii_case(relative_path) || loaded.source_stamp == Some(stamp) {
+            return;
+        }
+        self.reload_map(relative_path, true);
+    }
+
+    fn reload_map(&mut self, relative_path: &str, preserve_navigation: bool) {
+        let Some(game_dir) = self.settings.cg_dir.clone() else {
+            self.status_error = Some("尚未设置 BlueCG 游戏目录".to_owned());
+            self.loaded = None;
+            return;
+        };
+        let full_path = game_dir.join(relative_path);
+        let stamp_before = file_stamp(&full_path);
+        let map = match MapData::load(&full_path) {
+            Ok(map) => map,
+            Err(error) => {
+                if preserve_navigation {
+                    return;
+                }
+                self.status_error = Some(format!("无法读取地图文件：{error}"));
+                self.loaded = None;
+                return;
+            }
+        };
+        let stamp_after = file_stamp(&full_path);
+        if stamp_before != stamp_after {
+            if !preserve_navigation {
+                self.status_error = Some("地图文件正在更新，请稍后".to_owned());
+                self.loaded = None;
+            }
+            return;
+        }
+        let tile_fingerprint = tile_fingerprint(&map);
+        let flags_fingerprint = flags_fingerprint(&map);
+        if preserve_navigation {
+            if let Some(loaded) = self.loaded.as_mut() {
+                if loaded.key.eq_ignore_ascii_case(relative_path)
+                    && loaded.tile_fingerprint == tile_fingerprint
+                    && loaded.flags_fingerprint == flags_fingerprint
+                {
+                    loaded.source_stamp = stamp_after;
+                    self.status_error = None;
+                    return;
+                }
+            }
+        }
+        let collision_mode = self
+            .snapshot
+            .collision_mode
+            .unwrap_or_else(|| infer_collision_mode(&map));
+        let reusable_catalog = if preserve_navigation {
+            self.loaded.as_ref().and_then(|loaded| {
+                if loaded.key.eq_ignore_ascii_case(relative_path)
+                    && loaded.tile_fingerprint == tile_fingerprint
+                {
+                    loaded.catalog.clone()
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        let (terrain, catalog) = if collision_mode == CollisionMode::GraphicInfo {
+            let catalog = reusable_catalog
+                .unwrap_or_else(|| Arc::new(self.catalog_cache.load_for_map(&game_dir, &map)));
+            let terrain = TerrainMap::classify_with_mode(&map, catalog.as_ref(), collision_mode);
+            (Arc::new(terrain), Some(catalog))
+        } else {
+            let terrain =
+                TerrainMap::classify_with_mode(&map, &GraphicCatalog::new(), collision_mode);
+            (Arc::new(terrain), None)
+        };
+        let pixels = Arc::new(MapPixels::from_kinds(
+            map.width as usize,
+            map.height as usize,
+            terrain.kinds(),
+            map_colors(self.settings.dark_mode),
+        ));
+        let stairs = find_stairs(&map)
+            .into_iter()
+            .map(|(cell, kind)| StairPoint { cell, kind })
+            .collect();
+        let teleports = find_teleports(&terrain);
+        let zoom_key = relative_path.to_ascii_lowercase();
+        if let Some(zoom) = self.settings.map_zooms.get(&zoom_key).copied() {
+            let clamped = zoom.clamp(1.0, 16.0);
+            if (clamped - zoom).abs() > f32::EPSILON {
+                self.settings.map_zooms.insert(zoom_key, clamped);
+                self.save_settings();
+            }
+            self.current_zoom = clamped;
+        } else {
+            self.settings.map_zooms.insert(zoom_key, self.current_zoom);
+            self.save_settings();
+        }
+        self.scene_revision += 1;
+        if !preserve_navigation {
+            self.automatic_target = false;
+        }
+        self.loaded = Some(LoadedMap {
+            key: relative_path.to_owned(),
+            pixels,
+            terrain,
+            catalog,
+            tile_fingerprint,
+            flags_fingerprint,
+            stairs,
+            teleports,
+            revision: self.scene_revision,
+            source_stamp: stamp_after,
+        });
+        self.status_error = None;
+    }
+
+    fn rebuild_route(&mut self) {
+        let Some(target) = self.tracker.target() else {
+            self.route = None;
+            self.route_key = None;
+            return;
+        };
+        let (Some(player), Some(loaded)) = (self.snapshot.player, self.loaded.as_ref()) else {
+            self.route = None;
+            self.route_key = None;
+            return;
+        };
+        let key = (player, target, loaded.revision);
+        if self.route_key == Some(key) {
+            return;
+        }
+        self.route_key = Some(key);
+        self.route = RoutePlanner::find_path(&loaded.terrain, player, target).map(Arc::new);
+    }
+
+    fn trigger_automatic_clue_target(&mut self, path: &str, clues: &[cg_clues::CoordinateClue]) {
+        let path_key = path.to_ascii_lowercase();
+        if (self.tracker.target().is_some() && !self.automatic_target)
+            || self.automatic_clue_disabled_maps.contains(&path_key)
+        {
+            return;
+        }
+        if self.automatic_target {
+            self.tracker.set_target(None);
+            self.selected_cell = None;
+            self.route = None;
+            self.route_key = None;
+            self.automatic_target = false;
+        }
+        let Some(player) = self.snapshot.player else {
+            return;
+        };
+        let arrival = self
+            .arrival_map_path
+            .as_deref()
+            .filter(|arrival_path| arrival_path.eq_ignore_ascii_case(path))
+            .and(self.arrival_cell);
+        if let Some(farthest) = find_farthest_excluding_arrival(clues, player, arrival) {
+            let cell = Cell::new(farthest.east, farthest.south);
+            if cell == player {
+                return;
+            }
+            self.tracker.set_target(Some(cell));
+            self.selected_cell = Some(cell);
+            self.automatic_target = true;
+        }
+    }
+
+    fn record_map_arrival(&mut self, path: &str, player: Option<Cell>) {
+        if self
+            .arrival_map_path
+            .as_deref()
+            .is_none_or(|arrival_path| !arrival_path.eq_ignore_ascii_case(path))
+        {
+            self.arrival_map_path = Some(path.to_owned());
+            self.arrival_cell = player;
+        }
+    }
+
+    fn poll_chat_clues(&mut self, path: &str) {
+        let Some(game_dir) = self.settings.cg_dir.as_deref() else {
+            return;
+        };
+        let include_existing = self.clue_initialized;
+        let new_clues = self.clue_reader.read_new(game_dir, include_existing);
+        self.clue_initialized = true;
+        if new_clues.is_empty() {
+            return;
+        }
+        let now = unix_now();
+        let mut cache = ClueCache::from_records(self.settings.clues.clone());
+        cache.upsert_batch(path, &self.snapshot.map_name, &new_clues, now);
+        self.settings.clues = cache.records(now);
+        self.save_settings();
+        self.trigger_automatic_clue_target(path, &new_clues);
+    }
+
+    fn save_settings(&self) {
+        let _ = self.settings_store.save(&self.settings);
+        let _ = self.settings_store.save_fallback(&self.settings);
+    }
+
+    fn game_text(&self, text: &str) -> String {
+        display_text(text, self.settings.game_text_script)
+    }
+
+    fn ui_text(&self, text: &str) -> String {
+        display_ui_text(text, self.settings.game_text_script)
+    }
+
+    fn recolor_loaded_map(&mut self) {
+        let Some(loaded) = self.loaded.as_mut() else {
+            return;
+        };
+        let revision = self.scene_revision.max(loaded.revision) + 1;
+        loaded.pixels = Arc::new(MapPixels::from_kinds(
+            loaded.terrain.width() as usize,
+            loaded.terrain.height() as usize,
+            loaded.terrain.kinds(),
+            map_colors(self.settings.dark_mode),
+        ));
+        loaded.revision = revision;
+        self.scene_revision = revision;
+    }
+}
+
+fn should_hold_title_drop(
+    was_online: bool,
+    dropped_at: &mut Option<Instant>,
+    now: Instant,
+) -> bool {
+    if !was_online {
+        return false;
+    }
+    let started = *dropped_at.get_or_insert(now);
+    now.saturating_duration_since(started) < ONLINE_TITLE_GRACE
+}
+
+fn interval_due(last: Option<Instant>, now: Instant, interval: Duration) -> bool {
+    last.is_none_or(|last| now.saturating_duration_since(last) >= interval)
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        length: metadata.len(),
+        modified: metadata.modified().ok(),
+    })
+}
+
+fn tile_fingerprint(map: &MapData) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for value in [map.width, map.height, map.len() as i32]
+        .into_iter()
+        .flat_map(i32::to_le_bytes)
+        .chain(
+            map.ground
+                .iter()
+                .chain(&map.objects)
+                .copied()
+                .flat_map(u16::to_le_bytes),
+        )
+    {
+        hash ^= u64::from(value);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn flags_fingerprint(map: &MapData) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for value in map.flags.iter().copied().flat_map(u16::to_le_bytes) {
+        hash ^= u64::from(value);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn map_colors(dark_mode: bool) -> MapColors {
+    let theme = cg_ui::theme::Theme::for_dark_mode(dark_mode);
+    MapColors {
+        walkable: theme.walkable.to_array(),
+        wall: theme.wall.to_array(),
+        wall_interior: theme.wall_interior.to_array(),
+        unexplored: theme.unexplored.to_array(),
+        teleport: theme.teleport.to_array(),
+    }
+}
+
+fn discover_game_directory() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(exe) = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+    {
+        candidates.push(exe);
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd);
+    }
+    #[cfg(windows)]
+    for letter in b'A'..=b'Z' {
+        candidates.push(PathBuf::from(format!("{}:\\BlueCG", char::from(letter))));
+    }
+    candidates
+        .into_iter()
+        .find(|path| path.join("bluecg.exe").is_file() && path.join("map").is_dir())
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn clue_selection_key(name: &str, east: i32, south: i32) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in name.trim().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("clue:{east}:{south}:{hash:016x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cg_clues::MapClue;
+    use cg_core::CellKind;
+    use cg_game::identity::MemoryIdentity;
+    use tempfile::TempDir;
+
+    fn controller_with_map(temp: &TempDir) -> AppController {
+        let mut controller = AppController {
+            settings_store: SettingsStore::new(
+                temp.path().join("portable.json"),
+                temp.path().join("fallback.json"),
+            ),
+            settings: Settings::default(),
+            windows: Vec::new(),
+            selected_process_id: Some(42),
+            tracker: DetectionTracker::default(),
+            reader: None,
+            catalog_cache: GraphicCatalogCache::default(),
+            loaded: None,
+            snapshot: GameSnapshot {
+                player: Some(Cell::new(0, 0)),
+                ..GameSnapshot::default()
+            },
+            route: None,
+            route_key: None,
+            selected_cell: None,
+            current_zoom: 1.0,
+            automatic_clue_disabled_maps: HashSet::new(),
+            automatic_target: false,
+            arrival_map_path: None,
+            arrival_cell: None,
+            clue_reader: ChatLogReader::default(),
+            clue_initialized: false,
+            status_error: None,
+            last_poll: None,
+            last_player_poll: None,
+            last_window_refresh: None,
+            title_drop_started: None,
+            scene_revision: 0,
+            guide: GuideState::load(temp.path().join("guide")),
+        };
+        let map = MapData {
+            width: 4,
+            height: 4,
+            ground: vec![1; 16],
+            objects: vec![0; 16],
+            flags: vec![0xC000; 16],
+        };
+        let terrain = Arc::new(TerrainMap::classify(&map, &cg_map::GraphicCatalog::new()));
+        let pixels = Arc::new(MapPixels::from_kinds(
+            4,
+            4,
+            terrain.kinds(),
+            MapColors::default(),
+        ));
+        controller.loaded = Some(LoadedMap {
+            key: "map\\0\\1.dat".to_owned(),
+            pixels,
+            terrain,
+            catalog: None,
+            tile_fingerprint: tile_fingerprint(&map),
+            flags_fingerprint: flags_fingerprint(&map),
+            stairs: Vec::new(),
+            teleports: Vec::new(),
+            revision: 1,
+            source_stamp: None,
+        });
+        controller.tracker.start(42);
+        controller.tracker.observe(PollInput {
+            process_id: 42,
+            title: "BlueCG [露比 I] Map:测试 Name:角色 Hp:100",
+            memory_identity: Some(&MemoryIdentity::default()),
+            map_path: Some("map\\0\\1.dat"),
+        });
+        controller
+    }
+
+    #[test]
+    fn selecting_the_same_list_item_twice_cancels_navigation() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+
+        controller.apply(UiAction::SelectItem {
+            key: "npc:2:2".to_owned(),
+            cell: Cell::new(2, 2),
+        });
+        assert_eq!(controller.tracker.target(), Some(Cell::new(2, 2)));
+        assert!(controller.route.is_some());
+
+        controller.apply(UiAction::SelectItem {
+            key: "npc:2:2".to_owned(),
+            cell: Cell::new(2, 2),
+        });
+        assert_eq!(controller.tracker.target(), None);
+        assert_eq!(controller.tracker.selected_item(), None);
+        assert!(controller.route.is_none());
+    }
+
+    #[test]
+    fn double_click_navigation_clears_the_list_selection() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.apply(UiAction::SelectItem {
+            key: "stair:2:2".to_owned(),
+            cell: Cell::new(2, 2),
+        });
+
+        controller.apply(UiAction::Navigate(Cell::new(3, 1)));
+
+        assert_eq!(controller.tracker.target(), Some(Cell::new(3, 1)));
+        assert_eq!(controller.tracker.selected_item(), None);
+        assert_eq!(controller.selected_cell, Some(Cell::new(3, 1)));
+        assert_eq!(
+            controller
+                .route
+                .as_ref()
+                .and_then(|route| route.path.last().copied()),
+            Some(Cell::new(3, 1))
+        );
+    }
+
+    #[test]
+    fn zoom_is_saved_for_the_visible_map() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+
+        controller.apply(UiAction::SetZoom(2.5));
+
+        assert_eq!(controller.current_zoom, 2.5);
+        assert_eq!(
+            controller.settings.map_zooms.get("map\\0\\1.dat"),
+            Some(&2.5)
+        );
+    }
+
+    #[test]
+    fn escaping_an_automatic_clue_target_suppresses_it_for_that_map_session() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.settings.clues.push(MapClue {
+            name: "宝箱".to_owned(),
+            east: 3,
+            south: 3,
+            source_map_path: "map\\0\\1.dat".to_owned(),
+            source_map_name: "测试".to_owned(),
+            observed_at: unix_now(),
+        });
+        let clues = vec![cg_clues::CoordinateClue::new("宝箱", 3, 3)];
+        controller.trigger_automatic_clue_target("map\\0\\1.dat", &clues);
+        assert_eq!(controller.tracker.target(), Some(Cell::new(3, 3)));
+        assert!(controller.automatic_clue_disabled_maps.is_empty());
+
+        controller.apply(UiAction::CancelNavigation);
+        controller.trigger_automatic_clue_target("map\\0\\1.dat", &clues);
+
+        assert_eq!(controller.tracker.target(), None);
+        assert!(controller
+            .automatic_clue_disabled_maps
+            .contains("map\\0\\1.dat"));
+    }
+
+    #[test]
+    fn manual_navigation_takes_priority_over_automatic_clues() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.settings.clues.push(MapClue {
+            name: "远标".to_owned(),
+            east: 3,
+            south: 3,
+            source_map_path: "map\\0\\1.dat".to_owned(),
+            source_map_name: "测试".to_owned(),
+            observed_at: unix_now(),
+        });
+
+        controller.apply(UiAction::Navigate(Cell::new(1, 2)));
+        let clues = vec![cg_clues::CoordinateClue::new("远标", 3, 3)];
+        controller.trigger_automatic_clue_target("map\\0\\1.dat", &clues);
+
+        assert_eq!(controller.tracker.target(), Some(Cell::new(1, 2)));
+    }
+
+    #[test]
+    fn stopping_detection_clears_the_current_navigation_goal() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.apply(UiAction::Navigate(Cell::new(2, 2)));
+
+        controller.apply(UiAction::Stop);
+
+        assert!(!controller.tracker.is_running());
+        assert_eq!(controller.tracker.target(), None);
+        assert!(controller.route.is_none());
+    }
+
+    #[test]
+    fn window_selection_is_locked_while_detection_is_running_and_unlocks_on_stop() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+
+        assert!(controller.view_model().detection_running);
+
+        controller.apply(UiAction::Stop);
+
+        assert!(!controller.view_model().detection_running);
+    }
+
+    #[test]
+    fn checkbox_preferences_are_saved_and_reloaded() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.settings_store = SettingsStore::new(
+            temp.path().join("portable.json"),
+            temp.path().join("fallback.json"),
+        );
+
+        controller.apply(UiAction::SetNpcVisible(false));
+        controller.apply(UiAction::SetFollow(false));
+        controller.apply(UiAction::SetStairGuidance(false));
+
+        let view = controller.view_model();
+        assert!(!view.npc_visible);
+        assert!(!view.follow_player);
+        assert!(!view.stair_guidance);
+        let reloaded = SettingsStore::new(
+            temp.path().join("portable.json"),
+            temp.path().join("fallback.json"),
+        )
+        .load();
+        assert!(!reloaded.npc_visible);
+        assert!(!reloaded.follow_player);
+        assert!(!reloaded.stair_guidance);
+        std::fs::remove_file(temp.path().join("portable.json")).unwrap();
+        let mirrored = SettingsStore::new(
+            temp.path().join("portable.json"),
+            temp.path().join("fallback.json"),
+        )
+        .load();
+        assert!(!mirrored.npc_visible);
+        assert!(!mirrored.follow_player);
+        assert!(!mirrored.stair_guidance);
+    }
+
+    #[test]
+    fn runtime_portals_are_added_to_the_visible_marker_scene() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.snapshot.portals.push(cg_game::npc::Portal {
+            east: 116,
+            south: 64,
+            unit_id: 24286,
+            model_id: 0,
+        });
+
+        let view = controller.view_model();
+        let scene = view.scene.expect("visible scene");
+
+        assert!(scene.stairs.iter().any(|point| {
+            point.cell == Cell::new(116, 64) && point.kind == MarkerKind::CaveEntrance
+        }));
+    }
+
+    #[test]
+    fn only_the_nearest_teleport_stone_is_shown_in_a_shared_arena_map() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.loaded.as_mut().unwrap().stairs = vec![
+            StairPoint {
+                cell: Cell::new(1, 1),
+                kind: MarkerKind::TeleportStone,
+            },
+            StairPoint {
+                cell: Cell::new(3, 2),
+                kind: MarkerKind::TeleportStone,
+            },
+        ];
+
+        let scene = controller.view_model().scene.expect("visible scene");
+        assert_eq!(scene.stairs.len(), 1);
+        assert_eq!(scene.stairs[0].cell, Cell::new(1, 1));
+
+        controller.snapshot.player = Some(Cell::new(3, 3));
+        let scene = controller.view_model().scene.expect("visible scene");
+        assert_eq!(scene.stairs.len(), 1);
+        assert_eq!(scene.stairs[0].cell, Cell::new(3, 2));
+    }
+
+    #[test]
+    fn unchanged_player_and_target_reuse_the_same_route_plan() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.apply(UiAction::Navigate(Cell::new(3, 3)));
+        let first = Arc::clone(controller.route.as_ref().expect("initial route"));
+
+        controller.rebuild_route();
+
+        assert!(Arc::ptr_eq(
+            &first,
+            controller.route.as_ref().expect("cached route")
+        ));
+    }
+
+    #[test]
+    fn moving_the_player_recomputes_the_route() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.apply(UiAction::Navigate(Cell::new(3, 3)));
+        let first = Arc::clone(controller.route.as_ref().expect("initial route"));
+        controller.snapshot.player = Some(Cell::new(1, 0));
+
+        controller.rebuild_route();
+
+        assert!(!Arc::ptr_eq(
+            &first,
+            controller.route.as_ref().expect("recomputed route")
+        ));
+    }
+
+    #[test]
+    fn window_bounds_are_cached_while_moving_and_flushed_on_exit() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        let bounds = cg_settings::WindowBounds {
+            x: 120,
+            y: 80,
+            width: 1280,
+            height: 800,
+        };
+
+        controller.set_window_bounds(bounds);
+
+        assert_eq!(controller.window_bounds(), Some(bounds));
+        assert!(!temp.path().join("portable.json").exists());
+        controller.flush_settings();
+        assert!(temp.path().join("portable.json").exists());
+    }
+
+    #[test]
+    fn switching_theme_recolors_the_loaded_map_pixels() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        let dark = cg_ui::theme::Theme::dark();
+
+        controller.apply(UiAction::SetDarkMode(true));
+
+        let scene = controller.view_model().scene.expect("visible map");
+        assert_eq!(scene.pixels.pixel(0, 0), dark.walkable.to_array());
+        assert_eq!(
+            controller.view_model().scene.expect("visible map").revision,
+            2
+        );
+    }
+
+    #[test]
+    fn process_access_failure_is_reported_as_an_error_not_waiting_for_login() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.settings.game_text_script = cg_core::chinese::ChineseScript::Simplified;
+        controller.tracker = DetectionTracker::default();
+        controller.tracker.start(42);
+        controller.status_error = Some("需要管理员权限".to_owned());
+
+        let view = controller.view_model();
+
+        assert_eq!(
+            view.connection,
+            ConnectionStatus::Error("需要管理员权限".to_owned())
+        );
+        assert_eq!(view.status_error.as_deref(), Some("需要管理员权限"));
+    }
+
+    #[test]
+    fn game_text_is_converted_for_display_and_can_be_restored_to_original() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.settings.game_text_script = cg_core::chinese::ChineseScript::Simplified;
+        controller.settings.npc_visible = true;
+        controller.tracker.observe(PollInput {
+            process_id: 42,
+            title: "BlueCG [露比 I] Map:法蘭城 Name:舊角色 Hp:100",
+            memory_identity: None,
+            map_path: Some("map\\0\\1.dat"),
+        });
+        controller.snapshot.map_name = "法蘭城".to_owned();
+        controller.snapshot.npcs = vec![cg_game::npc::Npc {
+            east: 2,
+            south: 2,
+            name: "遺失物使者".to_owned(),
+            unit_id: 1,
+            model_id: 1,
+        }];
+        controller.settings.clues.push(MapClue {
+            name: "雲煙山嶺".to_owned(),
+            east: 3,
+            south: 3,
+            source_map_path: "map\\0\\1.dat".to_owned(),
+            source_map_name: "法蘭城".to_owned(),
+            observed_at: unix_now(),
+        });
+
+        let simplified = controller.view_model();
+        let simplified_scene = simplified.scene.as_ref().expect("visible scene");
+
+        assert_eq!(
+            simplified.chinese_script,
+            cg_core::chinese::ChineseScript::Simplified
+        );
+        assert_eq!(simplified.identity_display, "露比 I · 旧角色");
+        assert!(controller.window_title().contains("旧角色"));
+        assert_eq!(simplified.map_name, "法兰城");
+        assert_eq!(simplified_scene.npcs[0].name, "遗失物使者");
+        assert_eq!(simplified_scene.clues[0].name, "云烟山岭");
+
+        controller.apply(UiAction::SetChineseScript(
+            cg_core::chinese::ChineseScript::Traditional,
+        ));
+        let original = controller.view_model();
+        let original_scene = original.scene.as_ref().expect("visible scene");
+
+        assert_eq!(
+            original.chinese_script,
+            cg_core::chinese::ChineseScript::Traditional
+        );
+        assert_eq!(original.identity_display, "露比 I · 舊角色");
+        assert!(controller.window_title().contains("舊角色"));
+        assert_eq!(original.map_name, "法蘭城");
+        assert_eq!(original_scene.npcs[0].name, "遺失物使者");
+        assert_eq!(original_scene.clues[0].name, "雲煙山嶺");
+    }
+
+    #[test]
+    fn new_world_map_batch_replaces_the_previous_automatic_target() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.trigger_automatic_clue_target(
+            "map\\0\\1.dat",
+            &[cg_clues::CoordinateClue::new("旧目标", 3, 3)],
+        );
+        assert_eq!(controller.tracker.target(), Some(Cell::new(3, 3)));
+        assert!(controller.automatic_target);
+
+        controller.trigger_automatic_clue_target(
+            "map\\0\\1.dat",
+            &[cg_clues::CoordinateClue::new("新目标", 0, 3)],
+        );
+
+        assert_eq!(controller.tracker.target(), Some(Cell::new(0, 3)));
+        assert!(controller.automatic_target);
+    }
+
+    #[test]
+    fn new_world_map_batch_at_player_position_clears_stale_automatic_target() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.trigger_automatic_clue_target(
+            "map\\0\\1.dat",
+            &[cg_clues::CoordinateClue::new("旧目标", 3, 3)],
+        );
+
+        controller.trigger_automatic_clue_target(
+            "map\\0\\1.dat",
+            &[cg_clues::CoordinateClue::new("当前位置", 0, 0)],
+        );
+
+        assert_eq!(controller.tracker.target(), None);
+        assert!(!controller.automatic_target);
+    }
+
+    #[test]
+    fn software_ui_messages_switch_scripts_without_restarting() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.settings.game_text_script = cg_core::chinese::ChineseScript::Simplified;
+        controller.status_error = Some("需要管理员权限".to_owned());
+
+        let simplified = controller.view_model();
+        assert_eq!(simplified.status_text(), "连接异常");
+        assert_eq!(
+            simplified.connection,
+            ConnectionStatus::Error("需要管理员权限".to_owned())
+        );
+
+        controller.apply(UiAction::SetChineseScript(
+            cg_core::chinese::ChineseScript::Traditional,
+        ));
+        let traditional = controller.view_model();
+
+        assert_eq!(
+            traditional.status_text(),
+            cg_core::chinese::ui_text("连接异常", cg_core::chinese::ChineseScript::Traditional)
+        );
+        assert_eq!(
+            traditional.connection,
+            ConnectionStatus::Error(cg_core::chinese::ui_text(
+                "需要管理员权限",
+                cg_core::chinese::ChineseScript::Traditional
+            ))
+        );
+    }
+
+    #[test]
+    fn escape_disables_world_map_auto_navigation_case_insensitively() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        let clue = [cg_clues::CoordinateClue::new("宝箱", 3, 3)];
+        controller.trigger_automatic_clue_target("map\\0\\1.dat", &clue);
+        controller.apply(UiAction::CancelNavigation);
+
+        controller.trigger_automatic_clue_target("MAP\\0\\1.DAT", &clue);
+
+        assert_eq!(controller.tracker.target(), None);
+    }
+
+    #[test]
+    fn different_world_map_names_on_one_cell_keep_distinct_selection_keys() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        for name in ["入口", "出口"] {
+            controller.settings.clues.push(MapClue {
+                name: name.to_owned(),
+                east: 2,
+                south: 2,
+                source_map_path: "map\\0\\1.dat".to_owned(),
+                source_map_name: "测试".to_owned(),
+                observed_at: unix_now(),
+            });
+        }
+
+        let view = controller.view_model();
+        let clues = &view.scene.expect("visible scene").clues;
+
+        assert_eq!(clues.len(), 2);
+        assert_ne!(clues[0].key, clues[1].key);
+    }
+
+    #[test]
+    fn arrival_point_excludes_the_incoming_stair_from_automatic_world_map_target() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.record_map_arrival("map\\0\\1.dat", Some(Cell::new(3, 3)));
+        controller.snapshot.player = Some(Cell::new(1, 1));
+
+        controller.trigger_automatic_clue_target(
+            "map\\0\\1.dat",
+            &[
+                cg_clues::CoordinateClue::new("入口楼梯", 3, 3),
+                cg_clues::CoordinateClue::new("其他标点", 0, 3),
+            ],
+        );
+
+        assert_eq!(controller.tracker.target(), Some(Cell::new(0, 3)));
+    }
+
+    #[test]
+    fn entering_a_new_layer_records_a_new_arrival_point_only_once() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.record_map_arrival("map\\1\\3\\100.dat", Some(Cell::new(8, 9)));
+        controller.record_map_arrival("MAP\\1\\3\\100.DAT", Some(Cell::new(1, 1)));
+        assert_eq!(controller.arrival_cell, Some(Cell::new(8, 9)));
+
+        controller.record_map_arrival("map\\1\\3\\101.dat", Some(Cell::new(4, 5)));
+        assert_eq!(controller.arrival_cell, Some(Cell::new(4, 5)));
+    }
+
+    #[test]
+    fn gathering_double_click_reuses_the_existing_route_planner() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        let map = MapData {
+            width: 100,
+            height: 100,
+            ground: vec![1; 10_000],
+            objects: vec![0; 10_000],
+            flags: vec![0xC000; 10_000],
+        };
+        let terrain = Arc::new(TerrainMap::classify(&map, &cg_map::GraphicCatalog::new()));
+        let pixels = Arc::new(MapPixels::from_kinds(
+            100,
+            100,
+            terrain.kinds(),
+            MapColors::default(),
+        ));
+        let loaded = controller.loaded.as_mut().unwrap();
+        loaded.key = r"map\0\11013.dat".to_owned();
+        loaded.terrain = terrain;
+        loaded.pixels = pixels;
+        controller.tracker.observe(PollInput {
+            process_id: 42,
+            title: "BlueCG [露比 I] Map:國營第24坑道 Name:角色 Hp:100",
+            memory_identity: Some(&MemoryIdentity::default()),
+            map_path: Some(r"map\0\11013.dat"),
+        });
+
+        controller.apply(UiAction::NavigateGathering {
+            location_id: "mining:iron:11013:16:12".to_owned(),
+        });
+
+        assert_eq!(controller.tracker.target(), Some(Cell::new(16, 12)));
+        assert!(controller.route.is_some());
+        assert_eq!(controller.selected_cell, Some(Cell::new(16, 12)));
+        assert_eq!(controller.view_model().gathering.message, None);
+    }
+
+    #[test]
+    fn main_map_annotation_layers_are_filtered_independently() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller
+            .guide
+            .add_annotation(
+                r"map\0\1.dat",
+                AnnotationKind::Npc,
+                Cell::new(1, 1),
+                "任务 NPC",
+                "",
+                1,
+            )
+            .unwrap();
+        controller
+            .guide
+            .add_annotation(
+                r"map\0\1.dat",
+                AnnotationKind::LevelOneMonster,
+                Cell::new(2, 2),
+                "1 等怪物",
+                "",
+                1,
+            )
+            .unwrap();
+        assert_eq!(controller.view_model().live_annotations.len(), 2);
+
+        controller.apply(UiAction::SetAnnotationVisible(AnnotationKind::Npc, false));
+        let view = controller.view_model();
+        assert_eq!(view.map_annotations.len(), 2);
+        assert_eq!(view.live_annotations.len(), 1);
+        assert_eq!(
+            view.live_annotations[0].kind,
+            AnnotationKind::LevelOneMonster
+        );
+        assert!(!controller.settings.annotation_npc_visible);
+        assert!(controller.settings.annotation_monster_visible);
+    }
+
+    #[test]
+    fn gathering_request_outside_the_live_map_never_changes_navigation() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.tracker.set_target(Some(Cell::new(2, 2)));
+
+        controller.apply(UiAction::NavigateGathering {
+            location_id: "mining:copper:59500:199:211".to_owned(),
+        });
+
+        assert_eq!(controller.tracker.target(), Some(Cell::new(2, 2)));
+        assert!(controller.view_model().gathering.message.is_some());
+    }
+
+    #[test]
+    fn product_window_title_uses_the_new_brand_in_both_scripts() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.tracker = DetectionTracker::default();
+        controller.settings.game_text_script = cg_core::chinese::ChineseScript::Simplified;
+
+        assert_eq!(controller.window_title(), "黑魔丸地图助手");
+
+        controller.settings.game_text_script = cg_core::chinese::ChineseScript::Traditional;
+        assert_eq!(controller.window_title(), "黑魔丸地圖助手");
+    }
+
+    #[test]
+    fn refreshes_the_same_map_when_the_game_updates_explored_cells() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        let relative = "map\\0\\1.dat";
+        let full = temp.path().join("map").join("0").join("1.dat");
+        write_test_map(&full, 3, 1, &[0xC000, 0, 0xC000]);
+        controller.settings.cg_dir = Some(temp.path().to_path_buf());
+        controller
+            .settings
+            .map_zooms
+            .insert(relative.to_ascii_lowercase(), 2.5);
+        controller.loaded = None;
+        controller.load_map(relative);
+
+        let initial = controller.loaded.as_ref().unwrap();
+        assert_eq!(CellKind::Unexplored, initial.terrain.kind_at(1, 0));
+        assert_eq!(2.5, controller.current_zoom);
+        let initial_revision = initial.revision;
+        let initial_catalog = initial.catalog.clone();
+        controller.automatic_target = true;
+
+        std::fs::write(&full, b"updating").unwrap();
+        controller.refresh_loaded_map_if_changed(relative);
+        assert_eq!(3, controller.loaded.as_ref().unwrap().terrain.width());
+        assert_eq!(
+            initial_revision,
+            controller.loaded.as_ref().unwrap().revision
+        );
+        assert_eq!(None, controller.status_error);
+
+        write_test_map(&full, 3, 1, &[0xC000, 0xC000, 0xC000]);
+        controller.refresh_loaded_map_if_changed(relative);
+
+        let refreshed = controller.loaded.as_ref().unwrap();
+        assert!(refreshed.revision > initial_revision);
+        assert_eq!(3, refreshed.terrain.width());
+        assert_eq!(CellKind::Walkable, refreshed.terrain.kind_at(1, 0));
+        assert_eq!(CellKind::Walkable, refreshed.terrain.kind_at(2, 0));
+        assert!(Arc::ptr_eq(
+            initial_catalog.as_ref().unwrap(),
+            refreshed.catalog.as_ref().unwrap()
+        ));
+        assert_eq!(2.5, controller.current_zoom);
+        assert!(controller.automatic_target);
+
+        let stable_revision = refreshed.revision;
+        let old_stamp = refreshed.source_stamp;
+        let file = std::fs::OpenOptions::new().write(true).open(&full).unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(2))
+            .unwrap();
+        drop(file);
+        controller.refresh_loaded_map_if_changed(relative);
+        assert_eq!(
+            stable_revision,
+            controller.loaded.as_ref().unwrap().revision
+        );
+        assert_ne!(old_stamp, controller.loaded.as_ref().unwrap().source_stamp);
+    }
+
+    #[test]
+    fn brief_battle_title_drop_keeps_the_online_scene() {
+        let started = Instant::now();
+        let mut dropped_at = None;
+
+        assert!(should_hold_title_drop(true, &mut dropped_at, started));
+        assert_eq!(Some(started), dropped_at);
+        assert!(should_hold_title_drop(
+            true,
+            &mut dropped_at,
+            started + Duration::from_millis(1499)
+        ));
+        assert!(!should_hold_title_drop(
+            true,
+            &mut dropped_at,
+            started + Duration::from_millis(1500)
+        ));
+
+        let mut offline = None;
+        assert!(!should_hold_title_drop(false, &mut offline, started));
+        assert_eq!(None, offline);
+    }
+
+    #[test]
+    fn fast_player_poll_interval_is_independent_from_full_polling() {
+        let started = Instant::now();
+        assert!(interval_due(None, started, PLAYER_POLL_INTERVAL));
+        assert!(!interval_due(
+            Some(started),
+            started + Duration::from_millis(49),
+            PLAYER_POLL_INTERVAL
+        ));
+        assert!(interval_due(
+            Some(started),
+            started + Duration::from_millis(50),
+            PLAYER_POLL_INTERVAL
+        ));
+        assert!(!interval_due(
+            Some(started),
+            started + Duration::from_millis(499),
+            FULL_POLL_INTERVAL
+        ));
+    }
+
+    fn write_test_map(path: &Path, width: i32, height: i32, flags: &[u16]) {
+        let count = (width * height) as usize;
+        assert_eq!(count, flags.len());
+        let mut bytes = Vec::with_capacity(20 + count * 6);
+        bytes.extend_from_slice(b"MAP\0");
+        bytes.extend_from_slice(&[0; 8]);
+        bytes.extend_from_slice(&width.to_le_bytes());
+        bytes.extend_from_slice(&height.to_le_bytes());
+        for _ in 0..count {
+            bytes.extend_from_slice(&1_u16.to_le_bytes());
+        }
+        for _ in 0..count {
+            bytes.extend_from_slice(&0_u16.to_le_bytes());
+        }
+        for flag in flags {
+            bytes.extend_from_slice(&flag.to_le_bytes());
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+}

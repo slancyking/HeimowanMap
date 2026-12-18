@@ -1,0 +1,212 @@
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "id": "bluecg-wiki-mining",
+      "title": "水藍 Wiki · 挖掘情報",
+      "url": "https://gamerch.com/blue-cg/452884",
+      "retrieved_at": "2026-12-18",
+      "attribution": "水藍魔力攻略 wiki（Gamerch）；仅整理等级、物品、图标代号及可核对坐标。"
+    },
+    {
+      "id": "bluecg-wiki-hunting",
+      "title": "水藍 Wiki · 狩獵情報",
+      "url": "https://gamerch.com/blue-cg/452901",
+      "retrieved_at": "2026-12-18",
+      "attribution": "水藍魔力攻略 wiki（Gamerch）；仅整理等级、物品、图标代号及可核对坐标。"
+    },
+    {
+      "id": "bluecg-wiki-logging",
+      "title": "水藍 Wiki · 伐木情報",
+      "url": "https://gamerch.com/blue-cg/452900",
+      "retrieved_at": "2026-12-18",
+      "attribution": "水藍魔力攻略 wiki（Gamerch）；仅整理等级、物品、图标代号及可核对坐标。"
+    },
+    {
+      "id": "bluecg-wiki-cutting",
+      "title": "水藍 Wiki · 剪取情報",
+      "url": "https://gamerch.com/blue-cg/452906",
+      "retrieved_at": "2026-12-18",
+      "attribution": "水藍魔力攻略 wiki（Gamerch）；仅整理等级、物品、图标代号及可核对坐标。"
+    }
+  ],
+  "items": [
+    { "id": "mining:copper", "name": "銅", "skill": "mining", "level": 1, "color": [190, 110, 62], "source_id": "bluecg-wiki-mining" },
+    { "id": "mining:broken-stone", "name": "碎石頭", "skill": "mining", "level": 1, "color": [126, 132, 140], "source_id": "bluecg-wiki-mining" },
+    { "id": "mining:iron", "name": "鐵", "skill": "mining", "level": 2, "color": [96, 119, 142], "source_id": "bluecg-wiki-mining" },
+    { "id": "mining:silver", "name": "銀", "skill": "mining", "level": 3, "color": [184, 196, 204], "source_id": "bluecg-wiki-mining" },
+    { "id": "mining:aluminum", "name": "鋁", "skill": "mining", "level": 3, "color": [161, 182, 200], "source_id": "bluecg-wiki-mining" },
+    { "id": "mining:pure-silver", "name": "純銀", "skill": "mining", "level": 4, "color": [218, 226, 231], "source_id": "bluecg-wiki-mining" },
+    { "id": "mining:gold", "name": "金", "skill": "mining", "level": 5, "color": [226, 178, 52], "source_id": "bluecg-wiki-mining" },
+    { "id": "mining:titanium", "name": "鈦礦石", "skill": "mining", "level": 5, "color": [132, 154, 164], "source_id": "bluecg-wiki-mining" },
+    { "id": "mining:platinum", "name": "白金", "skill": "mining", "level": 6, "color": [205, 222, 227], "source_id": "bluecg-wiki-mining" },
+
+    { "id": "hunting:tomato", "name": "蕃茄", "skill": "hunting", "level": 1, "color": [224, 74, 70], "source_id": "bluecg-wiki-hunting" },
+    { "id": "hunting:deer-hide", "name": "鹿皮", "skill": "hunting", "level": 1, "color": [172, 120, 73], "source_id": "bluecg-wiki-hunting" },
+    { "id": "hunting:egg", "name": "雞蛋", "skill": "hunting", "level": 1, "color": [233, 214, 164], "source_id": "bluecg-wiki-hunting" },
+    { "id": "hunting:flour", "name": "小麥粉", "skill": "hunting", "level": 1, "color": [220, 190, 126], "source_id": "bluecg-wiki-hunting" },
+    { "id": "hunting:rice", "name": "神聖米", "skill": "hunting", "level": 1, "color": [205, 187, 115], "source_id": "bluecg-wiki-hunting" },
+    { "id": "hunting:green-onion", "name": "蔥", "skill": "hunting", "level": 2, "color": [92, 158, 87], "source_id": "bluecg-wiki-hunting" },
+    { "id": "hunting:milk", "name": "牛奶", "skill": "hunting", "level": 2, "color": [224, 229, 224], "source_id": "bluecg-wiki-hunting" },
+    { "id": "hunting:pepper", "name": "青椒", "skill": "hunting", "level": 2, "color": [76, 150, 83], "source_id": "bluecg-wiki-hunting" },
+    { "id": "hunting:soybean", "name": "大豆", "skill": "hunting", "level": 2, "color": [188, 157, 85], "source_id": "bluecg-wiki-hunting" },
+    { "id": "hunting:salt", "name": "鹽", "skill": "hunting", "level": 3, "color": [205, 211, 214], "source_id": "bluecg-wiki-hunting" },
+
+    { "id": "logging:bamboo-species", "name": "孟宗竹", "skill": "logging", "level": 1, "color": [80, 144, 98], "source_id": "bluecg-wiki-logging" },
+    { "id": "logging:bamboo", "name": "竹子", "skill": "logging", "level": 1, "color": [104, 162, 92], "source_id": "bluecg-wiki-logging" },
+    { "id": "logging:lightwood", "name": "印度輕木", "skill": "logging", "level": 1, "color": [167, 134, 91], "source_id": "bluecg-wiki-logging" },
+    { "id": "logging:fir", "name": "樅", "skill": "logging", "level": 2, "color": [111, 124, 83], "source_id": "bluecg-wiki-logging" },
+    { "id": "logging:yellow-moon", "name": "黃月木", "skill": "logging", "level": 3, "color": [191, 153, 71], "source_id": "bluecg-wiki-logging" },
+    { "id": "logging:cornel", "name": "茱萸木", "skill": "logging", "level": 3, "color": [157, 105, 74], "source_id": "bluecg-wiki-logging" },
+    { "id": "logging:hemlock", "name": "鐵杉", "skill": "logging", "level": 4, "color": [123, 105, 84], "source_id": "bluecg-wiki-logging" },
+    { "id": "logging:pipa", "name": "琵琶木", "skill": "logging", "level": 5, "color": [137, 103, 78], "source_id": "bluecg-wiki-logging" },
+    { "id": "logging:apple-mint", "name": "蘋果薄荷", "skill": "logging", "level": 1, "color": [110, 171, 104], "source_id": "bluecg-wiki-logging" },
+    { "id": "logging:lemongrass", "name": "檸檬草", "skill": "logging", "level": 2, "color": [174, 188, 80], "source_id": "bluecg-wiki-logging" },
+    { "id": "logging:butterfly-flower", "name": "蝴蝶花", "skill": "logging", "level": 3, "color": [198, 133, 160], "source_id": "bluecg-wiki-logging" },
+    { "id": "logging:anchor-pear", "name": "果梨", "skill": "logging", "level": 4, "color": [193, 166, 91], "source_id": "bluecg-wiki-logging" },
+    { "id": "logging:peachwood", "name": "桃木", "skill": "logging", "level": 5, "color": [197, 123, 101], "source_id": "bluecg-wiki-logging" },
+
+    { "id": "cutting:hemp", "name": "麻", "skill": "cutting", "level": 1, "color": [181, 165, 112], "source_id": "bluecg-wiki-cutting" },
+    { "id": "cutting:kapok", "name": "木棉", "skill": "cutting", "level": 2, "color": [219, 208, 170], "source_id": "bluecg-wiki-cutting" },
+    { "id": "cutting:wool", "name": "羊毛", "skill": "cutting", "level": 3, "color": [222, 218, 205], "source_id": "bluecg-wiki-cutting" },
+    { "id": "cutting:cotton", "name": "棉花", "skill": "cutting", "level": 4, "color": [232, 229, 216], "source_id": "bluecg-wiki-cutting" },
+    { "id": "cutting:yarn", "name": "紗", "skill": "cutting", "level": 5, "color": [203, 201, 186], "source_id": "bluecg-wiki-cutting" },
+    { "id": "cutting:silk", "name": "蠶絲", "skill": "cutting", "level": 6, "color": [228, 206, 142], "source_id": "bluecg-wiki-cutting" },
+    { "id": "cutting:satin-silk", "name": "莎蓮娜紗", "skill": "cutting", "level": 7, "color": [163, 147, 196], "source_id": "bluecg-wiki-cutting" },
+    { "id": "cutting:genova-silk", "name": "傑諾瓦紗", "skill": "cutting", "level": 8, "color": [126, 135, 191], "source_id": "bluecg-wiki-cutting" }
+  ],
+  "locations": [
+    {
+      "id": "mining:iron:11013:16:12",
+      "item_id": "mining:iron",
+      "map_id": "bluecg:map/0/11013.dat",
+      "place": "国营第24坑道 地下1楼",
+      "east": 16,
+      "south": 12,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-mining"
+    },
+    {
+      "id": "mining:silver:11014:11:7",
+      "item_id": "mining:silver",
+      "map_id": "bluecg:map/0/11014.dat",
+      "place": "国营第24坑道 地下2楼",
+      "east": 11,
+      "south": 7,
+      "precision": "exact",
+      "note": "混合铜、铁",
+      "source_id": "bluecg-wiki-mining"
+    },
+    {
+      "id": "mining:silver:11014:5:30",
+      "item_id": "mining:silver",
+      "map_id": "bluecg:map/0/11014.dat",
+      "place": "国营第24坑道 地下2楼",
+      "east": 5,
+      "south": 30,
+      "precision": "exact",
+      "note": "混合铜、铁",
+      "source_id": "bluecg-wiki-mining"
+    },
+    {
+      "id": "mining:silver:11014:33:6",
+      "item_id": "mining:silver",
+      "map_id": "bluecg:map/0/11014.dat",
+      "place": "国营第24坑道 地下2楼",
+      "east": 33,
+      "south": 6,
+      "precision": "exact",
+      "note": "混合铜、铁",
+      "source_id": "bluecg-wiki-mining"
+    },
+    {
+      "id": "mining:copper:59500:199:211",
+      "item_id": "mining:copper",
+      "map_id": "bluecg:map/0/59500.dat",
+      "place": "盖雷布伦森林",
+      "east": 199,
+      "south": 211,
+      "precision": "exact",
+      "note": "混合铁",
+      "source_id": "bluecg-wiki-mining"
+    },
+    {
+      "id": "mining:gold:11000:53:9",
+      "item_id": "mining:gold",
+      "map_id": "bluecg:map/0/11000.dat",
+      "place": "维诺亚洞穴 地下1楼",
+      "east": 53,
+      "south": 9,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-mining"
+    },
+    {
+      "id": "hunting:deer-hide:59500:174:180",
+      "item_id": "hunting:deer-hide",
+      "map_id": "bluecg:map/0/59500.dat",
+      "place": "盖雷布伦森林",
+      "east": 174,
+      "south": 180,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:deer-hide:59500:110:140",
+      "item_id": "hunting:deer-hide",
+      "map_id": "bluecg:map/0/59500.dat",
+      "place": "盖雷布伦森林",
+      "east": 110,
+      "south": 140,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:rice:59500:189:148",
+      "item_id": "hunting:rice",
+      "map_id": "bluecg:map/0/59500.dat",
+      "place": "盖雷布伦森林",
+      "east": 189,
+      "south": 148,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "logging:cornel:59500:187:43",
+      "item_id": "logging:cornel",
+      "map_id": "bluecg:map/0/59500.dat",
+      "place": "盖雷布伦森林",
+      "east": 187,
+      "south": 43,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-logging"
+    },
+    {
+      "id": "logging:apple-mint:59510:80:100",
+      "item_id": "logging:apple-mint",
+      "map_id": "bluecg:map/0/59510.dat",
+      "place": "法兰城遗迹",
+      "east": 80,
+      "south": 100,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-logging"
+    },
+    {
+      "id": "cutting:kapok:100:347:145",
+      "item_id": "cutting:kapok",
+      "map_id": "bluecg:map/0/100.dat",
+      "place": "芙蕾雅 法兰城西门外",
+      "east": 347,
+      "south": 145,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-cutting"
+    }
+  ]
+}

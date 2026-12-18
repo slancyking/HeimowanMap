@@ -1,0 +1,15 @@
+[package]
+name = "cg-clues"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cg-core = { path = "../cg-core" }
+encoding_rs.workspace = true
+regex.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+

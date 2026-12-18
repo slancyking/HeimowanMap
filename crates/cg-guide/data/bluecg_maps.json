@@ -1,0 +1,238 @@
+{
+  "schema_version": 1,
+  "profile": "bluecg",
+  "maps": [
+    {
+      "id": "bluecg:map/0/100.dat",
+      "name": "芙蕾雅",
+      "aliases": ["芙蕾雅岛", "芙蕾雅島"],
+      "category": "野外",
+      "region": "芙蕾雅岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\100.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/300.dat",
+      "name": "索奇亚",
+      "aliases": ["索奇亚岛", "索奇亞島"],
+      "category": "野外",
+      "region": "索奇亚岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\300.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/400.dat",
+      "name": "莎莲娜",
+      "aliases": ["莎莲娜岛", "莎蓮娜島"],
+      "category": "野外",
+      "region": "莎莲娜岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\400.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/1000.dat",
+      "name": "法兰城",
+      "aliases": ["法蘭城"],
+      "category": "城镇",
+      "region": "芙蕾雅岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\1000.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/2100.dat",
+      "name": "维诺亚村",
+      "aliases": ["維諾亞村"],
+      "category": "城镇",
+      "region": "芙蕾雅岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\2100.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/11000.dat",
+      "name": "维诺亚洞穴 地下1楼",
+      "aliases": ["維諾亞洞窟 地下1樓", "维诺亚洞窟 地下1层"],
+      "category": "洞窟",
+      "region": "芙蕾雅岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\11000.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/11001.dat",
+      "name": "维诺亚洞穴 地下2楼",
+      "aliases": ["維諾亞洞窟 地下2樓", "维诺亚洞窟 地下2层"],
+      "category": "洞窟",
+      "region": "芙蕾雅岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\11001.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/11002.dat",
+      "name": "维诺亚洞穴 地下3楼",
+      "aliases": ["維諾亞洞窟 地下3樓", "维诺亚洞窟 地下3层"],
+      "category": "洞窟",
+      "region": "芙蕾雅岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\11002.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/11003.dat",
+      "name": "哈巴鲁东边洞穴 地下1楼",
+      "aliases": ["哈巴魯東邊洞穴 地下1樓", "哈巴鲁东边洞穴 地下1层"],
+      "category": "洞窟",
+      "region": "芙蕾雅岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\11003.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/11004.dat",
+      "name": "哈巴鲁东边洞穴 地下2楼",
+      "aliases": ["哈巴魯東邊洞穴 地下2樓", "哈巴鲁东边洞穴 地下2层"],
+      "category": "洞窟",
+      "region": "芙蕾雅岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\11004.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/11013.dat",
+      "name": "国营第24坑道 地下1楼",
+      "aliases": ["國營第24坑道 地下1樓", "国营第24坑道 地下1层", "國營第24坑道"],
+      "category": "洞窟",
+      "region": "芙蕾雅岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\11013.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/11014.dat",
+      "name": "国营第24坑道 地下2楼",
+      "aliases": ["國營第24坑道 地下2樓", "国营第24坑道 地下2层"],
+      "category": "洞窟",
+      "region": "芙蕾雅岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\11014.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/11500.dat",
+      "name": "国营第24坑道 地下3楼",
+      "aliases": ["國營第24坑道 地下3樓", "国营第24坑道 地下3层"],
+      "category": "洞窟",
+      "region": "芙蕾雅岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\11500.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/11501.dat",
+      "name": "国营第24坑道 地下4楼",
+      "aliases": ["國營第24坑道 地下4樓", "国营第24坑道 地下4层"],
+      "category": "洞窟",
+      "region": "芙蕾雅岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\11501.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/15000.dat",
+      "name": "莎莲娜海底洞窟 地下1楼",
+      "aliases": ["莎蓮娜海底洞窟 地下1樓", "莎莲娜海底洞窟 地下1层"],
+      "category": "洞窟",
+      "region": "莎莲娜岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\15000.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/15001.dat",
+      "name": "莎莲娜海底洞窟 地下2楼",
+      "aliases": ["莎蓮娜海底洞窟 地下2樓", "莎莲娜海底洞窟 地下2层"],
+      "category": "洞窟",
+      "region": "莎莲娜岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\15001.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/15103.dat",
+      "name": "海贼的矿山",
+      "aliases": ["海賊的礦山"],
+      "category": "洞窟",
+      "region": "莎莲娜岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\15103.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/15592.dat",
+      "name": "维诺亚海底洞窟",
+      "aliases": ["維諾亞海底洞窟"],
+      "category": "洞窟",
+      "region": "芙蕾雅岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\15592.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/33200.dat",
+      "name": "阿凯鲁法村",
+      "aliases": ["阿凱魯法村"],
+      "category": "城镇",
+      "region": "米内葛尔岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\33200.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/43000.dat",
+      "name": "库鲁克斯岛",
+      "aliases": ["庫魯克斯島"],
+      "category": "野外",
+      "region": "库鲁克斯岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\43000.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/43100.dat",
+      "name": "哥拉尔镇",
+      "aliases": ["哥拉爾鎮"],
+      "category": "城镇",
+      "region": "库鲁克斯岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\43100.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/43500.dat",
+      "name": "米诺基亚镇",
+      "aliases": ["米諾基亞鎮"],
+      "category": "城镇",
+      "region": "库鲁克斯岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\43500.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/46014.dat",
+      "name": "伊利斯矿山入口 大坑道",
+      "aliases": ["伊利斯礦山入口 大坑道"],
+      "category": "洞窟",
+      "region": "库鲁克斯岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\46014.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/46015.dat",
+      "name": "伊利斯矿山 地下1楼",
+      "aliases": ["伊利斯礦山 地下1樓"],
+      "category": "洞窟",
+      "region": "库鲁克斯岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\46015.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/59500.dat",
+      "name": "盖雷布伦森林",
+      "aliases": ["蓋雷布倫森林"],
+      "category": "野外",
+      "region": "艾夏岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\59500.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/59503.dat",
+      "name": "布拉基姆高地",
+      "aliases": [],
+      "category": "野外",
+      "region": "艾夏岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\59503.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/59504.dat",
+      "name": "布拉基姆高地",
+      "aliases": ["布拉基姆高地 另一地形"],
+      "category": "野外",
+      "region": "艾夏岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\59504.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/59510.dat",
+      "name": "法兰城遗迹",
+      "aliases": ["法蘭城遺跡"],
+      "category": "野外",
+      "region": "艾夏岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\59510.dat" }]
+    },
+    {
+      "id": "bluecg:map/0/59521.dat",
+      "name": "艾夏岛",
+      "aliases": ["艾夏島"],
+      "category": "野外",
+      "region": "艾夏岛",
+      "bindings": [{ "profile": "bluecg", "relative_path": "map\\0\\59521.dat" }]
+    }
+  ]
+}

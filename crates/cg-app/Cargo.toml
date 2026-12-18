@@ -1,0 +1,23 @@
+[package]
+name = "cg-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cg-core = { path = "../cg-core" }
+cg-map = { path = "../cg-map" }
+cg-route = { path = "../cg-route" }
+cg-game = { path = "../cg-game" }
+cg-clues = { path = "../cg-clues" }
+cg-settings = { path = "../cg-settings" }
+cg-guide = { path = "../cg-guide" }
+cg-ui = { path = "../cg-ui" }
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+eframe = { version = "0.35.0", default-features = false, features = ["default_fonts", "glow"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+

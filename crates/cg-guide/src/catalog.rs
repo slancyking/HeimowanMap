@@ -1,0 +1,395 @@
+use cg_core::chinese::{convert, ui_text, ChineseScript};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+pub const BLUECG_PROFILE: &str = "bluecg";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapBinding {
+    pub profile: String,
+    pub relative_path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapEntry {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub region: String,
+    #[serde(default)]
+    pub bindings: Vec<MapBinding>,
+}
+
+impl MapEntry {
+    pub fn display_name(&self, script: ChineseScript) -> String {
+        ui_text(&self.name, script)
+    }
+
+    pub fn binding_for_profile(&self, profile: &str) -> Option<&str> {
+        self.bindings
+            .iter()
+            .find(|binding| binding.profile.eq_ignore_ascii_case(profile))
+            .map(|binding| binding.relative_path.as_str())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MapCatalog {
+    schema_version: u32,
+    profile: String,
+    entries: Vec<MapEntry>,
+}
+
+#[derive(Deserialize)]
+struct MapCatalogFile {
+    schema_version: u32,
+    profile: String,
+    maps: Vec<MapEntry>,
+}
+
+#[derive(Deserialize)]
+struct MapExtrasFile {
+    maps: Vec<MapEntry>,
+}
+
+impl MapCatalog {
+    pub fn bundled() -> Result<Self, serde_json::Error> {
+        let mut catalog = Self::from_json(include_str!("../data/bluecg_maps.json"))?;
+        let extra: MapExtrasFile =
+            serde_json::from_str(include_str!("../data/bluecg_wiki_maps.json"))?;
+        for entry in extra.maps {
+            if !catalog
+                .entries
+                .iter()
+                .any(|existing| existing.id == entry.id)
+            {
+                catalog.entries.push(entry);
+            }
+        }
+        Ok(catalog)
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
+        let file: MapCatalogFile = serde_json::from_str(text)?;
+        Ok(Self {
+            schema_version: file.schema_version,
+            profile: file.profile,
+            entries: file.maps,
+        })
+    }
+
+    pub fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+
+    pub fn profile(&self) -> &str {
+        &self.profile
+    }
+
+    pub fn entries(&self) -> &[MapEntry] {
+        &self.entries
+    }
+
+    pub fn entry(&self, id: &str) -> Option<&MapEntry> {
+        self.entries.iter().find(|entry| entry.id == id)
+    }
+
+    pub fn path_for(&self, id: &str) -> Option<Option<&str>> {
+        self.entry(id)
+            .map(|entry| entry.binding_for_profile(&self.profile))
+    }
+
+    pub fn map_id_for_path(&self, relative_path: &Path) -> Option<&str> {
+        let wanted = normalize_path(&relative_path.to_string_lossy());
+        self.entries
+            .iter()
+            .find(|entry| {
+                entry.bindings.iter().any(|binding| {
+                    binding.profile.eq_ignore_ascii_case(&self.profile)
+                        && normalize_path(&binding.relative_path) == wanted
+                })
+            })
+            .map(|entry| entry.id.as_str())
+    }
+
+    pub fn search(&self, query: &str) -> Vec<&MapEntry> {
+        let query = query.trim();
+        if query.is_empty() {
+            return self.entries.iter().collect();
+        }
+        let query_terms = search_variants(query);
+        let mut matches: Vec<(u8, &MapEntry)> = self
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let mut terms = Vec::new();
+                terms.extend(search_variants(&entry.name));
+                terms.extend(search_variants(&entry.id));
+                terms.extend(search_variants(&entry.category));
+                terms.extend(search_variants(&entry.region));
+                for alias in &entry.aliases {
+                    terms.extend(search_variants(alias));
+                }
+                for binding in &entry.bindings {
+                    terms.extend(search_variants(&binding.relative_path));
+                }
+                let rank = query_terms
+                    .iter()
+                    .flat_map(|query| {
+                        terms.iter().map(move |term| {
+                            if term == query {
+                                0
+                            } else if term.starts_with(query) {
+                                1
+                            } else if term.contains(query) {
+                                2
+                            } else {
+                                3
+                            }
+                        })
+                    })
+                    .min()?;
+                (rank < 3).then_some((rank, entry))
+            })
+            .collect();
+        matches.sort_by(|left, right| {
+            (left.0, &left.1.name, &left.1.id).cmp(&(right.0, &right.1.name, &right.1.id))
+        });
+        matches.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    pub fn with_learned(&self, learned: &LearnedMapStore) -> Self {
+        let mut merged = self.clone();
+        for learned_entry in learned.entries() {
+            if !is_fixed_runtime_path(&learned_entry.relative_path) {
+                continue;
+            }
+            if self
+                .map_id_for_path(Path::new(&learned_entry.relative_path))
+                .is_some()
+            {
+                continue;
+            }
+            let normalized = normalize_path(&learned_entry.relative_path);
+            merged.entries.push(MapEntry {
+                id: format!("learned:{normalized}"),
+                name: convert(
+                    &learned_entry.name,
+                    ChineseScript::Traditional,
+                    ChineseScript::Simplified,
+                ),
+                aliases: vec![learned_entry.name.clone()],
+                category: "已识别地图".to_owned(),
+                region: String::new(),
+                bindings: vec![MapBinding {
+                    profile: BLUECG_PROFILE.to_owned(),
+                    relative_path: learned_entry.relative_path.clone(),
+                }],
+            });
+        }
+        merged
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LearnedMap {
+    pub relative_path: String,
+    pub name: String,
+    pub learned_at: i64,
+    #[serde(default)]
+    pub first_seen_at: i64,
+    #[serde(default)]
+    pub last_seen_at: i64,
+    #[serde(default)]
+    pub width: Option<i32>,
+    #[serde(default)]
+    pub height: Option<i32>,
+    #[serde(default)]
+    pub file_size: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LearnedMapStore {
+    path: PathBuf,
+    entries: Vec<LearnedMap>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct LearnedMapFile {
+    schema_version: u32,
+    maps: Vec<LearnedMap>,
+}
+
+impl LearnedMapStore {
+    pub fn load(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let file = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<LearnedMapFile>(&text).ok())
+            .filter(|file| file.schema_version == 1)
+            .unwrap_or_default();
+        Self {
+            path,
+            entries: file.maps,
+        }
+    }
+
+    pub fn empty(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            entries: Vec::new(),
+        }
+    }
+
+    pub fn entries(&self) -> &[LearnedMap] {
+        &self.entries
+    }
+
+    pub fn learn(&mut self, relative_path: &str, name: &str, learned_at: i64) -> bool {
+        self.observe(relative_path, name, learned_at, None)
+    }
+
+    pub fn observe(
+        &mut self,
+        relative_path: &str,
+        name: &str,
+        observed_at: i64,
+        map_info: Option<(i32, i32, u64)>,
+    ) -> bool {
+        if !is_runtime_map_path(relative_path) || name.trim().is_empty() {
+            return false;
+        }
+        let normalized = normalize_path(relative_path);
+        let name = name.trim();
+        let (width, height, file_size) = match map_info {
+            Some((width, height, file_size)) => (Some(width), Some(height), Some(file_size)),
+            None => (None, None, None),
+        };
+        if let Some(existing) = self
+            .entries
+            .iter_mut()
+            .find(|entry| normalize_path(&entry.relative_path) == normalized)
+        {
+            let mut changed = false;
+            if existing.first_seen_at == 0 {
+                existing.first_seen_at = observed_at;
+                changed = true;
+            }
+            if existing.last_seen_at == 0
+                || observed_at.saturating_sub(existing.last_seen_at) >= 3600
+            {
+                existing.last_seen_at = observed_at;
+                changed = true;
+            }
+            if existing.name != name {
+                existing.name = name.to_owned();
+                existing.learned_at = observed_at;
+                changed = true;
+            }
+            if width.is_some()
+                && (existing.width, existing.height, existing.file_size)
+                    != (width, height, file_size)
+            {
+                existing.width = width;
+                existing.height = height;
+                existing.file_size = file_size;
+                changed = true;
+            }
+            return changed;
+        }
+        self.entries.push(LearnedMap {
+            relative_path: relative_path.replace('/', "\\"),
+            name: name.to_owned(),
+            learned_at: observed_at,
+            first_seen_at: observed_at,
+            last_seen_at: observed_at,
+            width,
+            height,
+            file_size,
+        });
+        true
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let file = LearnedMapFile {
+            schema_version: 1,
+            maps: self.entries.clone(),
+        };
+        let text = serde_json::to_string_pretty(&file)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let temp = self.path.with_extension("json.tmp");
+        let mut output = fs::File::create(&temp)?;
+        output.write_all(text.as_bytes())?;
+        output.sync_all()?;
+        drop(output);
+        fs::rename(temp, &self.path)
+    }
+}
+
+fn is_fixed_runtime_path(path: &str) -> bool {
+    let path = normalize_path(path);
+    let mut parts = path.split('\\');
+    parts.next() == Some("map")
+        && parts.next() == Some("0")
+        && parts.next().is_some_and(|file| {
+            file.strip_suffix(".dat")
+                .is_some_and(|id| !id.is_empty() && id.chars().all(|value| value.is_ascii_digit()))
+        })
+        && parts.next().is_none()
+}
+
+pub fn is_fixed_map_path(path: &str) -> bool {
+    is_fixed_runtime_path(path)
+}
+
+fn is_runtime_map_path(path: &str) -> bool {
+    let path = normalize_path(path);
+    let parts: Vec<&str> = path.split('\\').collect();
+    match parts.as_slice() {
+        ["map", floor, file] => valid_number(floor) && valid_dat_file(file),
+        ["map", floor, sub, file] => {
+            valid_number(floor) && valid_number(sub) && valid_dat_file(file)
+        }
+        _ => false,
+    }
+}
+
+fn valid_number(value: &str) -> bool {
+    !value.is_empty() && value.chars().all(|digit| digit.is_ascii_digit())
+}
+
+fn valid_dat_file(file: &str) -> bool {
+    file.strip_suffix(".dat").is_some_and(valid_number)
+}
+
+fn normalize_path(path: &str) -> String {
+    path.trim()
+        .replace('/', "\\")
+        .trim_start_matches(".\\")
+        .to_ascii_lowercase()
+}
+
+fn normalize_term(text: &str) -> String {
+    text.trim()
+        .to_lowercase()
+        .chars()
+        .filter(|value| !value.is_whitespace() && !matches!(value, '_' | '-' | '|'))
+        .collect()
+}
+
+fn search_variants(text: &str) -> Vec<String> {
+    let simplified = convert(text, ChineseScript::Traditional, ChineseScript::Simplified);
+    let mut result = vec![normalize_term(text), normalize_term(&simplified)];
+    result.sort();
+    result.dedup();
+    result
+}
