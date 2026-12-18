@@ -4,7 +4,7 @@ use std::path::Path;
 
 #[test]
 fn bundled_names_and_coordinates_match_the_configured_game_installation() {
-    let Ok(root) = std::env::var("CGSTAIRFINDER_CGDIR") else {
+    let Ok(root) = std::env::var("HEIMOWAN_MAP_CGDIR") else {
         return;
     };
     let root = Path::new(&root);

@@ -39,11 +39,13 @@ impl App for DesktopApp {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
-        ctx.request_repaint_after(Duration::from_millis(if self.controller.is_running() {
-            50
-        } else {
-            1000
-        }));
+        ctx.request_repaint_after(Duration::from_millis(
+            if self.controller.needs_fast_repaint() {
+                50
+            } else {
+                1000
+            },
+        ));
         let top_most = self.controller.top_most();
         if self.applied_window_level != Some(top_most) {
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if top_most {

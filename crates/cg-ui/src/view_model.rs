@@ -212,6 +212,9 @@ pub struct ViewModel {
     pub map_annotations: Vec<AnnotationView>,
     pub live_annotations: Vec<AnnotationView>,
     pub update_status: String,
+    pub update_progress: Option<f32>,
+    pub update_progress_text: Option<String>,
+    pub update_busy: bool,
     pub update_can_install: bool,
 }
 

@@ -668,7 +668,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--html-dir", type=Path)
     parser.add_argument("--data-dir", type=Path, default=root / "crates/cg-guide/data")
-    parser.add_argument("--game-dir", type=Path, default=os.environ.get("CGSTAIRFINDER_CGDIR"))
+    parser.add_argument("--game-dir", type=Path, default=os.environ.get("HEIMOWAN_MAP_CGDIR"))
     parser.add_argument("--stats", action="store_true")
     args = parser.parse_args()
 

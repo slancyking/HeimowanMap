@@ -1,9 +1,10 @@
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::mpsc::{self, Receiver};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
+use std::time::Duration;
 
 const MANIFEST_URL: &str =
     "https://github.com/slancyking/HeimowanMap/releases/latest/download/latest.json";
@@ -31,19 +32,76 @@ pub struct UpdateAsset {
 }
 
 #[derive(Clone, Debug)]
-pub enum UpdatePhase {
+enum UpdatePhase {
     Idle,
     Checking,
     UpToDate,
     Available(UpdateManifest),
-    Installing,
+    Installing {
+        version: String,
+        stage: InstallStage,
+    },
     Error(String),
+}
+
+#[derive(Clone, Debug)]
+enum InstallStage {
+    Downloading { downloaded: u64, total: u64 },
+    Verifying,
+    Extracting,
+    Preparing,
+    Restarting,
+}
+
+impl InstallStage {
+    fn status_text(&self, version: &str) -> String {
+        match self {
+            Self::Downloading { .. } => format!("正在下载 v{version} 更新…"),
+            Self::Verifying => "正在校验更新包（SHA-256）…".to_owned(),
+            Self::Extracting => "正在解压更新包…".to_owned(),
+            Self::Preparing => "正在准备替换程序…".to_owned(),
+            Self::Restarting => "更新已就绪，正在重启…".to_owned(),
+        }
+    }
+
+    fn progress(&self) -> f32 {
+        match self {
+            Self::Downloading { downloaded, total } if *total > 0 => {
+                (*downloaded as f32 / *total as f32).clamp(0.0, 1.0)
+            }
+            Self::Restarting => 1.0,
+            Self::Downloading { .. } | Self::Verifying | Self::Extracting | Self::Preparing => 0.0,
+        }
+    }
+
+    fn progress_text(&self) -> Option<String> {
+        match self {
+            Self::Downloading { downloaded, total } if *total > 0 => {
+                let downloaded = (*downloaded).min(*total);
+                let percentage = downloaded as f32 / *total as f32 * 100.0;
+                Some(format!(
+                    "{} / {} · {:.0}%",
+                    format_bytes(downloaded),
+                    format_bytes(*total),
+                    percentage
+                ))
+            }
+            Self::Restarting => Some("100%".to_owned()),
+            Self::Downloading { .. } | Self::Verifying | Self::Extracting | Self::Preparing => None,
+        }
+    }
+}
+
+enum InstallEvent {
+    Stage(InstallStage),
+    Finished(Result<(), String>),
 }
 
 pub struct UpdateManager {
     current: String,
     phase: UpdatePhase,
     receiver: Option<Receiver<Result<UpdateManifest, String>>>,
+    install_receiver: Option<Receiver<InstallEvent>>,
     exit_requested: bool,
 }
 
@@ -53,6 +111,7 @@ impl UpdateManager {
             current: current.into(),
             phase: UpdatePhase::Idle,
             receiver: None,
+            install_receiver: None,
             exit_requested: false,
         }
     }
@@ -65,6 +124,31 @@ impl UpdateManager {
         matches!(self.phase, UpdatePhase::Available(_))
     }
 
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self.phase,
+            UpdatePhase::Checking | UpdatePhase::Installing { .. }
+        )
+    }
+
+    pub fn is_installing(&self) -> bool {
+        matches!(self.phase, UpdatePhase::Installing { .. })
+    }
+
+    pub fn progress(&self) -> Option<f32> {
+        match &self.phase {
+            UpdatePhase::Installing { stage, .. } => Some(stage.progress()),
+            _ => None,
+        }
+    }
+
+    pub fn progress_text(&self) -> Option<String> {
+        match &self.phase {
+            UpdatePhase::Installing { stage, .. } => stage.progress_text(),
+            _ => None,
+        }
+    }
+
     pub fn status_text(&self) -> String {
         match &self.phase {
             UpdatePhase::Idle => "尚未检查更新".to_owned(),
@@ -73,13 +157,13 @@ impl UpdateManager {
             UpdatePhase::Available(manifest) => {
                 format!("发现新版本 v{}，可下载并更新", manifest.version)
             }
-            UpdatePhase::Installing => "正在下载、校验并准备更新…".to_owned(),
-            UpdatePhase::Error(error) => format!("检查更新失败：{error}"),
+            UpdatePhase::Installing { version, stage } => stage.status_text(version),
+            UpdatePhase::Error(error) => format!("更新失败：{error}"),
         }
     }
 
     pub fn check_async(&mut self) {
-        if matches!(self.phase, UpdatePhase::Checking | UpdatePhase::Installing) {
+        if self.is_busy() {
             return;
         }
         let (sender, receiver) = mpsc::channel();
@@ -92,6 +176,11 @@ impl UpdateManager {
     }
 
     pub fn poll(&mut self) {
+        self.poll_check();
+        self.poll_install();
+    }
+
+    fn poll_check(&mut self) {
         let Some(receiver) = self.receiver.as_ref() else {
             return;
         };
@@ -108,22 +197,75 @@ impl UpdateManager {
         };
     }
 
+    fn poll_install(&mut self) {
+        let Some(receiver) = self.install_receiver.take() else {
+            return;
+        };
+        let mut finished = false;
+        loop {
+            match receiver.try_recv() {
+                Ok(InstallEvent::Stage(stage)) => {
+                    if let UpdatePhase::Installing {
+                        stage: current_stage,
+                        ..
+                    } = &mut self.phase
+                    {
+                        *current_stage = stage;
+                    }
+                }
+                Ok(InstallEvent::Finished(Ok(()))) => {
+                    self.exit_requested = true;
+                    finished = true;
+                    break;
+                }
+                Ok(InstallEvent::Finished(Err(error))) => {
+                    self.phase = UpdatePhase::Error(error);
+                    finished = true;
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.phase = UpdatePhase::Error("更新进程意外中断".to_owned());
+                    finished = true;
+                    break;
+                }
+            }
+        }
+        if !finished {
+            self.install_receiver = Some(receiver);
+        }
+    }
+
     pub fn install_available(&mut self) {
         let UpdatePhase::Available(manifest) = &self.phase else {
             return;
         };
         let manifest = manifest.clone();
-        self.phase = UpdatePhase::Installing;
-        match download_and_prepare(&manifest) {
-            Ok((new_exe, script)) => {
+        let version = manifest.version.clone();
+        let total = manifest.asset.size;
+        let (sender, receiver) = mpsc::channel();
+        self.install_receiver = Some(receiver);
+        self.phase = UpdatePhase::Installing {
+            version,
+            stage: InstallStage::Downloading {
+                downloaded: 0,
+                total,
+            },
+        };
+        thread::spawn(move || {
+            let result = download_and_prepare(&manifest, |stage| {
+                let _ = sender.send(InstallEvent::Stage(stage));
+            })
+            .and_then(|(new_exe, script)| {
+                let _ = sender.send(InstallEvent::Stage(InstallStage::Restarting));
                 if launch_replacement(&script, &new_exe) {
-                    self.exit_requested = true;
+                    Ok(())
                 } else {
-                    self.phase = UpdatePhase::Error("无法启动更新辅助程序".to_owned());
+                    Err("无法启动更新辅助程序".to_owned())
                 }
-            }
-            Err(error) => self.phase = UpdatePhase::Error(error),
-        }
+            });
+            let _ = sender.send(InstallEvent::Finished(result));
+        });
     }
 }
 
@@ -175,12 +317,23 @@ fn validate_manifest(manifest: &UpdateManifest) -> Result<(), String> {
     Ok(())
 }
 
-fn download_and_prepare(manifest: &UpdateManifest) -> Result<(PathBuf, PathBuf), String> {
+fn download_and_prepare<F>(
+    manifest: &UpdateManifest,
+    mut report: F,
+) -> Result<(PathBuf, PathBuf), String>
+where
+    F: FnMut(InstallStage),
+{
     let root = update_dir();
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).map_err(|error| format!("无法创建更新目录：{error}"))?;
     let zip = root.join(&manifest.asset.name);
-    let status = hidden_command("curl.exe")
+    let total = manifest.asset.size;
+    report(InstallStage::Downloading {
+        downloaded: 0,
+        total,
+    });
+    let mut child = hidden_command("curl.exe")
         .args([
             "-fsSL",
             "--connect-timeout",
@@ -193,14 +346,48 @@ fn download_and_prepare(manifest: &UpdateManifest) -> Result<(PathBuf, PathBuf),
         ])
         .arg(&zip)
         .arg(&manifest.asset.url)
-        .status()
-        .map_err(|error| format!("无法下载更新：{error}"))?;
-    if !status.success() || fs::metadata(&zip).map(|m| m.len()).ok() != Some(manifest.asset.size) {
-        return Err("更新下载失败或文件大小不符".to_owned());
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("无法启动下载程序：{error}"))?;
+
+    let mut last_downloaded = 0;
+    let status = loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|error| format!("无法读取下载状态：{error}"))?
+        {
+            break status;
+        }
+        let downloaded = fs::metadata(&zip)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0)
+            .min(total);
+        if downloaded != last_downloaded {
+            last_downloaded = downloaded;
+            report(InstallStage::Downloading { downloaded, total });
+        }
+        thread::sleep(Duration::from_millis(75));
+    };
+    let downloaded = fs::metadata(&zip)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    report(InstallStage::Downloading {
+        downloaded: downloaded.min(total),
+        total,
+    });
+    if !status.success() {
+        return Err("更新下载失败".to_owned());
     }
+    if downloaded != total {
+        return Err("更新文件大小不符".to_owned());
+    }
+    report(InstallStage::Verifying);
     if hash_file(&zip)? != manifest.asset.sha256.to_ascii_lowercase() {
         return Err("更新文件 SHA-256 校验失败".to_owned());
     }
+    report(InstallStage::Extracting);
     let extract = root.join("extract");
     fs::create_dir_all(&extract).map_err(|error| error.to_string())?;
     let status = hidden_command("tar.exe")
@@ -214,6 +401,7 @@ fn download_and_prepare(manifest: &UpdateManifest) -> Result<(PathBuf, PathBuf),
     if !status.success() || !new_exe.is_file() {
         return Err("更新包中没有可执行文件".to_owned());
     }
+    report(InstallStage::Preparing);
     let script = root.join("apply-update.ps1");
     fs::write(&script, REPLACE_SCRIPT).map_err(|error| error.to_string())?;
     Ok((new_exe, script))
@@ -273,6 +461,19 @@ fn hidden_command(program: &str) -> Command {
         command.creation_flags(CREATE_NO_WINDOW);
     }
     command
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    let bytes_float = bytes as f64;
+    if bytes_float >= MIB {
+        format!("{:.1} MB", bytes_float / MIB)
+    } else if bytes_float >= KIB {
+        format!("{:.0} KB", bytes_float / KIB)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 pub fn is_newer(current: &str, candidate: &str) -> bool {
@@ -341,5 +542,46 @@ mod tests {
         assert!(validate_manifest(&manifest).is_ok());
         manifest.asset.url = "https://example.com/evil.zip".into();
         assert!(validate_manifest(&manifest).is_err());
+    }
+
+    #[test]
+    fn download_progress_reports_bytes_and_percentage() {
+        let stage = InstallStage::Downloading {
+            downloaded: 1024 * 1024,
+            total: 2 * 1024 * 1024,
+        };
+
+        assert_eq!(stage.progress(), 0.5);
+        assert_eq!(
+            stage.progress_text().as_deref(),
+            Some("1.0 MB / 2.0 MB · 50%")
+        );
+    }
+
+    #[test]
+    fn post_download_stages_are_busy_and_indeterminate() {
+        for stage in [
+            InstallStage::Verifying,
+            InstallStage::Extracting,
+            InstallStage::Preparing,
+        ] {
+            assert_eq!(stage.progress(), 0.0);
+            assert!(stage.progress_text().is_none());
+        }
+        assert_eq!(InstallStage::Restarting.progress(), 1.0);
+
+        let manager = UpdateManager {
+            current: "0.2.1".to_owned(),
+            phase: UpdatePhase::Installing {
+                version: "0.2.2".to_owned(),
+                stage: InstallStage::Verifying,
+            },
+            receiver: None,
+            install_receiver: None,
+            exit_requested: false,
+        };
+        assert!(manager.is_busy());
+        assert_eq!(manager.progress(), Some(0.0));
+        assert_eq!(manager.status_text(), "正在校验更新包（SHA-256）…");
     }
 }

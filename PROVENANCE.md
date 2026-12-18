@@ -1,6 +1,5 @@
 # Development Provenance
 
-- This repository has a new Git history and does not copy the C# implementation.
 - Game file formats and client behavior are implemented from written behavioral
   specifications and synthetic test fixtures.
 - Local game files may be used for optional conformance tests, but they are

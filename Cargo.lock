@@ -244,7 +244,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "cg-app"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cg-clues",
  "cg-core",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "cg-clues"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cg-core",
  "encoding_rs",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "cg-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "cg-game"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cg-core",
  "encoding_rs",
@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "cg-guide"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cg-core",
  "cg-map",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "cg-map"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cg-core",
  "tempfile",
@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "cg-route"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cg-core",
  "cg-map",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "cg-settings"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cg-clues",
  "cg-core",
@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "cg-ui"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cg-clues",
  "cg-core",

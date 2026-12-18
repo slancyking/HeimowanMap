@@ -190,8 +190,8 @@ impl AppController {
         }
     }
 
-    pub fn is_running(&self) -> bool {
-        self.tracker.is_running()
+    pub fn needs_fast_repaint(&self) -> bool {
+        self.tracker.is_running() || self.update.is_installing()
     }
 
     pub fn exit_requested(&self) -> bool {
@@ -535,14 +535,16 @@ impl AppController {
     }
 
     pub fn window_title(&self) -> String {
+        let product = self.ui_text("黑魔丸地图助手");
+        let title = format!("{product} v{}", env!("CARGO_PKG_VERSION"));
         match self.tracker.connection() {
-            ConnectionState::Stopped => self.ui_text("黑魔丸地图助手"),
+            ConnectionState::Stopped => title,
             ConnectionState::Online => {
                 let identity = self.game_text(&self.tracker.display_name());
                 if identity.is_empty() {
-                    self.ui_text("黑魔丸地图助手 · 已连接")
+                    format!("{title} · {}", self.ui_text("已连接"))
                 } else {
-                    format!("{} · {identity}", self.ui_text("黑魔丸地图助手"))
+                    format!("{title} · {identity}")
                 }
             }
             ConnectionState::WaitingForLogin => {
@@ -554,7 +556,7 @@ impl AppController {
                         % 3) as usize
                         + 1,
                 );
-                self.ui_text(&format!("黑魔丸地图助手 - 离线中{dots}"))
+                format!("{title} - {}{dots}", self.ui_text("离线中"))
             }
         }
     }
@@ -796,6 +798,9 @@ impl AppController {
             map_annotations,
             live_annotations,
             update_status: self.ui_text(&self.update.status_text()),
+            update_progress: self.update.progress(),
+            update_progress_text: self.update.progress_text(),
+            update_busy: self.update.is_busy(),
             update_can_install: self.update.can_install(),
         }
     }
@@ -1941,10 +1946,16 @@ mod tests {
         controller.tracker = DetectionTracker::default();
         controller.settings.game_text_script = cg_core::chinese::ChineseScript::Simplified;
 
-        assert_eq!(controller.window_title(), "黑魔丸地图助手");
+        assert_eq!(
+            controller.window_title(),
+            format!("黑魔丸地图助手 v{}", env!("CARGO_PKG_VERSION"))
+        );
 
         controller.settings.game_text_script = cg_core::chinese::ChineseScript::Traditional;
-        assert_eq!(controller.window_title(), "黑魔丸地圖助手");
+        assert_eq!(
+            controller.window_title(),
+            format!("黑魔丸地圖助手 v{}", env!("CARGO_PKG_VERSION"))
+        );
     }
 
     #[test]

@@ -27,6 +27,7 @@ enum Modal {
     Coordinate,
     Guide,
     About,
+    Support,
     Settings,
 }
 
@@ -1472,7 +1473,7 @@ impl MapperUi {
                             self.modal = Some(Modal::About);
                         }
                         if ui.button(self.t("支持作者")).clicked() {
-                            self.modal = Some(Modal::About);
+                            self.modal = Some(Modal::Support);
                         }
                         if ui.button(self.t("使用说明")).clicked() {
                             self.modal = Some(Modal::Guide);
@@ -1496,7 +1497,8 @@ impl MapperUi {
         let title = self.t(match modal {
             Modal::Coordinate => "坐标定位",
             Modal::Guide => "使用说明",
-            Modal::About => "关于与支持",
+            Modal::About => "关于",
+            Modal::Support => "支持作者",
             Modal::Settings => "设置",
         });
         egui::Window::new(title)
@@ -1510,6 +1512,7 @@ impl MapperUi {
                 Modal::Coordinate => self.coordinate_modal(ui, view, actions),
                 Modal::Guide => self.guide_modal(ui),
                 Modal::About => self.about_modal(ui),
+                Modal::Support => self.support_modal(ui),
                 Modal::Settings => self.settings_modal(ui, view, actions),
             });
         if !open {
@@ -1606,13 +1609,45 @@ impl MapperUi {
 
     fn about_modal(&mut self, ui: &mut egui::Ui) {
         ui.heading(self.t("黑魔丸地图助手"));
-        ui.label(self.t("独立 Rust 重写 · 原创界面"));
-        ui.label(self.t("所有功能免费，游戏内道具仅用于自愿支持维护。"));
+        ui.label(format!("{} v{}", self.t("版本"), env!("CARGO_PKG_VERSION")));
+        ui.label(self.t("免费、只读的本地地图助手"));
         ui.separator();
-        ui.label(self.t("本项目独立实现地图解析、导航、内存只读适配与界面，并感谢原项目 WindOfNet/CgStairFinder 在地图格式和游戏数据研究方面提供的参考。"));
+        ui.label(self.t("提供地图库、采集资料、玩家标注、离线导航与只读实时定位。"));
         ui.label(self.t("许可证：MIT"));
         ui.label(self.t("隐私：不上传数据，不包含遥测，只读取用户选择的游戏进程与本地文件。"));
         ui.label(self.t("只读声明：不写进程内存、不注入 DLL、不创建远程线程、不自动操作。"));
+    }
+
+    fn support_modal(&mut self, ui: &mut egui::Ui) {
+        ui.heading(self.t("支持作者"));
+        ui.label(self.t("如果黑魔丸地图助手对你有帮助，可以在游戏里用道具支持我。"));
+        ui.add_space(8.0);
+        egui::Frame::group(ui.style())
+            .inner_margin(16.0)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(RichText::new(self.t("游戏内支持方式")).strong());
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(self.t("摆摊内容：世界地图"))
+                        .size(18.0)
+                        .strong(),
+                );
+                ui.label(RichText::new(self.t("价格：1 G")).size(18.0).strong());
+                ui.label(self.t("角色名：黑魔丸"));
+                ui.label(self.t("摆摊线路：不固定"));
+            });
+        ui.add_space(8.0);
+        ui.label(
+            self.t(
+                "看到我的摊位后，花 1 G 买下世界地图即可支持。摊位会更换线路，不保证固定出现在某一条线。",
+            ),
+        );
+        ui.label(
+            self.t(
+                "所有功能始终免费，支持完全自愿，不会解锁额外功能或优先更新；请不要相信任何代收或转账。",
+            ),
+        );
     }
 
     fn settings_modal(&mut self, ui: &mut egui::Ui, view: &ViewModel, actions: &mut Vec<UiAction>) {
@@ -1679,8 +1714,25 @@ impl MapperUi {
         ui.separator();
         ui.label(RichText::new(self.t("软件更新")).strong());
         ui.label(view.update_status.as_str());
+        if let Some(progress) = view.update_progress {
+            let bar = egui::ProgressBar::new(progress)
+                .desired_width(f32::INFINITY)
+                .animate(view.update_busy);
+            let bar = if let Some(text) = &view.update_progress_text {
+                bar.text(text.clone())
+            } else {
+                bar
+            };
+            ui.add(bar);
+        }
         ui.horizontal(|ui| {
-            if ui.button(self.t("检查 GitHub 更新")).clicked() {
+            if ui
+                .add_enabled(
+                    !view.update_busy,
+                    egui::Button::new(self.t("检查 GitHub 更新")),
+                )
+                .clicked()
+            {
                 actions.push(UiAction::CheckForUpdates);
             }
             if view.update_can_install && ui.button(self.t("下载并更新")).clicked() {

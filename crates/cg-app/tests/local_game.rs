@@ -8,7 +8,7 @@ use cg_route::RoutePlanner;
 use std::path::PathBuf;
 
 fn configured_game_dir() -> Option<PathBuf> {
-    std::env::var_os("CGSTAIRFINDER_CGDIR").map(PathBuf::from)
+    std::env::var_os("HEIMOWAN_MAP_CGDIR").map(PathBuf::from)
 }
 
 #[test]
