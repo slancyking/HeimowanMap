@@ -209,7 +209,7 @@ impl MapperUi {
         self.modals(&ctx, view, &mut actions);
         self.library_view.show(root_ui, view, &mut actions);
 
-        if view.follow_player
+        if (view.follow_player && view.connection == ConnectionStatus::Online)
             || view.connection == ConnectionStatus::WaitingForLogin
             || matches!(view.connection, ConnectionStatus::Error(_))
         {
@@ -1715,9 +1715,7 @@ impl MapperUi {
         ui.label(RichText::new(self.t("软件更新")).strong());
         ui.label(view.update_status.as_str());
         if let Some(progress) = view.update_progress {
-            let bar = egui::ProgressBar::new(progress)
-                .desired_width(f32::INFINITY)
-                .animate(view.update_busy);
+            let bar = egui::ProgressBar::new(progress).desired_width(f32::INFINITY);
             let bar = if let Some(text) = &view.update_progress_text {
                 bar.text(text.clone())
             } else {

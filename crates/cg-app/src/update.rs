@@ -100,6 +100,7 @@ enum InstallEvent {
 pub struct UpdateManager {
     current: String,
     phase: UpdatePhase,
+    update_root: PathBuf,
     receiver: Option<Receiver<Result<UpdateManifest, String>>>,
     install_receiver: Option<Receiver<InstallEvent>>,
     exit_requested: bool,
@@ -110,6 +111,7 @@ impl UpdateManager {
         Self {
             current: current.into(),
             phase: UpdatePhase::Idle,
+            update_root: update_dir(),
             receiver: None,
             install_receiver: None,
             exit_requested: false,
@@ -243,6 +245,7 @@ impl UpdateManager {
         let manifest = manifest.clone();
         let version = manifest.version.clone();
         let total = manifest.asset.size;
+        let update_root = self.update_root.clone();
         let (sender, receiver) = mpsc::channel();
         self.install_receiver = Some(receiver);
         self.phase = UpdatePhase::Installing {
@@ -253,7 +256,7 @@ impl UpdateManager {
             },
         };
         thread::spawn(move || {
-            let result = download_and_prepare(&manifest, |stage| {
+            let result = download_and_prepare(&manifest, &update_root, |stage| {
                 let _ = sender.send(InstallEvent::Stage(stage));
             })
             .and_then(|(new_exe, script)| {
@@ -319,12 +322,13 @@ fn validate_manifest(manifest: &UpdateManifest) -> Result<(), String> {
 
 fn download_and_prepare<F>(
     manifest: &UpdateManifest,
+    update_root: &Path,
     mut report: F,
 ) -> Result<(PathBuf, PathBuf), String>
 where
     F: FnMut(InstallStage),
 {
-    let root = update_dir();
+    let root = update_root.to_path_buf();
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).map_err(|error| format!("无法创建更新目录：{error}"))?;
     let zip = root.join(&manifest.asset.name);
@@ -576,6 +580,7 @@ mod tests {
                 version: "0.2.2".to_owned(),
                 stage: InstallStage::Verifying,
             },
+            update_root: PathBuf::new(),
             receiver: None,
             install_receiver: None,
             exit_requested: false,
@@ -583,5 +588,69 @@ mod tests {
         assert!(manager.is_busy());
         assert_eq!(manager.progress(), Some(0.0));
         assert_eq!(manager.status_text(), "正在校验更新包（SHA-256）…");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn slow_download_never_blocks_ui_polling() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::Instant;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let body = b"not-a-real-update";
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request);
+            thread::sleep(Duration::from_millis(350));
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(body);
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let manifest = UpdateManifest {
+            version: "9.9.9".to_owned(),
+            tag: "v9.9.9".to_owned(),
+            notes: String::new(),
+            asset: UpdateAsset {
+                name: "test.zip".to_owned(),
+                url: format!("http://{address}/test.zip"),
+                sha256: "0".repeat(64),
+                size: body.len() as u64,
+            },
+        };
+        let mut manager = UpdateManager {
+            current: "0.2.3".to_owned(),
+            phase: UpdatePhase::Available(manifest),
+            update_root: temp.path().join("update"),
+            receiver: None,
+            install_receiver: None,
+            exit_requested: false,
+        };
+
+        let started = Instant::now();
+        manager.install_available();
+        assert!(started.elapsed() < Duration::from_millis(150));
+        assert!(manager.is_installing());
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut saw_progress = false;
+        while Instant::now() < deadline && manager.is_installing() {
+            let poll_started = Instant::now();
+            manager.poll();
+            assert!(poll_started.elapsed() < Duration::from_millis(50));
+            saw_progress |= manager.progress().is_some();
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        assert!(saw_progress);
+        assert!(!manager.is_installing());
+        assert!(matches!(manager.phase, UpdatePhase::Error(_)));
+        server.join().unwrap();
     }
 }

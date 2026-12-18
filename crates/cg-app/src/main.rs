@@ -41,7 +41,7 @@ impl App for DesktopApp {
         }
         ctx.request_repaint_after(Duration::from_millis(
             if self.controller.needs_fast_repaint() {
-                50
+                100
             } else {
                 1000
             },
