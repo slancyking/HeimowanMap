@@ -1,5 +1,5 @@
 use crate::map_package::{
-    export_map_package, install_imported_package, read_map_package, shared_map_path,
+    export_map_package, install_imported_package, read_map_package, shared_map_path, ExportSummary,
 };
 use crate::map_source::{load_map_base, load_map_base_from_path, map_colors, LoadedMapBase};
 use cg_core::chinese::{game_text, ui_text, ChineseScript};
@@ -17,7 +17,9 @@ use cg_ui::view_model::{
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
+use std::thread;
 
 struct OfflineLoaded {
     id: String,
@@ -44,6 +46,7 @@ pub(crate) struct GuideState {
     gathering_item: Option<String>,
     gathering_message: Option<String>,
     package_status: Option<String>,
+    package_export: Option<Receiver<Result<(ExportSummary, PathBuf), String>>>,
     annotations: AnnotationStore,
     scene_revision: u64,
 }
@@ -75,6 +78,7 @@ impl GuideState {
             gathering_item: None,
             gathering_message: None,
             package_status: None,
+            package_export: None,
             annotations,
             scene_revision: 100_000,
         }
@@ -163,18 +167,24 @@ impl GuideState {
         self.package_status = Some(status.into());
     }
 
-    pub fn export_package(&mut self, output: &Path, game_dir: Option<&Path>, generated_at: i64) {
-        match export_map_package(
-            output,
-            game_dir,
-            &self.data_dir,
-            &self.learned_store,
-            &self.catalog,
-            generated_at,
-        ) {
-            Ok(summary) => {
+    pub fn package_export_in_progress(&self) -> bool {
+        self.package_export.is_some()
+    }
+
+    pub fn poll_package_export(&mut self) {
+        let Some(receiver) = self.package_export.as_ref() else {
+            return;
+        };
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("导出线程意外中断".to_owned()),
+        };
+        self.package_export = None;
+        match result {
+            Ok((summary, output)) => {
                 self.package_status = Some(format!(
-                    "已导出 {} 张固定地图到 {}；跳过 {} 条迷宫记录，{} 张地图缺少本地文件",
+                    "已导出 {} 张非迷宫地图到 {}；跳过 {} 条迷宫记录，{} 张地图缺少本地文件",
                     summary.exported,
                     output.display(),
                     summary.skipped_maze,
@@ -185,6 +195,34 @@ impl GuideState {
                 self.package_status = Some(format!("导出地图包失败：{error}"));
             }
         }
+    }
+
+    pub fn export_package(&mut self, output: &Path, game_dir: Option<&Path>, generated_at: i64) {
+        if self.package_export.is_some() {
+            self.package_status = Some("地图包正在导出，请稍候…".to_owned());
+            return;
+        }
+        let output = output.to_path_buf();
+        let game_dir = game_dir.map(Path::to_path_buf);
+        let data_dir = self.data_dir.clone();
+        let learned = self.learned_store.clone();
+        let catalog = self.catalog.clone();
+        self.package_status = Some(format!("正在导出全部非迷宫地图到 {}…", output.display()));
+        let (sender, receiver) = mpsc::channel();
+        self.package_export = Some(receiver);
+        thread::spawn(move || {
+            let result = export_map_package(
+                &output,
+                game_dir.as_deref(),
+                &data_dir,
+                &learned,
+                &catalog,
+                generated_at,
+            )
+            .map(|summary| (summary, output))
+            .map_err(|error| error.to_string());
+            let _ = sender.send(result);
+        });
     }
 
     pub fn import_package(&mut self, package_dir: &Path, imported_at: i64) {
@@ -745,6 +783,18 @@ fn runtime_map_info(game_dir: &Path, relative_path: &str) -> Option<(i32, i32, u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    fn wait_for_package_export(guide: &mut GuideState) {
+        for _ in 0..200 {
+            guide.poll_package_export();
+            if !guide.package_export_in_progress() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("map package export did not finish");
+    }
 
     fn write_map(path: &Path, width: i32, height: i32) {
         if let Some(parent) = path.parent() {
@@ -902,6 +952,8 @@ mod tests {
         sender.learn_runtime_map(Some(&game_dir), r"map\0\65448.dat", "織之島", 100);
         let package = temp.path().join("shared-pack");
         sender.export_package(&package, Some(&game_dir), 200);
+        assert!(sender.package_status().unwrap().contains("正在导出"));
+        wait_for_package_export(&mut sender);
         assert!(sender.package_status().unwrap().contains("已导出 1 张"));
 
         let mut receiver = GuideState::load(temp.path().join("receiver"));

@@ -232,7 +232,7 @@ impl MapLibraryUi {
                         if ui
                             .button(self.t("导出地图包", view.chinese_script))
                             .on_hover_text(self.t(
-                                "导出已识别名称的非迷宫地图与本地地形文件",
+                                "一次导出本机全部非迷宫地图，包括游戏内尚未走过的固定地图",
                                 view.chinese_script,
                             ))
                             .clicked()
@@ -1114,7 +1114,7 @@ impl MapLibraryUi {
                         theme,
                         self.t(
                         if export {
-                            "将创建地图包目录，内含 manifest.json 和 maps 文件夹。只导出已识别且非迷宫的本机地图；可整个文件夹复制或压缩后分享。"
+                            "将创建地图包目录，内含 manifest.json 和 maps 文件夹。一次导出本机全部非迷宫地图，包括游戏 map\\0 中尚未走过的固定地图；动态迷宫全部排除。可整个文件夹复制或压缩后分享。"
                         } else {
                             "输入地图包目录，里面应有 manifest.json 和 maps 文件夹。地图只导入工具缓存，不修改游戏目录。"
                         },
