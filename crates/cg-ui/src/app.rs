@@ -311,10 +311,19 @@ impl MapperUi {
                         })
                         .unwrap_or_else(|| self.t("选择游戏窗口"));
                     let window_selection = ui.add_enabled_ui(!view.detection_running, |ui| {
+                        let dropdown_height = window_dropdown_height(
+                            view.windows.len(),
+                            ui.spacing().interact_size.y,
+                            ui.spacing().item_spacing.y,
+                        );
                         egui::ComboBox::from_id_salt("window-selector")
                             .width(240.0)
+                            .height(dropdown_height)
                             .selected_text(selected_text)
                             .show_ui(ui, |ui| {
+                                if view.windows.is_empty() {
+                                    ui.label(self.t("未发现游戏窗口"));
+                                }
                                 for window in &view.windows {
                                     if ui
                                         .selectable_label(
@@ -2140,6 +2149,12 @@ fn format_cell(cell: Cell) -> String {
     format!("({}, {})", cell.east, cell.south)
 }
 
+fn window_dropdown_height(window_count: usize, row_height: f32, row_spacing: f32) -> f32 {
+    let rows = window_count.max(1) as f32;
+    let content_height = rows * row_height + (rows - 1.0).max(0.0) * row_spacing + 12.0;
+    content_height.max(row_height + 12.0)
+}
+
 pub(crate) fn fit_isometric_cells(map_size: Vec2, canvas_size: Vec2) -> (f32, f32) {
     let available_width = (canvas_size.x - 16.0).max(1.0);
     let available_height = (canvas_size.y - 16.0).max(1.0);
@@ -2307,6 +2322,14 @@ mod tests {
         let size = current_map_badge_size(vec2(46.0, 13.0), vec2(134.0, 40.0), 320.0);
         assert_eq!(size, vec2(184.0, 75.0));
         assert!(12.0 + size.x <= 320.0 - 12.0);
+    }
+
+    #[test]
+    fn game_window_dropdown_height_lists_every_window() {
+        assert_eq!(window_dropdown_height(0, 18.0, 3.0), 30.0);
+        assert_eq!(window_dropdown_height(3, 18.0, 3.0), 72.0);
+        assert_eq!(window_dropdown_height(20, 18.0, 3.0), 429.0);
+        assert!(window_dropdown_height(20, 18.0, 3.0) > 200.0);
     }
 
     #[test]
