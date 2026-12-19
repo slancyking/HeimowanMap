@@ -12,4 +12,5 @@ cg-clues = { path = "../cg-clues" }
 cg-guide = { path = "../cg-guide" }
 eframe = { version = "0.35.0", default-features = false, features = ["default_fonts", "glow"] }
 image = { version = "0.25.10", default-features = false, features = ["gif", "png"] }
+rfd = { version = "0.18.0", default-features = false, features = ["common-controls-v6"] }
 

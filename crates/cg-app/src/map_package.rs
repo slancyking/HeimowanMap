@@ -3,12 +3,17 @@ use cg_map::MapData;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const FORMAT_VERSION: u32 = 1;
 const MANIFEST_NAME: &str = "manifest.json";
+const MANIFEST_SIZE_LIMIT: u64 = 8 * 1024 * 1024;
+const MAP_SIZE_LIMIT: u64 = 512 * 1024 * 1024;
+const PACKAGE_SIZE_LIMIT: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MapPackageManifest {
@@ -46,17 +51,14 @@ pub struct ExportSummary {
     pub missing_files: usize,
 }
 
-#[derive(Debug)]
-pub struct ImportSummary {
-    pub imported: usize,
-}
-
 #[derive(Debug, Error)]
 pub enum PackageError {
     #[error("unable to access map package: {0}")]
     Io(#[from] io::Error),
     #[error("invalid package manifest: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("invalid compressed map package: {0}")]
+    Zip(#[from] zip::result::ZipError),
     #[error("invalid map package: {0}")]
     Invalid(String),
 }
@@ -69,8 +71,64 @@ pub fn export_map_package(
     catalog: &MapCatalog,
     generated_at: i64,
 ) -> Result<ExportSummary, PackageError> {
-    let maps_dir = output.join("maps");
-    fs::create_dir_all(&maps_dir)?;
+    let Some(file_name) = output.file_name() else {
+        return Err(PackageError::Invalid(
+            "map package output path has no file name".to_owned(),
+        ));
+    };
+    if output.is_dir() {
+        return Err(PackageError::Invalid(
+            "map package output must be a file, not a directory".to_owned(),
+        ));
+    }
+    if let Some(parent) = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let mut temporary_name = file_name.to_os_string();
+    temporary_name.push(".tmp");
+    let temporary = output.with_file_name(temporary_name);
+    if temporary.exists() {
+        fs::remove_file(&temporary)?;
+    }
+
+    let result = write_map_archive(
+        &temporary,
+        game_dir,
+        data_dir,
+        learned,
+        catalog,
+        generated_at,
+    );
+    let summary = match result {
+        Ok(summary) => summary,
+        Err(error) => {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+    };
+    if output.exists() {
+        fs::remove_file(output)?;
+    }
+    fs::rename(&temporary, output)?;
+    Ok(summary)
+}
+
+fn write_map_archive(
+    output: &Path,
+    game_dir: Option<&Path>,
+    data_dir: &Path,
+    learned: &LearnedMapStore,
+    catalog: &MapCatalog,
+    generated_at: i64,
+) -> Result<ExportSummary, PackageError> {
+    let file = fs::File::create(output)?;
+    let mut archive = ZipWriter::new(file);
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .unix_permissions(0o644);
     let mut manifest_maps = Vec::new();
     let mut skipped_maze = 0;
     let mut missing_files = 0;
@@ -128,7 +186,8 @@ pub fn export_map_package(
             .or(candidate.learned_name)
             .unwrap_or_else(|| fallback_map_name(&candidate.relative_path));
         let file_name = cached_file_name(&candidate.relative_path);
-        fs::write(maps_dir.join(&file_name), &bytes)?;
+        archive.start_file(format!("maps/{file_name}"), options)?;
+        archive.write_all(&bytes)?;
         manifest_maps.push(PackageMap {
             id,
             name,
@@ -145,15 +204,17 @@ pub fn export_map_package(
         generated_at,
         maps: manifest_maps,
     };
-    fs::write(
-        output.join(MANIFEST_NAME),
-        serde_json::to_string_pretty(&manifest)?,
-    )?;
-    Ok(ExportSummary {
+    let manifest_json = serde_json::to_string_pretty(&manifest)?;
+    archive.start_file(MANIFEST_NAME, options)?;
+    archive.write_all(manifest_json.as_bytes())?;
+    let file = archive.finish()?;
+    file.sync_all()?;
+    let summary = ExportSummary {
         exported: manifest.maps.len(),
         skipped_maze,
         missing_files,
-    })
+    };
+    Ok(summary)
 }
 
 struct ExportCandidate {
@@ -209,41 +270,113 @@ fn fallback_map_name(relative_path: &str) -> String {
     format!("地图 {stem}")
 }
 
-pub fn read_map_package(directory: &Path) -> Result<ValidatedPackage, PackageError> {
+pub fn read_map_package(input: &Path) -> Result<ValidatedPackage, PackageError> {
+    if input.is_dir() {
+        return read_map_directory(input);
+    }
+    if input.is_file() {
+        if input
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(MANIFEST_NAME))
+        {
+            let Some(directory) = input.parent() else {
+                return Err(PackageError::Invalid(
+                    "legacy package manifest has no parent directory".to_owned(),
+                ));
+            };
+            return read_map_directory(directory);
+        }
+        return read_map_archive(input);
+    }
+    Err(PackageError::Io(io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("map package does not exist: {}", input.display()),
+    )))
+}
+
+fn read_map_archive(path: &Path) -> Result<ValidatedPackage, PackageError> {
+    let file = fs::File::open(path)?;
+    let mut archive = ZipArchive::new(file)?;
+    let manifest_bytes = read_archive_entry(&mut archive, MANIFEST_NAME, MANIFEST_SIZE_LIMIT)?;
+    let manifest: MapPackageManifest = serde_json::from_slice(&manifest_bytes)?;
+    validate_manifest(&manifest)?;
+    let mut maps = Vec::with_capacity(manifest.maps.len());
+    for metadata in &manifest.maps {
+        let bytes = read_archive_entry(&mut archive, &metadata.package_path, metadata.file_size)?;
+        maps.push(validate_package_map(metadata, bytes)?);
+    }
+    Ok(ValidatedPackage { maps })
+}
+
+fn read_archive_entry<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+    limit: u64,
+) -> Result<Vec<u8>, PackageError> {
+    let entry = archive.by_name(name).map_err(|error| match error {
+        zip::result::ZipError::FileNotFound => {
+            PackageError::Invalid(format!("compressed package is missing {name}"))
+        }
+        other => PackageError::Zip(other),
+    })?;
+    if entry.size() > limit {
+        return Err(PackageError::Invalid(format!(
+            "compressed package entry is too large: {name}"
+        )));
+    }
+    let capacity = usize::try_from(entry.size())
+        .map_err(|_| PackageError::Invalid(format!("entry is too large: {name}")))?;
+    let mut bytes = Vec::with_capacity(capacity);
+    entry.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(PackageError::Invalid(format!(
+            "compressed package entry exceeds its limit: {name}"
+        )));
+    }
+    Ok(bytes)
+}
+
+fn read_map_directory(directory: &Path) -> Result<ValidatedPackage, PackageError> {
     let manifest_text = fs::read_to_string(directory.join(MANIFEST_NAME))?;
     let manifest: MapPackageManifest = serde_json::from_str(&manifest_text)?;
     validate_manifest(&manifest)?;
     let mut maps = Vec::with_capacity(manifest.maps.len());
     for metadata in &manifest.maps {
         let bytes = fs::read(directory.join(&metadata.package_path))?;
-        let map = MapData::from_bytes(&bytes)
-            .map_err(|error| PackageError::Invalid(format!("{}: {error}", metadata.name)))?;
-        if map.width != metadata.width || map.height != metadata.height {
-            return Err(PackageError::Invalid(format!(
-                "{} dimensions do not match manifest",
-                metadata.name
-            )));
-        }
-        if bytes.len() as u64 != metadata.file_size {
-            return Err(PackageError::Invalid(format!(
-                "{} size does not match manifest",
-                metadata.name
-            )));
-        }
-        maps.push(ValidatedPackageMap {
-            metadata: metadata.clone(),
-            bytes,
-        });
+        maps.push(validate_package_map(metadata, bytes)?);
     }
     Ok(ValidatedPackage { maps })
 }
 
-pub fn install_imported_package(
+fn validate_package_map(
+    metadata: &PackageMap,
+    bytes: Vec<u8>,
+) -> Result<ValidatedPackageMap, PackageError> {
+    let map = MapData::from_bytes(&bytes)
+        .map_err(|error| PackageError::Invalid(format!("{}: {error}", metadata.name)))?;
+    if map.width != metadata.width || map.height != metadata.height {
+        return Err(PackageError::Invalid(format!(
+            "{} dimensions do not match manifest",
+            metadata.name
+        )));
+    }
+    if bytes.len() as u64 != metadata.file_size {
+        return Err(PackageError::Invalid(format!(
+            "{} size does not match manifest",
+            metadata.name
+        )));
+    }
+    Ok(ValidatedPackageMap {
+        metadata: metadata.clone(),
+        bytes,
+    })
+}
+
+pub fn write_imported_package_files(
     package: &ValidatedPackage,
     data_dir: &Path,
-    learned: &mut LearnedMapStore,
-    observed_at: i64,
-) -> Result<ImportSummary, PackageError> {
+) -> Result<Vec<PackageMap>, PackageError> {
     let shared_dir = data_dir.join("shared_maps");
     fs::create_dir_all(&shared_dir)?;
     for map in &package.maps {
@@ -254,21 +387,29 @@ pub fn install_imported_package(
             fs::remove_file(&target)?;
         }
         fs::rename(temp, target)?;
+    }
+    Ok(package
+        .maps
+        .iter()
+        .map(|map| map.metadata.clone())
+        .collect())
+}
+
+pub fn record_imported_maps(
+    maps: &[PackageMap],
+    learned: &mut LearnedMapStore,
+    observed_at: i64,
+) -> Result<(), PackageError> {
+    for map in maps {
         learned.observe(
-            &map.metadata.relative_path,
-            &map.metadata.name,
+            &map.relative_path,
+            &map.name,
             observed_at,
-            Some((
-                map.metadata.width,
-                map.metadata.height,
-                map.metadata.file_size,
-            )),
+            Some((map.width, map.height, map.file_size)),
         );
     }
     learned.save()?;
-    Ok(ImportSummary {
-        imported: package.maps.len(),
-    })
+    Ok(())
 }
 
 pub fn shared_map_path(data_dir: &Path, relative_path: &str) -> PathBuf {
@@ -288,6 +429,7 @@ fn validate_manifest(manifest: &MapPackageManifest) -> Result<(), PackageError> 
         return Err(PackageError::Invalid("too many maps in package".to_owned()));
     }
     let mut seen = std::collections::HashSet::new();
+    let mut total_size = 0_u64;
     for map in &manifest.maps {
         if !is_fixed_map_path(&map.relative_path) {
             return Err(PackageError::Invalid(format!(
@@ -308,6 +450,16 @@ fn validate_manifest(manifest: &MapPackageManifest) -> Result<(), PackageError> 
                 map.relative_path
             )));
         }
+        if map.file_size == 0 || map.file_size > MAP_SIZE_LIMIT {
+            return Err(PackageError::Invalid(format!(
+                "unsupported map size for {}",
+                map.name
+            )));
+        }
+        total_size = total_size
+            .checked_add(map.file_size)
+            .filter(|size| *size <= PACKAGE_SIZE_LIMIT)
+            .ok_or_else(|| PackageError::Invalid("map package is too large".to_owned()))?;
     }
     Ok(())
 }
@@ -370,7 +522,7 @@ mod tests {
         learned.learn(r"map\0\54321.dat", "测试固定地图", 100);
         learned.learn(r"map\1\3\40000.dat", "随机迷宫", 100);
         let catalog = MapCatalog::bundled().unwrap().with_learned(&learned);
-        let package = temp.path().join("share-pack");
+        let package = temp.path().join("share-pack.hmmap");
 
         let summary = export_map_package(
             &package,
@@ -389,9 +541,16 @@ mod tests {
             ),
             (2, 1, 0)
         );
-        assert!(package.join("maps/map_0_54321.dat").is_file());
-        assert!(package.join("maps/map_0_54322.dat").is_file());
-        assert!(!package.join("maps/map_1_3_40000.dat").exists());
+        assert!(package.is_file());
+        let archive = ZipArchive::new(fs::File::open(&package).unwrap()).unwrap();
+        let names: Vec<String> = archive
+            .file_names()
+            .map(|name| name.unwrap().into_owned())
+            .collect();
+        assert!(names.iter().any(|name| name == MANIFEST_NAME));
+        assert!(names.iter().any(|name| name == "maps/map_0_54321.dat"));
+        assert!(names.iter().any(|name| name == "maps/map_0_54322.dat"));
+        assert!(!names.iter().any(|name| name == "maps/map_1_3_40000.dat"));
 
         let reader = read_map_package(&package).unwrap();
         assert_eq!(reader.maps.len(), 2);
@@ -409,7 +568,8 @@ mod tests {
         assert_eq!(unlearned.metadata.name, "地图 54322");
         let receiver = temp.path().join("receiver");
         let mut receiver_learned = LearnedMapStore::empty(receiver.join("learned_maps.json"));
-        install_imported_package(&reader, &receiver, &mut receiver_learned, 300).unwrap();
+        let imported_metadata = write_imported_package_files(&reader, &receiver).unwrap();
+        record_imported_maps(&imported_metadata, &mut receiver_learned, 300).unwrap();
         let cached = shared_map_path(&receiver, r"map\0\54322.dat");
         let imported = MapData::load(cached).unwrap();
         assert_eq!((imported.width, imported.height), (9, 7));
@@ -456,7 +616,7 @@ mod tests {
         let mut learned = LearnedMapStore::empty(data_dir.join("learned_maps.json"));
         learned.learn(r"map\0\65448.dat", "缓存地图", 100);
         let catalog = MapCatalog::bundled().unwrap().with_learned(&learned);
-        let package = temp.path().join("shared-only-pack");
+        let package = temp.path().join("shared-only-pack.hmmap");
 
         let summary =
             export_map_package(&package, None, &data_dir, &learned, &catalog, 200).unwrap();
@@ -488,7 +648,7 @@ mod tests {
         let data_dir = temp.path().join("data");
         let learned = LearnedMapStore::empty(data_dir.join("learned_maps.json"));
         let catalog = MapCatalog::bundled().unwrap();
-        let package = temp.path().join("all-fixed-maps");
+        let package = temp.path().join("all-fixed-maps.hmmap");
 
         let summary = export_map_package(
             &package,
@@ -508,5 +668,41 @@ mod tests {
             .maps
             .iter()
             .all(|map| map.metadata.relative_path.starts_with(r"map\0\")));
+    }
+
+    #[test]
+    fn legacy_directory_packages_can_still_be_imported() {
+        let temp = tempdir().unwrap();
+        let package = temp.path().join("legacy-folder");
+        fs::create_dir_all(package.join("maps")).unwrap();
+        let bytes = map_bytes(4, 3);
+        fs::write(package.join("maps/map_0_123.dat"), &bytes).unwrap();
+        let manifest = MapPackageManifest {
+            format_version: FORMAT_VERSION,
+            generated_at: 1,
+            maps: vec![PackageMap {
+                id: "learned:map\\0\\123.dat".to_owned(),
+                name: "旧版地图".to_owned(),
+                relative_path: r"map\0\123.dat".to_owned(),
+                package_path: "maps/map_0_123.dat".to_owned(),
+                width: 4,
+                height: 3,
+                file_size: bytes.len() as u64,
+            }],
+        };
+        fs::write(
+            package.join(MANIFEST_NAME),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(read_map_package(&package).unwrap().maps.len(), 1);
+        assert_eq!(
+            read_map_package(&package.join(MANIFEST_NAME))
+                .unwrap()
+                .maps
+                .len(),
+            1
+        );
     }
 }

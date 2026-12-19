@@ -169,6 +169,7 @@ impl AppController {
     pub fn poll_if_due(&mut self) {
         self.update.poll();
         self.guide.poll_package_export();
+        self.guide.poll_package_import();
         let now = Instant::now();
         if !self.tracker.is_running() {
             let refresh_due = self
@@ -195,6 +196,7 @@ impl AppController {
         self.tracker.is_running()
             || self.update.is_installing()
             || self.guide.package_export_in_progress()
+            || self.guide.package_import_in_progress()
     }
 
     pub fn exit_requested(&self) -> bool {

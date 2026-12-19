@@ -1,5 +1,6 @@
 use crate::map_package::{
-    export_map_package, install_imported_package, read_map_package, shared_map_path, ExportSummary,
+    export_map_package, read_map_package, record_imported_maps, shared_map_path,
+    write_imported_package_files, ExportSummary, PackageMap,
 };
 use crate::map_source::{load_map_base, load_map_base_from_path, map_colors, LoadedMapBase};
 use cg_core::chinese::{game_text, ui_text, ChineseScript};
@@ -20,6 +21,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread;
+
+type PackageExportResult = (ExportSummary, PathBuf);
+type PackageImportResult = (Vec<PackageMap>, i64);
 
 struct OfflineLoaded {
     id: String,
@@ -46,7 +50,8 @@ pub(crate) struct GuideState {
     gathering_item: Option<String>,
     gathering_message: Option<String>,
     package_status: Option<String>,
-    package_export: Option<Receiver<Result<(ExportSummary, PathBuf), String>>>,
+    package_export: Option<Receiver<Result<PackageExportResult, String>>>,
+    package_import: Option<Receiver<Result<PackageImportResult, String>>>,
     annotations: AnnotationStore,
     scene_revision: u64,
 }
@@ -79,6 +84,7 @@ impl GuideState {
             gathering_message: None,
             package_status: None,
             package_export: None,
+            package_import: None,
             annotations,
             scene_revision: 100_000,
         }
@@ -171,6 +177,10 @@ impl GuideState {
         self.package_export.is_some()
     }
 
+    pub fn package_import_in_progress(&self) -> bool {
+        self.package_import.is_some()
+    }
+
     pub fn poll_package_export(&mut self) {
         let Some(receiver) = self.package_export.as_ref() else {
             return;
@@ -198,8 +208,8 @@ impl GuideState {
     }
 
     pub fn export_package(&mut self, output: &Path, game_dir: Option<&Path>, generated_at: i64) {
-        if self.package_export.is_some() {
-            self.package_status = Some("地图包正在导出，请稍候…".to_owned());
+        if self.package_export.is_some() || self.package_import.is_some() {
+            self.package_status = Some("地图包正在处理中，请稍候…".to_owned());
             return;
         }
         let output = output.to_path_buf();
@@ -225,28 +235,55 @@ impl GuideState {
         });
     }
 
-    pub fn import_package(&mut self, package_dir: &Path, imported_at: i64) {
-        let result = read_map_package(package_dir).and_then(|package| {
-            install_imported_package(
-                &package,
-                &self.data_dir,
-                &mut self.learned_store,
-                imported_at,
-            )
-        });
+    pub fn poll_package_import(&mut self) {
+        let Some(receiver) = self.package_import.as_ref() else {
+            return;
+        };
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("导入线程意外中断".to_owned()),
+        };
+        self.package_import = None;
         match result {
-            Ok(summary) => {
-                let base = MapCatalog::bundled().expect("bundled map catalog is valid");
-                self.catalog = base.with_learned(&self.learned_store);
-                self.package_status = Some(format!(
-                    "已导入 {} 张地图，可直接在地图库中查找",
-                    summary.imported
-                ));
+            Ok((maps, imported_at)) => {
+                match record_imported_maps(&maps, &mut self.learned_store, imported_at) {
+                    Ok(()) => {
+                        let base = MapCatalog::bundled().expect("bundled map catalog is valid");
+                        self.catalog = base.with_learned(&self.learned_store);
+                        self.package_status = Some(format!(
+                            "已导入 {} 张地图，可直接在地图库中查找",
+                            maps.len()
+                        ));
+                    }
+                    Err(error) => {
+                        self.package_status = Some(format!("导入地图包失败：{error}"));
+                    }
+                }
             }
             Err(error) => {
                 self.package_status = Some(format!("导入地图包失败：{error}"));
             }
         }
+    }
+
+    pub fn import_package(&mut self, package_path: &Path, imported_at: i64) {
+        if self.package_export.is_some() || self.package_import.is_some() {
+            self.package_status = Some("地图包正在处理中，请稍候…".to_owned());
+            return;
+        }
+        let package_path = package_path.to_path_buf();
+        let data_dir = self.data_dir.clone();
+        self.package_status = Some(format!("正在导入地图包 {}…", package_path.display()));
+        let (sender, receiver) = mpsc::channel();
+        self.package_import = Some(receiver);
+        thread::spawn(move || {
+            let result = read_map_package(&package_path)
+                .and_then(|package| write_imported_package_files(&package, &data_dir))
+                .map(|maps| (maps, imported_at))
+                .map_err(|error| error.to_string());
+            let _ = sender.send(result);
+        });
     }
 
     pub fn add_annotation(
@@ -796,6 +833,17 @@ mod tests {
         panic!("map package export did not finish");
     }
 
+    fn wait_for_package_import(guide: &mut GuideState) {
+        for _ in 0..200 {
+            guide.poll_package_import();
+            if !guide.package_import_in_progress() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("map package import did not finish");
+    }
+
     fn write_map(path: &Path, width: i32, height: i32) {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
@@ -950,7 +998,7 @@ mod tests {
         write_map(&game_dir.join("map/0/65448.dat"), 120, 100);
         let mut sender = GuideState::load(temp.path().join("sender"));
         sender.learn_runtime_map(Some(&game_dir), r"map\0\65448.dat", "織之島", 100);
-        let package = temp.path().join("shared-pack");
+        let package = temp.path().join("shared-pack.hmmap");
         sender.export_package(&package, Some(&game_dir), 200);
         assert!(sender.package_status().unwrap().contains("正在导出"));
         wait_for_package_export(&mut sender);
@@ -958,6 +1006,8 @@ mod tests {
 
         let mut receiver = GuideState::load(temp.path().join("receiver"));
         receiver.import_package(&package, 300);
+        assert!(receiver.package_status().unwrap().contains("正在导入"));
+        wait_for_package_import(&mut receiver);
         assert!(receiver.package_status().unwrap().contains("已导入 1 张"));
         let result = receiver
             .library_results(None, ChineseScript::Traditional)

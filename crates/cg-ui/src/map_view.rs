@@ -14,11 +14,7 @@ use eframe::egui::{
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PackageDialogMode {
-    Export,
-    Import,
-}
+const MAP_PACKAGE_EXTENSION: &str = "hmmap";
 
 struct AnnotationDraft {
     id: Option<String>,
@@ -50,8 +46,6 @@ pub struct MapLibraryUi {
     blink_epoch: Instant,
     gathering_icons: GatheringIconCache,
     selected_marker: Option<String>,
-    package_dialog: Option<PackageDialogMode>,
-    package_path: String,
     annotation_mode: bool,
     selected_annotation: Option<String>,
     annotation_draft: Option<AnnotationDraft>,
@@ -71,8 +65,6 @@ impl Default for MapLibraryUi {
             blink_epoch: Instant::now(),
             gathering_icons: GatheringIconCache::default(),
             selected_marker: None,
-            package_dialog: None,
-            package_path: String::new(),
             annotation_mode: false,
             selected_annotation: None,
             annotation_draft: None,
@@ -104,7 +96,6 @@ impl MapLibraryUi {
                     return;
                 }
                 if ui.input(|input| input.key_pressed(egui::Key::Escape))
-                    && self.package_dialog.is_none()
                     && self.annotation_draft.is_none()
                     && (self.library_navigation.is_some() || self.library_route.is_some())
                 {
@@ -115,7 +106,6 @@ impl MapLibraryUi {
                 self.results(ui, view, &theme, actions);
                 self.marker_panel(ui, view, &theme, actions);
                 self.map(ui, view, &theme, actions);
-                self.show_package_dialog(ui.ctx(), view, &theme, actions);
                 self.show_annotation_dialog(ui.ctx(), view, &theme, actions);
                 if self.selected_marker.is_some() {
                     ui.ctx().request_repaint_after(Duration::from_millis(50));
@@ -232,23 +222,54 @@ impl MapLibraryUi {
                         if ui
                             .button(self.t("导出地图包", view.chinese_script))
                             .on_hover_text(self.t(
-                                "一次导出本机全部非迷宫地图，包括游戏内尚未走过的固定地图",
+                                "另存为单个 .hmmap 压缩地图包，包含本机全部非迷宫地图",
                                 view.chinese_script,
                             ))
                             .clicked()
                         {
-                            self.package_path = default_export_path();
-                            self.package_dialog = Some(PackageDialogMode::Export);
+                            let mut dialog = rfd::FileDialog::new()
+                                .set_title(self.t("导出地图包", view.chinese_script))
+                                .add_filter(
+                                    self.t("黑魔丸地图包", view.chinese_script),
+                                    &[MAP_PACKAGE_EXTENSION],
+                                )
+                                .set_file_name(default_export_name());
+                            if let Some(directory) = default_export_directory() {
+                                dialog = dialog.set_directory(directory);
+                            }
+                            if let Some(path) = dialog.save_file() {
+                                let path = path.with_extension(MAP_PACKAGE_EXTENSION);
+                                actions.push(UiAction::ExportMapPackage(
+                                    path.display().to_string(),
+                                ));
+                            }
                         }
                         if ui
                             .button(self.t("导入地图包", view.chinese_script))
                             .on_hover_text(
-                                self.t("导入其他人分享的地图绑定与地形文件", view.chinese_script),
+                                self.t(
+                                    "直接选择一个 .hmmap 地图包文件；旧版目录包可选择其中的 manifest.json",
+                                    view.chinese_script,
+                                ),
                             )
                             .clicked()
                         {
-                            self.package_path.clear();
-                            self.package_dialog = Some(PackageDialogMode::Import);
+                            if let Some(path) = rfd::FileDialog::new()
+                                .set_title(self.t("导入地图包", view.chinese_script))
+                                .add_filter(
+                                    self.t("黑魔丸地图包", view.chinese_script),
+                                    &[MAP_PACKAGE_EXTENSION],
+                                )
+                                .add_filter(
+                                    self.t("旧版地图包", view.chinese_script),
+                                    &["json"],
+                                )
+                                .pick_file()
+                            {
+                                actions.push(UiAction::ImportMapPackage(
+                                    path.display().to_string(),
+                                ));
+                            }
                         }
                     });
                 });
@@ -1083,89 +1104,6 @@ impl MapLibraryUi {
         self.texture = Some((scene.revision, texture));
     }
 
-    fn show_package_dialog(
-        &mut self,
-        ctx: &egui::Context,
-        view: &ViewModel,
-        theme: &Theme,
-        actions: &mut Vec<UiAction>,
-    ) {
-        let Some(mode) = self.package_dialog else {
-            return;
-        };
-        let export = mode == PackageDialogMode::Export;
-        let title = self.t(
-            if export {
-                "导出地图包"
-            } else {
-                "导入地图包"
-            },
-            view.chinese_script,
-        );
-        egui::Window::new(title)
-            .id(Id::new("map-package-dialog"))
-            .collapsible(false)
-            .resizable(false)
-            .default_width(520.0)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label(
-                    secondary_text(
-                        theme,
-                        self.t(
-                        if export {
-                            "将创建地图包目录，内含 manifest.json 和 maps 文件夹。一次导出本机全部非迷宫地图，包括游戏 map\\0 中尚未走过的固定地图；动态迷宫全部排除。可整个文件夹复制或压缩后分享。"
-                        } else {
-                            "输入地图包目录，里面应有 manifest.json 和 maps 文件夹。地图只导入工具缓存，不修改游戏目录。"
-                        },
-                        view.chinese_script,
-                        ),
-                    ),
-                );
-                ui.add_space(6.0);
-                let path_hint = self.t(
-                    if export {
-                        "导出目录路径"
-                    } else {
-                        "地图包目录路径"
-                    },
-                    view.chinese_script,
-                );
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.package_path)
-                        .hint_text(path_hint)
-                        .desired_width(f32::INFINITY),
-                );
-                ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(self.t("取消", view.chinese_script)).clicked() {
-                        self.package_dialog = None;
-                    }
-                    if ui
-                        .button(self.t(
-                            if export {
-                                "开始导出"
-                            } else {
-                                "开始导入"
-                            },
-                            view.chinese_script,
-                        ))
-                        .clicked()
-                    {
-                        let path = self.package_path.trim().to_owned();
-                        if !path.is_empty() {
-                            actions.push(if export {
-                                UiAction::ExportMapPackage(path)
-                            } else {
-                                UiAction::ImportMapPackage(path)
-                            });
-                            self.package_dialog = None;
-                        }
-                    }
-                });
-            });
-    }
-
     fn show_annotation_dialog(
         &mut self,
         ctx: &egui::Context,
@@ -1292,23 +1230,24 @@ impl MapLibraryUi {
     }
 }
 
-fn default_export_path() -> String {
-    let base = std::env::var_os("USERPROFILE")
+fn default_export_directory() -> Option<std::path::PathBuf> {
+    let profile = std::env::var_os("USERPROFILE")
         .map(std::path::PathBuf::from)
-        .and_then(|profile| {
-            let documents = profile.join("Documents");
-            documents.is_dir().then_some(documents)
-        })
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+        .unwrap_or_default();
+    let documents = profile.join("Documents");
+    if documents.is_dir() {
+        Some(documents)
+    } else {
+        std::env::current_dir().ok()
+    }
+}
+
+fn default_export_name() -> String {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0);
-    base.join("HeimowanMapExports")
-        .join(format!("map-pack-{seconds}.heimowan-map"))
-        .display()
-        .to_string()
+    format!("heimowan-maps-{seconds}.{MAP_PACKAGE_EXTENSION}")
 }
 
 pub(crate) fn annotation_kind_label(kind: AnnotationKind, script: ChineseScript) -> String {
@@ -1409,6 +1348,18 @@ pub(crate) fn paint_annotation_marker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_package_name_uses_our_compressed_extension() {
+        let name = default_export_name();
+        assert!(name.ends_with(".hmmap"));
+        assert_eq!(
+            std::path::Path::new(&name)
+                .extension()
+                .and_then(|value| value.to_str()),
+            Some(MAP_PACKAGE_EXTENSION)
+        );
+    }
 
     #[test]
     fn selecting_a_marker_keeps_fit_view_and_centers_when_zoomed() {
