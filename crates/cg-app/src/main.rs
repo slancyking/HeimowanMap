@@ -93,6 +93,7 @@ impl App for DesktopApp {
 }
 
 fn main() -> eframe::Result {
+    update::cleanup_update_backup();
     let controller = AppController::new();
     let saved_bounds = controller.window_bounds();
     let initial_title = controller.window_title();

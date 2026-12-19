@@ -211,6 +211,7 @@ impl MapperUi {
             self.right_bottom(root_ui, view, &theme, &mut actions);
         }
         self.modals(&ctx, view, &mut actions);
+        self.update_overlay(&ctx, view);
         self.show_window_picker(&ctx, view, &theme, &mut actions);
         self.library_view.show(root_ui, view, &mut actions);
 
@@ -227,6 +228,55 @@ impl MapperUi {
             ctx.request_repaint();
         }
         actions
+    }
+
+    fn update_overlay(&mut self, ctx: &egui::Context, view: &ViewModel) {
+        let Some(progress) = view.update_progress else {
+            return;
+        };
+        egui::Window::new(self.t("软件更新"))
+            .id(Id::new("update-progress-overlay"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .fixed_size(vec2(460.0, 188.0))
+            .frame(
+                egui::Frame::new()
+                    .fill(ctx.style_of(ctx.theme()).visuals.window_fill)
+                    .stroke(Stroke::new(
+                        1.5,
+                        ctx.style_of(ctx.theme()).visuals.selection.stroke.color,
+                    ))
+                    .corner_radius(12.0)
+                    .inner_margin(22.0),
+            )
+            .show(ctx, |ui| {
+                ui.heading(view.update_status.as_str());
+                ui.add_space(14.0);
+                let bar = egui::ProgressBar::new(progress)
+                    .desired_width(ui.available_width())
+                    .desired_height(26.0);
+                let bar = if let Some(text) = &view.update_progress_text {
+                    bar.text(text.clone())
+                } else {
+                    bar
+                };
+                ui.add(bar);
+                ui.add_space(10.0);
+                ui.label(self.t("下载完成后会自动校验、解压并替换程序，请保持窗口打开。"));
+                ui.label(
+                    RichText::new(self.t("确认新版本成功启动后，旧窗口才会自动关闭。")).strong(),
+                );
+                if view.update_progress_text.is_none() {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(self.t("正在处理，请稍候…"));
+                    });
+                }
+            });
     }
 
     fn show_window_picker(

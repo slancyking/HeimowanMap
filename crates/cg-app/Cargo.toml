@@ -16,6 +16,7 @@ cg-ui = { path = "../cg-ui" }
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10.9"
 eframe = { version = "0.35.0", default-features = false, features = ["default_fonts", "glow"] }
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
 

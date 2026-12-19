@@ -1,6 +1,7 @@
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{self, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -57,17 +58,18 @@ enum InstallStage {
 impl InstallStage {
     fn status_text(&self, version: &str) -> String {
         match self {
+            Self::Downloading { downloaded: 0, .. } => "正在连接下载服务器…".to_owned(),
             Self::Downloading { .. } => format!("正在下载 v{version} 更新…"),
             Self::Verifying => "正在校验更新包（SHA-256）…".to_owned(),
             Self::Extracting => "正在解压更新包…".to_owned(),
             Self::Preparing => "正在准备替换程序…".to_owned(),
-            Self::Restarting => "更新已就绪，正在重启…".to_owned(),
+            Self::Restarting => "更新已就绪，正在确认新版启动…".to_owned(),
         }
     }
 
     fn progress(&self) -> f32 {
         match self {
-            Self::Downloading { downloaded, total } if *total > 0 => {
+            Self::Downloading { downloaded, total } if *downloaded > 0 && *total > 0 => {
                 (*downloaded as f32 / *total as f32).clamp(0.0, 1.0)
             }
             Self::Restarting => 1.0,
@@ -77,7 +79,7 @@ impl InstallStage {
 
     fn progress_text(&self) -> Option<String> {
         match self {
-            Self::Downloading { downloaded, total } if *total > 0 => {
+            Self::Downloading { downloaded, total } if *downloaded > 0 && *total > 0 => {
                 let downloaded = (*downloaded).min(*total);
                 let percentage = downloaded as f32 / *total as f32 * 100.0;
                 Some(format!(
@@ -260,13 +262,9 @@ impl UpdateManager {
             let result = download_and_prepare(&manifest, &update_root, |stage| {
                 let _ = sender.send(InstallEvent::Stage(stage));
             })
-            .and_then(|(new_exe, script)| {
+            .and_then(|new_exe| {
                 let _ = sender.send(InstallEvent::Stage(InstallStage::Restarting));
-                if launch_replacement(&script, &new_exe) {
-                    Ok(())
-                } else {
-                    Err("无法启动更新辅助程序".to_owned())
-                }
+                install_prepared_update(&new_exe)
             });
             let _ = sender.send(InstallEvent::Finished(result));
         });
@@ -333,7 +331,7 @@ fn download_and_prepare<F>(
     manifest: &UpdateManifest,
     update_root: &Path,
     mut report: F,
-) -> Result<(PathBuf, PathBuf), String>
+) -> Result<PathBuf, String>
 where
     F: FnMut(InstallStage),
 {
@@ -356,10 +354,9 @@ where
         "120",
         "-H",
         "User-Agent: HeimowanMap-Updater",
-        "-o",
     ]);
     apply_proxy(&mut command, proxy.as_ref());
-    command.arg(&zip).arg(&manifest.asset.url);
+    command.arg("-o").arg(&zip).arg(&manifest.asset.url);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -426,54 +423,141 @@ where
         return Err("更新包中没有可执行文件".to_owned());
     }
     report(InstallStage::Preparing);
-    let script = root.join("apply-update.ps1");
-    write_replacement_script(&script).map_err(|error| error.to_string())?;
-    Ok((new_exe, script))
+    Ok(new_exe)
 }
 
-fn write_replacement_script(path: &Path) -> io::Result<()> {
-    let mut script = Vec::with_capacity(REPLACE_SCRIPT.len() + 3);
-    script.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-    script.extend_from_slice(REPLACE_SCRIPT.as_bytes());
-    fs::write(path, script)
+fn install_prepared_update(new_exe: &Path) -> Result<(), String> {
+    let current =
+        std::env::current_exe().map_err(|error| format!("无法确定当前程序路径：{error}"))?;
+    let backup = replace_executable(new_exe, &current)?;
+    if let Err(error) = launch_and_confirm(&current) {
+        restore_backup(&backup, &current);
+        return Err(format!("新版本启动失败，已恢复旧版本：{error}"));
+    }
+    Ok(())
 }
 
-fn launch_replacement(script: &Path, new_exe: &Path) -> bool {
-    let Ok(current) = std::env::current_exe() else {
-        return false;
-    };
-    hidden_command("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-WindowStyle",
-            "Hidden",
-            "-File",
-        ])
-        .arg(script)
-        .args(["-OldPid", &std::process::id().to_string(), "-NewExe"])
-        .arg(new_exe)
-        .args(["-TargetExe"])
-        .arg(current)
+fn replace_executable(new_exe: &Path, target: &Path) -> Result<PathBuf, String> {
+    if !new_exe.is_file() {
+        return Err("更新目录中找不到新版本程序".to_owned());
+    }
+    let backup = backup_path(target)?;
+    clear_readonly(target);
+    clear_readonly(&backup);
+    if backup.exists() {
+        fs::remove_file(&backup).map_err(|error| format!("无法清理旧更新备份：{error}"))?;
+    }
+    fs::rename(target, &backup)
+        .map_err(|error| format!("无法重命名旧程序，请关闭其他正在运行的地图助手实例：{error}"))?;
+
+    let result = (|| -> Result<(), String> {
+        fs::copy(new_exe, target).map_err(|error| format!("无法写入新版本程序：{error}"))?;
+        let installed = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(target)
+            .map_err(|error| format!("无法打开新版本程序：{error}"))?;
+        installed
+            .sync_all()
+            .map_err(|error| format!("无法同步新版本程序：{error}"))?;
+        let expected = hash_file(new_exe)?;
+        let actual = hash_file(target)?;
+        if actual != expected {
+            return Err("替换后的程序 SHA-256 校验失败".to_owned());
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(target);
+        let _ = fs::rename(&backup, target);
+        return Err(error);
+    }
+    Ok(backup)
+}
+
+fn launch_and_confirm(target: &Path) -> Result<(), String> {
+    let directory = target
+        .parent()
+        .ok_or_else(|| "新版本程序路径无效".to_owned())?;
+    let mut child = Command::new(target)
+        .current_dir(directory)
         .spawn()
-        .is_ok()
+        .map_err(|error| error.to_string())?;
+    for _ in 0..20 {
+        thread::sleep(Duration::from_millis(100));
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            return Err(format!("进程提前退出（{status}）"));
+        }
+    }
+    Ok(())
+}
+
+fn restore_backup(backup: &Path, target: &Path) {
+    clear_readonly(target);
+    clear_readonly(backup);
+    let _ = fs::remove_file(target);
+    if fs::rename(backup, target).is_err() {
+        let _ = fs::copy(backup, target);
+    }
+}
+
+fn backup_path(target: &Path) -> Result<PathBuf, String> {
+    let file_name = target
+        .file_name()
+        .ok_or_else(|| "当前程序文件名无效".to_owned())?;
+    let mut backup_name = file_name.to_os_string();
+    backup_name.push(".bak");
+    Ok(target.with_file_name(backup_name))
+}
+
+#[allow(clippy::permissions_set_readonly_false)]
+fn clear_readonly(path: &Path) {
+    let Ok(metadata) = fs::metadata(path) else {
+        return;
+    };
+    let mut permissions = metadata.permissions();
+    if permissions.readonly() {
+        permissions.set_readonly(false);
+        let _ = fs::set_permissions(path, permissions);
+    }
+}
+
+pub fn cleanup_update_backup() {
+    let Ok(current) = std::env::current_exe() else {
+        return;
+    };
+    let Ok(backup) = backup_path(&current) else {
+        return;
+    };
+    if !backup.exists() {
+        return;
+    }
+    thread::spawn(move || {
+        for _ in 0..30 {
+            clear_readonly(&backup);
+            if !backup.exists() || fs::remove_file(&backup).is_ok() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+    });
 }
 
 fn hash_file(path: &Path) -> Result<String, String> {
-    let output = hidden_command("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "(Get-FileHash -Algorithm SHA256 -LiteralPath $env:HEIMOWAN_UPDATE_FILE).Hash.ToLowerInvariant()",
-        ])
-        .env("HEIMOWAN_UPDATE_FILE", path)
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err("无法计算下载文件哈希".to_owned());
+    let mut file =
+        fs::File::open(path).map_err(|error| format!("无法打开文件计算哈希：{error}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("无法读取文件计算哈希：{error}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 fn update_dir() -> PathBuf {
@@ -884,151 +968,6 @@ fn parse_version(version: &str) -> (u64, u64, u64) {
     )
 }
 
-const REPLACE_SCRIPT: &str = r#"
-param([int]$OldPid, [string]$NewExe, [string]$TargetExe, [switch]$NoStart)
-$ErrorActionPreference = "Stop"
-$log = if ($env:HEIMOWAN_UPDATE_LOG) {
-    $env:HEIMOWAN_UPDATE_LOG
-} else {
-    Join-Path $env:LOCALAPPDATA "HeimowanMap\update\apply-update.log"
-}
-
-function Write-UpdateLog([string]$Message) {
-    try {
-        $directory = Split-Path -Parent $log
-        if ($directory -and -not (Test-Path -LiteralPath $directory)) {
-            New-Item -ItemType Directory -Path $directory -Force | Out-Null
-        }
-        Add-Content -LiteralPath $log -Encoding UTF8 -Value ("{0:o} {1}" -f (Get-Date), $Message)
-    } catch {
-    }
-}
-
-function Clear-ReadOnly([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) {
-        return
-    }
-    $attributes = [System.IO.File]::GetAttributes($Path)
-    if (($attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
-        $updated = [int]$attributes -band (-bnot [int][System.IO.FileAttributes]::ReadOnly)
-        [System.IO.File]::SetAttributes($Path, [System.IO.FileAttributes]$updated)
-    }
-}
-
-function Show-UpdateError([string]$Message) {
-    try {
-        Add-Type -AssemblyName PresentationFramework
-        [System.Windows.MessageBox]::Show(
-            $Message,
-            "黑魔丸地图助手 - 更新失败",
-            [System.Windows.MessageBoxButton]::OK,
-            [System.Windows.MessageBoxImage]::Warning
-        ) | Out-Null
-    } catch {
-    }
-}
-
-function Get-Sha256([string]$Path) {
-    $stream = [System.IO.File]::OpenRead($Path)
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        return [System.BitConverter]::ToString($sha.ComputeHash($stream)).Replace("-", "").ToLowerInvariant()
-    } finally {
-        $sha.Dispose()
-        $stream.Dispose()
-    }
-}
-
-for ($i = 0; $i -lt 120; $i++) {
-    if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { break }
-    Start-Sleep -Milliseconds 500
-}
-$backup = "$TargetExe.bak"
-$staged = "$TargetExe.new"
-Write-UpdateLog "Starting replacement: $NewExe -> $TargetExe"
-try {
-    if (Get-Process -Id $OldPid -ErrorAction SilentlyContinue) {
-        throw "旧进程在等待时间内没有退出"
-    }
-    if (-not (Test-Path -LiteralPath $NewExe)) {
-        throw "更新目录中找不到新版本程序"
-    }
-
-    Clear-ReadOnly $TargetExe
-    Clear-ReadOnly $backup
-    Clear-ReadOnly $staged
-    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force }
-    if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }
-
-    for ($attempt = 0; $attempt -lt 20; $attempt++) {
-        try {
-            Copy-Item -LiteralPath $NewExe -Destination $staged -Force
-            break
-        } catch {
-            if ($attempt -eq 19) { throw }
-            Start-Sleep -Milliseconds 250
-        }
-    }
-    Clear-ReadOnly $staged
-
-    $expectedHash = Get-Sha256 $NewExe
-    $stagedHash = Get-Sha256 $staged
-    if ($expectedHash -ne $stagedHash) {
-        throw "暂存文件哈希与下载包中的新程序不一致"
-    }
-
-    if (Test-Path -LiteralPath $TargetExe) {
-        [System.IO.File]::Replace($staged, $TargetExe, $backup, $true)
-    } else {
-        [System.IO.File]::Move($staged, $TargetExe)
-    }
-    $installedHash = Get-Sha256 $TargetExe
-    if ($installedHash -ne $expectedHash) {
-        throw "替换后的程序哈希校验失败"
-    }
-
-    Write-UpdateLog "Replacement verified: $installedHash"
-    if (-not $NoStart) {
-        $started = Start-Process -FilePath $TargetExe -WorkingDirectory (Split-Path -Parent $TargetExe) -PassThru
-        Start-Sleep -Milliseconds 700
-        $started.Refresh()
-        if ($started.HasExited) {
-            throw "新版本启动后立即退出"
-        }
-        Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
-    }
-    Write-UpdateLog "Update completed"
-} catch {
-    $message = $_.Exception.Message
-    Write-UpdateLog "Update failed: $message"
-    $rollbackError = ""
-    try {
-        if (Test-Path -LiteralPath $backup) {
-            Clear-ReadOnly $TargetExe
-            Clear-ReadOnly $backup
-            [System.IO.File]::Copy($backup, $TargetExe, $true)
-        }
-        if (-not $NoStart -and (Test-Path -LiteralPath $TargetExe)) {
-            Start-Process -FilePath $TargetExe -WorkingDirectory (Split-Path -Parent $TargetExe) | Out-Null
-        }
-        Write-UpdateLog "Old version restored"
-    } catch {
-        $rollbackError = $_.Exception.Message
-        Write-UpdateLog "Rollback failed: $rollbackError"
-    }
-    if (-not $NoStart) {
-        $details = "自动更新替换失败，已尝试重新打开旧版本。`n`n原因：$message"
-        if ($rollbackError) {
-            $details += "`n回滚失败：$rollbackError"
-        }
-        $details += "`n`n请关闭所有正在运行的地图助手实例，或手动下载新版。`n更新日志：$log"
-        Show-UpdateError $details
-    } else {
-        exit 1
-    }
-}
-"#;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1054,6 +993,13 @@ mod tests {
 
     #[test]
     fn download_progress_reports_bytes_and_percentage() {
+        let connecting = InstallStage::Downloading {
+            downloaded: 0,
+            total: 2 * 1024 * 1024,
+        };
+        assert_eq!(connecting.status_text("0.2.10"), "正在连接下载服务器…");
+        assert!(connecting.progress_text().is_none());
+
         let stage = InstallStage::Downloading {
             downloaded: 1024 * 1024,
             total: 2 * 1024 * 1024,
@@ -1166,47 +1112,61 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
-    fn replacement_script_overwrites_a_read_only_executable() {
+    fn native_replacement_overwrites_a_read_only_executable() {
         let temp = tempfile::tempdir().unwrap();
         let target = temp.path().join("heimowan-map.exe");
         let replacement = temp.path().join("replacement.exe");
-        let script = temp.path().join("apply-update.ps1");
-        let log = temp.path().join("apply-update.log");
         fs::write(&target, b"old version").unwrap();
         let mut permissions = fs::metadata(&target).unwrap().permissions();
         permissions.set_readonly(true);
         fs::set_permissions(&target, permissions).unwrap();
         fs::write(&replacement, b"new version payload").unwrap();
-        write_replacement_script(&script).unwrap();
+        let backup = replace_executable(&replacement, &target).unwrap();
 
-        let status = hidden_command("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(&script)
-            .args(["-OldPid", "999999", "-NewExe"])
-            .arg(&replacement)
-            .args(["-TargetExe"])
-            .arg(&target)
-            .arg("-NoStart")
-            .env("HEIMOWAN_UPDATE_LOG", &log)
-            .status()
-            .unwrap();
-
-        assert!(
-            status.success(),
-            "replacement script failed: {}",
-            fs::read_to_string(&log).unwrap_or_else(|_| "no log written".to_owned())
-        );
         assert_eq!(fs::read(&target).unwrap(), b"new version payload");
         assert!(!fs::metadata(&target).unwrap().permissions().readonly());
-        assert_eq!(
-            fs::read(target.with_extension("exe.bak")).unwrap(),
-            b"old version"
-        );
-        assert!(fs::read_to_string(log)
-            .unwrap()
-            .contains("Replacement verified"));
+        assert_eq!(backup, target.with_file_name("heimowan-map.exe.bak"));
+        assert_eq!(fs::read(backup).unwrap(), b"old version");
+    }
+
+    #[test]
+    fn native_replacement_leaves_target_unchanged_when_new_file_is_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("heimowan-map.exe");
+        fs::write(&target, b"old version").unwrap();
+
+        assert!(replace_executable(&temp.path().join("missing.exe"), &target).is_err());
+        assert_eq!(fs::read(target).unwrap(), b"old version");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_replacement_can_rename_a_running_executable() {
+        let system_cmd = PathBuf::from(r"C:\Windows\System32\cmd.exe");
+        if !system_cmd.is_file() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("running.exe");
+        let replacement = temp.path().join("replacement.exe");
+        fs::copy(&system_cmd, &target).unwrap();
+        fs::write(&replacement, b"new payload").unwrap();
+        let mut child = Command::new(&target)
+            .args(["/C", "ping", "127.0.0.1", "-n", "10"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        thread::sleep(Duration::from_millis(150));
+
+        let backup = replace_executable(&replacement, &target).unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"new payload");
+        assert!(fs::metadata(backup).unwrap().len() > 1024);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     #[cfg(windows)]
