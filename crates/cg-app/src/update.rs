@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -427,8 +427,15 @@ where
     }
     report(InstallStage::Preparing);
     let script = root.join("apply-update.ps1");
-    fs::write(&script, REPLACE_SCRIPT).map_err(|error| error.to_string())?;
+    write_replacement_script(&script).map_err(|error| error.to_string())?;
     Ok((new_exe, script))
+}
+
+fn write_replacement_script(path: &Path) -> io::Result<()> {
+    let mut script = Vec::with_capacity(REPLACE_SCRIPT.len() + 3);
+    script.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    script.extend_from_slice(REPLACE_SCRIPT.as_bytes());
+    fs::write(path, script)
 }
 
 fn launch_replacement(script: &Path, new_exe: &Path) -> bool {
@@ -878,25 +885,147 @@ fn parse_version(version: &str) -> (u64, u64, u64) {
 }
 
 const REPLACE_SCRIPT: &str = r#"
-param([int]$OldPid, [string]$NewExe, [string]$TargetExe)
-for ($i = 0; $i -lt 90; $i++) {
+param([int]$OldPid, [string]$NewExe, [string]$TargetExe, [switch]$NoStart)
+$ErrorActionPreference = "Stop"
+$log = if ($env:HEIMOWAN_UPDATE_LOG) {
+    $env:HEIMOWAN_UPDATE_LOG
+} else {
+    Join-Path $env:LOCALAPPDATA "HeimowanMap\update\apply-update.log"
+}
+
+function Write-UpdateLog([string]$Message) {
+    try {
+        $directory = Split-Path -Parent $log
+        if ($directory -and -not (Test-Path -LiteralPath $directory)) {
+            New-Item -ItemType Directory -Path $directory -Force | Out-Null
+        }
+        Add-Content -LiteralPath $log -Encoding UTF8 -Value ("{0:o} {1}" -f (Get-Date), $Message)
+    } catch {
+    }
+}
+
+function Clear-ReadOnly([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return
+    }
+    $attributes = [System.IO.File]::GetAttributes($Path)
+    if (($attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
+        $updated = [int]$attributes -band (-bnot [int][System.IO.FileAttributes]::ReadOnly)
+        [System.IO.File]::SetAttributes($Path, [System.IO.FileAttributes]$updated)
+    }
+}
+
+function Show-UpdateError([string]$Message) {
+    try {
+        Add-Type -AssemblyName PresentationFramework
+        [System.Windows.MessageBox]::Show(
+            $Message,
+            "黑魔丸地图助手 - 更新失败",
+            [System.Windows.MessageBoxButton]::OK,
+            [System.Windows.MessageBoxImage]::Warning
+        ) | Out-Null
+    } catch {
+    }
+}
+
+function Get-Sha256([string]$Path) {
+    $stream = [System.IO.File]::OpenRead($Path)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        return [System.BitConverter]::ToString($sha.ComputeHash($stream)).Replace("-", "").ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+        $stream.Dispose()
+    }
+}
+
+for ($i = 0; $i -lt 120; $i++) {
     if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { break }
     Start-Sleep -Milliseconds 500
 }
 $backup = "$TargetExe.bak"
 $staged = "$TargetExe.new"
+Write-UpdateLog "Starting replacement: $NewExe -> $TargetExe"
 try {
-    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force }
-    Copy-Item -LiteralPath $NewExe -Destination $staged -Force
-    Move-Item -LiteralPath $TargetExe -Destination $backup -Force
-    Move-Item -LiteralPath $staged -Destination $TargetExe -Force
-    Start-Process -FilePath $TargetExe
-    Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
-} catch {
-    if (Test-Path -LiteralPath $backup) {
-        Copy-Item -LiteralPath $backup -Destination $TargetExe -Force
+    if (Get-Process -Id $OldPid -ErrorAction SilentlyContinue) {
+        throw "旧进程在等待时间内没有退出"
     }
-    Start-Process -FilePath $TargetExe -ErrorAction SilentlyContinue
+    if (-not (Test-Path -LiteralPath $NewExe)) {
+        throw "更新目录中找不到新版本程序"
+    }
+
+    Clear-ReadOnly $TargetExe
+    Clear-ReadOnly $backup
+    Clear-ReadOnly $staged
+    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force }
+    if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }
+
+    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+        try {
+            Copy-Item -LiteralPath $NewExe -Destination $staged -Force
+            break
+        } catch {
+            if ($attempt -eq 19) { throw }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+    Clear-ReadOnly $staged
+
+    $expectedHash = Get-Sha256 $NewExe
+    $stagedHash = Get-Sha256 $staged
+    if ($expectedHash -ne $stagedHash) {
+        throw "暂存文件哈希与下载包中的新程序不一致"
+    }
+
+    if (Test-Path -LiteralPath $TargetExe) {
+        [System.IO.File]::Replace($staged, $TargetExe, $backup, $true)
+    } else {
+        [System.IO.File]::Move($staged, $TargetExe)
+    }
+    $installedHash = Get-Sha256 $TargetExe
+    if ($installedHash -ne $expectedHash) {
+        throw "替换后的程序哈希校验失败"
+    }
+
+    Write-UpdateLog "Replacement verified: $installedHash"
+    if (-not $NoStart) {
+        $started = Start-Process -FilePath $TargetExe -WorkingDirectory (Split-Path -Parent $TargetExe) -PassThru
+        Start-Sleep -Milliseconds 700
+        $started.Refresh()
+        if ($started.HasExited) {
+            throw "新版本启动后立即退出"
+        }
+        Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+    }
+    Write-UpdateLog "Update completed"
+} catch {
+    $message = $_.Exception.Message
+    Write-UpdateLog "Update failed: $message"
+    $rollbackError = ""
+    try {
+        if (Test-Path -LiteralPath $backup) {
+            Clear-ReadOnly $TargetExe
+            Clear-ReadOnly $backup
+            [System.IO.File]::Copy($backup, $TargetExe, $true)
+        }
+        if (-not $NoStart -and (Test-Path -LiteralPath $TargetExe)) {
+            Start-Process -FilePath $TargetExe -WorkingDirectory (Split-Path -Parent $TargetExe) | Out-Null
+        }
+        Write-UpdateLog "Old version restored"
+    } catch {
+        $rollbackError = $_.Exception.Message
+        Write-UpdateLog "Rollback failed: $rollbackError"
+    }
+    if (-not $NoStart) {
+        $details = "自动更新替换失败，已尝试重新打开旧版本。`n`n原因：$message"
+        if ($rollbackError) {
+            $details += "`n回滚失败：$rollbackError"
+        }
+        $details += "`n`n请关闭所有正在运行的地图助手实例，或手动下载新版。`n更新日志：$log"
+        Show-UpdateError $details
+    } else {
+        exit 1
+    }
 }
 "#;
 
@@ -1035,6 +1164,49 @@ mod tests {
             .as_deref(),
             Some("Failed to connect to github.com port 443 after 8002 ms: Timeout")
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replacement_script_overwrites_a_read_only_executable() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("heimowan-map.exe");
+        let replacement = temp.path().join("replacement.exe");
+        let script = temp.path().join("apply-update.ps1");
+        let log = temp.path().join("apply-update.log");
+        fs::write(&target, b"old version").unwrap();
+        let mut permissions = fs::metadata(&target).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&target, permissions).unwrap();
+        fs::write(&replacement, b"new version payload").unwrap();
+        write_replacement_script(&script).unwrap();
+
+        let status = hidden_command("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script)
+            .args(["-OldPid", "999999", "-NewExe"])
+            .arg(&replacement)
+            .args(["-TargetExe"])
+            .arg(&target)
+            .arg("-NoStart")
+            .env("HEIMOWAN_UPDATE_LOG", &log)
+            .status()
+            .unwrap();
+
+        assert!(
+            status.success(),
+            "replacement script failed: {}",
+            fs::read_to_string(&log).unwrap_or_else(|_| "no log written".to_owned())
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"new version payload");
+        assert!(!fs::metadata(&target).unwrap().permissions().readonly());
+        assert_eq!(
+            fs::read(target.with_extension("exe.bak")).unwrap(),
+            b"old version"
+        );
+        assert!(fs::read_to_string(log)
+            .unwrap()
+            .contains("Replacement verified"));
     }
 
     #[cfg(windows)]
