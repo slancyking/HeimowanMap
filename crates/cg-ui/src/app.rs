@@ -119,6 +119,8 @@ pub struct MapperUi {
     annotation_filter: Option<AnnotationKind>,
     library_view: MapLibraryUi,
     gathering_icons: GatheringIconCache,
+    window_picker_open: bool,
+    window_picker_anchor: Option<Rect>,
 }
 
 impl Default for MapperUi {
@@ -147,6 +149,8 @@ impl Default for MapperUi {
             annotation_filter: None,
             library_view: MapLibraryUi::default(),
             gathering_icons: GatheringIconCache::default(),
+            window_picker_open: false,
+            window_picker_anchor: None,
         }
     }
 }
@@ -207,6 +211,7 @@ impl MapperUi {
             self.right_bottom(root_ui, view, &theme, &mut actions);
         }
         self.modals(&ctx, view, &mut actions);
+        self.show_window_picker(&ctx, view, &theme, &mut actions);
         self.library_view.show(root_ui, view, &mut actions);
 
         if (view.follow_player && view.connection == ConnectionStatus::Online)
@@ -222,6 +227,120 @@ impl MapperUi {
             ctx.request_repaint();
         }
         actions
+    }
+
+    fn show_window_picker(
+        &mut self,
+        ctx: &egui::Context,
+        view: &ViewModel,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+    ) {
+        if !self.window_picker_open {
+            return;
+        }
+        if view.detection_running || self.modal.is_some() {
+            self.window_picker_open = false;
+            return;
+        }
+        let Some(anchor) = self.window_picker_anchor else {
+            self.window_picker_open = false;
+            return;
+        };
+
+        let content = ctx.content_rect();
+        let available_height = (content.bottom() - anchor.bottom() - 12.0).max(180.0);
+        let row_height = 31.0;
+        let row_gap = ctx.style_of(ctx.theme()).spacing.item_spacing.y;
+        let max_rows = ((available_height - 16.0) / (row_height + row_gap))
+            .floor()
+            .max(6.0) as usize;
+        let max_columns = ((content.width() - 24.0 + 8.0) / (260.0 + 8.0))
+            .floor()
+            .max(1.0) as usize;
+        let (columns, rows_per_column) =
+            window_picker_layout(view.windows.len(), max_rows, max_columns);
+        let popup_width = (columns as f32 * 260.0 + columns.saturating_sub(1) as f32 * 8.0 + 22.0)
+            .min(content.width() - 24.0)
+            .max(260.0);
+        let popup_x = anchor
+            .left()
+            .clamp(content.left() + 8.0, content.right() - popup_width - 8.0);
+        let popup_height =
+            (rows_per_column as f32 * (row_height + row_gap) - row_gap).min(available_height);
+        let mut selected_process = None;
+        let response = egui::Window::new(self.t("选择游戏窗口"))
+            .id(Id::new("window-picker-popup"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .fixed_pos(pos2(popup_x, anchor.bottom() + 4.0))
+            .fixed_size(vec2(popup_width, popup_height + 34.0))
+            .frame(
+                egui::Frame::new()
+                    .fill(theme.panel)
+                    .stroke(Stroke::new(1.0, theme.selection))
+                    .corner_radius(8.0)
+                    .inner_margin(10.0),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(popup_width - 20.0);
+                if view.windows.is_empty() {
+                    ui.label(self.t("未发现游戏窗口"));
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("window-picker-scroll")
+                    .max_height(popup_height)
+                    .show(ui, |ui| {
+                        ui.columns(columns, |column_uis| {
+                            for (column_index, column_ui) in column_uis.iter_mut().enumerate() {
+                                let start = column_index * rows_per_column;
+                                let end =
+                                    ((column_index + 1) * rows_per_column).min(view.windows.len());
+                                if start >= end {
+                                    continue;
+                                }
+                                for window in &view.windows[start..end] {
+                                    let button = egui::Button::new(&window.display)
+                                        .selected(
+                                            view.selected_process_id == Some(window.process_id),
+                                        )
+                                        .truncate();
+                                    let item = column_ui
+                                        .add_sized(
+                                            [column_ui.available_width(), row_height],
+                                            button,
+                                        )
+                                        .on_hover_text(&window.display);
+                                    if item.clicked() {
+                                        selected_process = Some(window.process_id);
+                                    }
+                                }
+                            }
+                        });
+                    });
+            });
+
+        if let Some(process_id) = selected_process {
+            actions.push(UiAction::SelectWindow(process_id));
+            self.window_picker_open = false;
+            return;
+        }
+        let escape = ctx.input(|input| input.key_pressed(Key::Escape));
+        let clicked_outside = ctx.input(|input| {
+            input.pointer.any_click()
+                && input.pointer.interact_pos().is_some_and(|pointer| {
+                    !response
+                        .as_ref()
+                        .is_some_and(|response| response.response.rect.contains(pointer))
+                        && !anchor.contains(pointer)
+                })
+        });
+        if escape || clicked_outside {
+            self.window_picker_open = false;
+        }
     }
 
     fn synchronize_scene(&mut self, view: &ViewModel) {
@@ -310,37 +429,21 @@ impl MapperUi {
                                 .map(|window| window.display.clone())
                         })
                         .unwrap_or_else(|| self.t("选择游戏窗口"));
-                    let window_selection = ui.add_enabled_ui(!view.detection_running, |ui| {
-                        let dropdown_height = window_dropdown_height(
-                            view.windows.len(),
-                            ui.spacing().interact_size.y,
-                            ui.spacing().item_spacing.y,
-                        );
-                        egui::ComboBox::from_id_salt("window-selector")
-                            .width(240.0)
-                            .height(dropdown_height)
-                            .selected_text(selected_text)
-                            .show_ui(ui, |ui| {
-                                if view.windows.is_empty() {
-                                    ui.label(self.t("未发现游戏窗口"));
-                                }
-                                for window in &view.windows {
-                                    if ui
-                                        .selectable_label(
-                                            view.selected_process_id == Some(window.process_id),
-                                            &window.display,
-                                        )
-                                        .clicked()
-                                    {
-                                        actions.push(UiAction::SelectWindow(window.process_id));
-                                    }
-                                }
-                            });
-                    });
+                    let window_button = ui.add_enabled(
+                        !view.detection_running,
+                        egui::Button::new(format!("{selected_text} ▾"))
+                            .truncate()
+                            .min_size(vec2(240.0, 30.0)),
+                    );
+                    if window_button.clicked() {
+                        self.window_picker_open = !self.window_picker_open;
+                        self.window_picker_anchor = Some(window_button.rect);
+                    }
                     if view.detection_running {
-                        window_selection
-                            .response
-                            .on_hover_text(self.t("停止检测后才能切换游戏窗口"));
+                        self.window_picker_open = false;
+                        window_button.on_hover_text(self.t("停止检测后才能切换游戏窗口"));
+                    } else if self.window_picker_open {
+                        self.window_picker_anchor = Some(window_button.rect);
                     }
 
                     let (dot, color) = match &view.connection {
@@ -2149,10 +2252,15 @@ fn format_cell(cell: Cell) -> String {
     format!("({}, {})", cell.east, cell.south)
 }
 
-fn window_dropdown_height(window_count: usize, row_height: f32, row_spacing: f32) -> f32 {
-    let rows = window_count.max(1) as f32;
-    let content_height = rows * row_height + (rows - 1.0).max(0.0) * row_spacing + 12.0;
-    content_height.max(row_height + 12.0)
+fn window_picker_layout(
+    window_count: usize,
+    max_rows: usize,
+    max_columns: usize,
+) -> (usize, usize) {
+    let count = window_count.max(1);
+    let columns = count.div_ceil(max_rows.max(1)).clamp(1, max_columns.max(1));
+    let rows = count.div_ceil(columns);
+    (columns, rows)
 }
 
 pub(crate) fn fit_isometric_cells(map_size: Vec2, canvas_size: Vec2) -> (f32, f32) {
@@ -2325,11 +2433,10 @@ mod tests {
     }
 
     #[test]
-    fn game_window_dropdown_height_lists_every_window() {
-        assert_eq!(window_dropdown_height(0, 18.0, 3.0), 30.0);
-        assert_eq!(window_dropdown_height(3, 18.0, 3.0), 72.0);
-        assert_eq!(window_dropdown_height(20, 18.0, 3.0), 429.0);
-        assert!(window_dropdown_height(20, 18.0, 3.0) > 200.0);
+    fn game_window_picker_uses_columns_to_show_every_window() {
+        assert_eq!(window_picker_layout(3, 20, 4), (1, 3));
+        assert_eq!(window_picker_layout(25, 20, 4), (2, 13));
+        assert_eq!(window_picker_layout(100, 20, 4), (4, 25));
     }
 
     #[test]
