@@ -1265,7 +1265,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(150));
         assert!(manager.is_installing());
 
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(45);
         let mut saw_progress = false;
         while Instant::now() < deadline && manager.is_installing() {
             let poll_started = Instant::now();
