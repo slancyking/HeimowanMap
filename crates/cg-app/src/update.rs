@@ -1,7 +1,8 @@
 use serde::Deserialize;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::Duration;
@@ -273,21 +274,29 @@ impl UpdateManager {
 }
 
 fn fetch_manifest() -> Result<UpdateManifest, String> {
-    let output = hidden_command("curl.exe")
-        .args([
-            "-fsSL",
-            "--connect-timeout",
-            "8",
-            "--max-time",
-            "20",
-            "-H",
-            "User-Agent: HeimowanMap-Updater",
-            MANIFEST_URL,
-        ])
+    let proxy = proxy_for_url(MANIFEST_URL);
+    let mut command = hidden_command("curl.exe");
+    command.args([
+        "-fsSL",
+        "--connect-timeout",
+        "8",
+        "--max-time",
+        "20",
+        "-H",
+        "User-Agent: HeimowanMap-Updater",
+    ]);
+    apply_proxy(&mut command, proxy.as_ref());
+    let output = command
+        .arg(MANIFEST_URL)
         .output()
         .map_err(|error| format!("无法启动 curl：{error}"))?;
     if !output.status.success() {
-        return Err("无法连接 GitHub Release".to_owned());
+        return Err(describe_curl_failure(
+            "GitHub 连接",
+            &output.status,
+            &output.stderr,
+            proxy.as_ref(),
+        ));
     }
     let manifest: UpdateManifest = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("更新清单格式无效：{error}"))?;
@@ -337,22 +346,24 @@ where
         downloaded: 0,
         total,
     });
-    let mut child = hidden_command("curl.exe")
-        .args([
-            "-fsSL",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "120",
-            "-H",
-            "User-Agent: HeimowanMap-Updater",
-            "-o",
-        ])
-        .arg(&zip)
-        .arg(&manifest.asset.url)
+    let proxy = proxy_for_url(&manifest.asset.url);
+    let mut command = hidden_command("curl.exe");
+    command.args([
+        "-fsSL",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "120",
+        "-H",
+        "User-Agent: HeimowanMap-Updater",
+        "-o",
+    ]);
+    apply_proxy(&mut command, proxy.as_ref());
+    command.arg(&zip).arg(&manifest.asset.url);
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("无法启动下载程序：{error}"))?;
 
@@ -382,7 +393,16 @@ where
         total,
     });
     if !status.success() {
-        return Err("更新下载失败".to_owned());
+        let mut stderr = Vec::new();
+        if let Some(mut error_output) = child.stderr.take() {
+            let _ = error_output.read_to_end(&mut stderr);
+        }
+        return Err(describe_curl_failure(
+            "下载更新",
+            &status,
+            &stderr,
+            proxy.as_ref(),
+        ));
     }
     if downloaded != total {
         return Err("更新文件大小不符".to_owned());
@@ -455,6 +475,361 @@ fn update_dir() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
         .join("HeimowanMap")
         .join("update")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProxyRoute {
+    url: String,
+    source: ProxySource,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProxySource {
+    Environment,
+    WindowsSystem,
+}
+
+impl ProxySource {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Environment => "环境变量代理",
+            Self::WindowsSystem => "Windows 系统代理",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ProxyEnvironment {
+    https_proxy: Option<String>,
+    all_proxy: Option<String>,
+    no_proxy: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct WindowsProxySettings {
+    enabled: bool,
+    server: String,
+    bypass: String,
+}
+
+fn proxy_for_url(url: &str) -> Option<ProxyRoute> {
+    select_proxy(
+        url,
+        &process_proxy_environment(),
+        &read_windows_proxy_settings(),
+    )
+}
+
+fn process_proxy_environment() -> ProxyEnvironment {
+    let read = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|name| std::env::var(name).ok())
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    ProxyEnvironment {
+        https_proxy: read(&["HTTPS_PROXY", "https_proxy"]),
+        all_proxy: read(&["ALL_PROXY", "all_proxy"]),
+        no_proxy: read(&["NO_PROXY", "no_proxy"]),
+    }
+}
+
+fn select_proxy(
+    url: &str,
+    environment: &ProxyEnvironment,
+    system: &WindowsProxySettings,
+) -> Option<ProxyRoute> {
+    let host = url_host(url)?;
+    if let Some(server) = environment
+        .https_proxy
+        .as_deref()
+        .or(environment.all_proxy.as_deref())
+    {
+        if should_bypass_proxy(host, environment.no_proxy.as_deref().unwrap_or("")) {
+            return None;
+        }
+        return Some(ProxyRoute {
+            url: normalize_proxy_url(server, None),
+            source: ProxySource::Environment,
+        });
+    }
+    if !system.enabled || should_bypass_proxy(host, &system.bypass) {
+        return None;
+    }
+    proxy_server_for_https(&system.server).map(|url| ProxyRoute {
+        url,
+        source: ProxySource::WindowsSystem,
+    })
+}
+
+fn url_host(url: &str) -> Option<&str> {
+    let authority = url.split_once("://")?.1.split(['/', '?', '#']).next()?;
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if authority.starts_with('[') {
+        authority
+            .strip_prefix('[')?
+            .split_once(']')
+            .map(|(host, _)| host)
+    } else {
+        Some(authority.split(':').next().unwrap_or(authority))
+    }
+}
+
+fn normalize_proxy_url(server: &str, hint: Option<&str>) -> String {
+    let server = server.trim();
+    if server.contains("://") {
+        server.to_owned()
+    } else if hint.is_some_and(|hint| hint.eq_ignore_ascii_case("socks")) {
+        format!("socks5h://{server}")
+    } else {
+        format!("http://{server}")
+    }
+}
+
+fn proxy_server_for_https(server: &str) -> Option<String> {
+    let server = server.trim();
+    if server.is_empty() {
+        return None;
+    }
+    if !server.contains('=') {
+        return Some(normalize_proxy_url(server, None));
+    }
+    let mut http_fallback = None;
+    let mut socks_fallback = None;
+    for entry in server.split(';') {
+        let Some((protocol, address)) = entry.split_once('=') else {
+            continue;
+        };
+        let protocol = protocol.trim();
+        let address = address.trim();
+        if address.is_empty() {
+            continue;
+        }
+        if protocol.eq_ignore_ascii_case("https") {
+            return Some(normalize_proxy_url(address, None));
+        }
+        if protocol.eq_ignore_ascii_case("http") {
+            http_fallback = Some(normalize_proxy_url(address, None));
+        } else if protocol.eq_ignore_ascii_case("socks") {
+            socks_fallback = Some(normalize_proxy_url(address, Some("socks")));
+        }
+    }
+    http_fallback.or(socks_fallback)
+}
+
+fn should_bypass_proxy(host: &str, rules: &str) -> bool {
+    let host = host.trim_matches('.').to_ascii_lowercase();
+    for raw in rules.split([';', ',']) {
+        let mut rule = raw.trim().to_ascii_lowercase();
+        if rule.is_empty() {
+            continue;
+        }
+        if rule == "<local>" {
+            if !host.contains('.') {
+                return true;
+            }
+            continue;
+        }
+        if let Some((_, rest)) = rule.split_once("://") {
+            rule = rest.to_owned();
+        }
+        if let Some((_, host)) = rule.rsplit_once('@') {
+            rule = host.to_owned();
+        }
+        if rule.starts_with('[') {
+            rule = rule
+                .strip_prefix('[')
+                .unwrap_or(&rule)
+                .split_once(']')
+                .map_or_else(|| rule.clone(), |(host, _)| host.to_owned());
+        } else if rule.matches(':').count() == 1 {
+            rule = rule.split(':').next().unwrap_or(&rule).to_owned();
+        }
+        if rule == "*" {
+            return true;
+        }
+        if rule.contains('*') {
+            if wildcard_host_match(rule.trim_end_matches('.'), &host) {
+                return true;
+            }
+            continue;
+        }
+        let pattern = rule.trim_start_matches('.').trim_end_matches('.');
+        if !pattern.is_empty() && (host == pattern || host.ends_with(&format!(".{pattern}"))) {
+            return true;
+        }
+    }
+    false
+}
+
+fn wildcard_host_match(pattern: &str, value: &str) -> bool {
+    let pattern = pattern.as_bytes();
+    let value = value.as_bytes();
+    let (mut pattern_index, mut value_index) = (0, 0);
+    let (mut star, mut retry) = (None, 0);
+    while value_index < value.len() {
+        if pattern_index < pattern.len() && pattern[pattern_index] == value[value_index] {
+            pattern_index += 1;
+            value_index += 1;
+        } else if pattern_index < pattern.len() && pattern[pattern_index] == b'*' {
+            star = Some(pattern_index);
+            retry = value_index;
+            pattern_index += 1;
+        } else if let Some(star_index) = star {
+            retry += 1;
+            value_index = retry;
+            pattern_index = star_index + 1;
+        } else {
+            return false;
+        }
+    }
+    while pattern_index < pattern.len() && pattern[pattern_index] == b'*' {
+        pattern_index += 1;
+    }
+    pattern_index == pattern.len()
+}
+
+fn apply_proxy(command: &mut Command, proxy: Option<&ProxyRoute>) {
+    if let Some(proxy) = proxy {
+        command.arg("--proxy").arg(&proxy.url);
+    }
+}
+
+#[cfg(windows)]
+fn read_windows_proxy_settings() -> WindowsProxySettings {
+    use std::ffi::c_void;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    };
+
+    const INTERNET_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn read_dword(key: &[u16], value: &str) -> Option<u32> {
+        let name = wide(value);
+        let mut data = 0_u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_DWORD,
+                null_mut(),
+                (&mut data as *mut u32).cast::<c_void>(),
+                &mut size,
+            )
+        };
+        (status == 0).then_some(data)
+    }
+
+    fn read_string(key: &[u16], value: &str) -> Option<String> {
+        let name = wide(value);
+        let mut size = 0_u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                null_mut(),
+                &mut size,
+            )
+        };
+        if status != 0 || size == 0 {
+            return None;
+        }
+        let mut buffer = vec![0_u16; (size as usize).div_ceil(2)];
+        let mut actual = size;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                buffer.as_mut_ptr().cast::<c_void>(),
+                &mut actual,
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        let units = (actual as usize / 2).min(buffer.len());
+        let units = buffer[..units]
+            .iter()
+            .position(|character| *character == 0)
+            .unwrap_or(units);
+        String::from_utf16(&buffer[..units]).ok()
+    }
+
+    let key = wide(INTERNET_SETTINGS);
+    WindowsProxySettings {
+        enabled: read_dword(&key, "ProxyEnable").unwrap_or(0) != 0,
+        server: read_string(&key, "ProxyServer").unwrap_or_default(),
+        bypass: read_string(&key, "ProxyOverride").unwrap_or_default(),
+    }
+}
+
+#[cfg(not(windows))]
+fn read_windows_proxy_settings() -> WindowsProxySettings {
+    WindowsProxySettings::default()
+}
+
+fn describe_curl_failure(
+    context: &str,
+    status: &ExitStatus,
+    stderr: &[u8],
+    proxy: Option<&ProxyRoute>,
+) -> String {
+    let code = status.code();
+    let reason = match code {
+        Some(5) => "无法解析代理服务器",
+        Some(6) => "无法解析域名",
+        Some(7) => "无法连接服务器或代理",
+        Some(18) => "下载被中断",
+        Some(22) => "GitHub 返回 HTTP 错误",
+        Some(23) => "无法写入更新文件",
+        Some(28) => "连接超时",
+        Some(35) => "TLS 握手失败",
+        Some(56) => "网络连接中断",
+        Some(60) => "证书校验失败",
+        _ => "curl 请求失败",
+    };
+    let route = proxy.map_or("直连", |proxy| proxy.source.label());
+    let code = code.map_or_else(|| "未知退出码".to_owned(), |code| format!("curl {code}"));
+    let mut message = format!("{context}：{reason}（{route}，{code}）");
+    if let Some(detail) = summarize_curl_stderr(stderr) {
+        message.push('：');
+        message.push_str(&detail);
+    }
+    message
+}
+
+fn summarize_curl_stderr(stderr: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let line = line.strip_prefix("curl: ").unwrap_or(line);
+    let line = line
+        .strip_prefix('(')
+        .and_then(|rest| rest.split_once(')'))
+        .map_or(line, |(_, rest)| rest.trim());
+    if line.is_empty() {
+        return None;
+    }
+    Some(line.chars().take(140).collect())
 }
 
 fn hidden_command(program: &str) -> Command {
@@ -588,6 +963,86 @@ mod tests {
         assert!(manager.is_busy());
         assert_eq!(manager.progress(), Some(0.0));
         assert_eq!(manager.status_text(), "正在校验更新包（SHA-256）…");
+    }
+
+    #[test]
+    fn windows_system_proxy_is_used_for_https_requests() {
+        let system = WindowsProxySettings {
+            enabled: true,
+            server: "127.0.0.1:7890".to_owned(),
+            bypass: "<local>;*.local.example".to_owned(),
+        };
+        let route = select_proxy(
+            "https://github.com/slancyking/HeimowanMap/releases/latest",
+            &ProxyEnvironment::default(),
+            &system,
+        )
+        .unwrap();
+
+        assert_eq!(route.url, "http://127.0.0.1:7890");
+        assert_eq!(route.source, ProxySource::WindowsSystem);
+    }
+
+    #[test]
+    fn protocol_specific_and_socks_system_proxies_are_supported() {
+        assert_eq!(
+            proxy_server_for_https("http=127.0.0.1:8080;https=127.0.0.1:7890;socks=127.0.0.1:7891")
+                .as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            proxy_server_for_https("socks=127.0.0.1:7891").as_deref(),
+            Some("socks5h://127.0.0.1:7891")
+        );
+    }
+
+    #[test]
+    fn environment_proxy_wins_and_no_proxy_bypasses_the_request() {
+        let environment = ProxyEnvironment {
+            https_proxy: Some("socks5://127.0.0.1:1080".to_owned()),
+            all_proxy: None,
+            no_proxy: None,
+        };
+        let system = WindowsProxySettings {
+            enabled: true,
+            server: "127.0.0.1:7890".to_owned(),
+            bypass: String::new(),
+        };
+        let route = select_proxy("https://github.com/releases", &environment, &system).unwrap();
+        assert_eq!(route.url, "socks5://127.0.0.1:1080");
+        assert_eq!(route.source, ProxySource::Environment);
+
+        let bypassed = ProxyEnvironment {
+            no_proxy: Some("github.com,example.com".to_owned()),
+            ..environment
+        };
+        assert!(select_proxy("https://github.com/releases", &bypassed, &system).is_none());
+        assert!(should_bypass_proxy(
+            "api.github.com",
+            "*.github.com;localhost"
+        ));
+        assert!(!should_bypass_proxy("github.com", "*.github.com;localhost"));
+        assert!(!should_bypass_proxy("github.com", "<local>;localhost"));
+        assert!(should_bypass_proxy("127.0.0.1", "localhost;127.*"));
+    }
+
+    #[test]
+    fn curl_errors_are_reduced_to_a_useful_reason() {
+        assert_eq!(
+            summarize_curl_stderr(
+                b"curl: (28) Failed to connect to github.com port 443 after 8002 ms: Timeout\n"
+            )
+            .as_deref(),
+            Some("Failed to connect to github.com port 443 after 8002 ms: Timeout")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires network access to GitHub"]
+    fn live_manifest_fetch_uses_the_detected_network_route() {
+        let manifest = fetch_manifest().unwrap();
+        assert!(is_newer("0.2.0", &manifest.version));
     }
 
     #[cfg(windows)]
