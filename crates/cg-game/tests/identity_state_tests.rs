@@ -26,6 +26,54 @@ fn title_with_map_and_name_is_online_while_bluecg_or_line_only_is_offline() {
 }
 
 #[test]
+fn legacy_title_requires_verified_memory_state_to_be_online() {
+    let mut tracker = DetectionTracker::default();
+    tracker.start(2800);
+    let title = "Blue V.0615 [狮子座 II]";
+
+    tracker.observe_with_memory_login(
+        PollInput {
+            process_id: 2800,
+            title,
+            memory_identity: None,
+            map_path: None,
+        },
+        false,
+    );
+    assert_eq!(tracker.connection(), ConnectionState::WaitingForLogin);
+
+    let identity = MemoryIdentity {
+        line_name: "狮子座".into(),
+        character_name: "老客户端角色".into(),
+    };
+    tracker.observe_with_memory_login(
+        PollInput {
+            process_id: 2800,
+            title,
+            memory_identity: Some(&identity),
+            map_path: None,
+        },
+        true,
+    );
+    assert_eq!(tracker.connection(), ConnectionState::Online);
+    assert_eq!(tracker.visible_map_path(), None);
+    assert_eq!(tracker.display_name(), "狮子座 II · 老客户端角色");
+
+    tracker.observe_with_memory_login(
+        PollInput {
+            process_id: 2800,
+            title,
+            memory_identity: Some(&identity),
+            map_path: Some("map\\0\\1500.dat"),
+        },
+        true,
+    );
+    assert_eq!(tracker.connection(), ConnectionState::Online);
+    assert_eq!(tracker.visible_map_path(), Some("map\\0\\1500.dat"));
+    assert_eq!(tracker.display_name(), "狮子座 II · 老客户端角色");
+}
+
+#[test]
 fn full_line_name_is_taken_from_the_title_brackets() {
     assert_eq!(
         extract_line_name("Blue V.0615 [露比 I] Map:法兰城 Name:小黑-A", "露比"),

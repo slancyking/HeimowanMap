@@ -222,7 +222,7 @@ impl MapLibraryUi {
                         if ui
                             .button(self.t("导出地图包", view.chinese_script))
                             .on_hover_text(self.t(
-                                "另存为单个 .hmmap 压缩地图包，包含本机全部非迷宫地图",
+                                "另存为单个 .hmmap 压缩地图包，全量包含游戏 map 目录、已识别及已导入的地图",
                                 view.chinese_script,
                             ))
                             .clicked()

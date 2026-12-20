@@ -40,7 +40,7 @@ fn learned_names_are_persisted_and_never_replace_bundled_bindings() {
     assert!(store.learn(r"map\0\11013.dat", "错误覆盖", 102));
     store.save().unwrap();
 
-    let loaded = LearnedMapStore::load(&path);
+    let mut loaded = LearnedMapStore::load(&path);
     assert!(loaded
         .entries()
         .iter()
@@ -62,6 +62,16 @@ fn learned_names_are_persisted_and_never_replace_bundled_bindings() {
         catalog.map_id_for_path(Path::new(r"map\1\3\40000.dat")),
         None
     );
+
+    assert!(loaded.mark_imported(r"map\1\3\40000.dat"));
+    assert!(!loaded.mark_imported(r"map\1\3\40000.dat"));
+    let imported_catalog = MapCatalog::bundled().unwrap().with_learned(&loaded);
+    let imported_id = imported_catalog
+        .map_id_for_path(Path::new(r"map\1\3\40000.dat"))
+        .expect("explicitly imported nested map must enter the library");
+    let imported = imported_catalog.entry(imported_id).unwrap();
+    assert_eq!(imported.name, "随机迷宫");
+    assert_eq!(imported.category, "已导入地图");
 }
 
 #[test]

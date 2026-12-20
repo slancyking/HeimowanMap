@@ -167,7 +167,10 @@ impl MapCatalog {
     pub fn with_learned(&self, learned: &LearnedMapStore) -> Self {
         let mut merged = self.clone();
         for learned_entry in learned.entries() {
-            if !is_fixed_runtime_path(&learned_entry.relative_path) {
+            // 动态路径并不等于随机迷宫：不少常驻特殊地图也存放在 map\1\...
+            // 运行时只展示楼层 0 的地图以免目录膨胀，但用户明确导入的全量包
+            // 必须全部可查、可打开。
+            if !is_fixed_runtime_path(&learned_entry.relative_path) && !learned_entry.imported {
                 continue;
             }
             if self
@@ -185,7 +188,11 @@ impl MapCatalog {
                     ChineseScript::Simplified,
                 ),
                 aliases: vec![learned_entry.name.clone()],
-                category: "已识别地图".to_owned(),
+                category: if learned_entry.imported {
+                    "已导入地图".to_owned()
+                } else {
+                    "已识别地图".to_owned()
+                },
                 region: String::new(),
                 bindings: vec![MapBinding {
                     profile: BLUECG_PROFILE.to_owned(),
@@ -212,6 +219,8 @@ pub struct LearnedMap {
     pub height: Option<i32>,
     #[serde(default)]
     pub file_size: Option<u64>,
+    #[serde(default)]
+    pub imported: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -312,7 +321,26 @@ impl LearnedMapStore {
             width,
             height,
             file_size,
+            imported: false,
         });
+        true
+    }
+
+    /// 标记地图来自用户明确导入的地图包。与运行时路过的随机地图不同，
+    /// 导入的全量包需要完整进入地图库，不能按路径启发式再次过滤。
+    pub fn mark_imported(&mut self, relative_path: &str) -> bool {
+        let normalized = normalize_path(relative_path);
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| normalize_path(&entry.relative_path) == normalized)
+        else {
+            return false;
+        };
+        if entry.imported {
+            return false;
+        }
+        entry.imported = true;
         true
     }
 
@@ -351,24 +379,22 @@ pub fn is_fixed_map_path(path: &str) -> bool {
     is_fixed_runtime_path(path)
 }
 
-fn is_runtime_map_path(path: &str) -> bool {
+pub fn is_runtime_map_path(path: &str) -> bool {
     let path = normalize_path(path);
     let parts: Vec<&str> = path.split('\\').collect();
-    match parts.as_slice() {
-        ["map", floor, file] => valid_number(floor) && valid_dat_file(file),
-        ["map", floor, sub, file] => {
-            valid_number(floor) && valid_number(sub) && valid_dat_file(file)
-        }
-        _ => false,
+    if parts.len() < 3 || parts.first() != Some(&"map") {
+        return false;
     }
-}
-
-fn valid_number(value: &str) -> bool {
-    !value.is_empty() && value.chars().all(|digit| digit.is_ascii_digit())
-}
-
-fn valid_dat_file(file: &str) -> bool {
-    file.strip_suffix(".dat").is_some_and(valid_number)
+    let Some(file) = parts.last() else {
+        return false;
+    };
+    let Some(stem) = file.strip_suffix(".dat") else {
+        return false;
+    };
+    !stem.is_empty()
+        && parts[1..]
+            .iter()
+            .all(|part| !part.is_empty() && *part != "." && *part != ".." && !part.contains(':'))
 }
 
 fn normalize_path(path: &str) -> String {

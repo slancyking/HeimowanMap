@@ -56,10 +56,20 @@ impl DetectionTracker {
     }
 
     pub fn observe(&mut self, input: PollInput<'_>) {
+        self.observe_with_memory_login(input, false);
+    }
+
+    /// 更新检测状态。
+    ///
+    /// 标准客户端在线时会在标题中提供 `Map:` 与 `Name:`；旧客户端在同一状态下
+    /// 仍可能只显示 `Blue V.xxxx [线路]`。后者由调用方读取进程内存，并在确认
+    /// 内存中的登录线路和角色名有效后把 `memory_login` 设为 true。
+    pub fn observe_with_memory_login(&mut self, input: PollInput<'_>, memory_login: bool) {
         if !self.running || self.selected_process_id != Some(input.process_id) {
             return;
         }
-        if ConnectionState::from_title(input.title) != ConnectionState::Online {
+        let title_online = ConnectionState::from_title(input.title) == ConnectionState::Online;
+        if !title_online && !memory_login {
             self.connection = ConnectionState::WaitingForLogin;
             self.visible_map_path = None;
             return;

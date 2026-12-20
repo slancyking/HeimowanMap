@@ -1793,7 +1793,7 @@ impl MapperUi {
         });
         ui.separator();
         let text = match self.guide_section {
-            0 => "1. 自动发现游戏目录，也可在设置中指定 BlueCG 文件夹。\n2. 在顶部选择游戏窗口，点击“开始”。\n3. 程序只读运行中的地图与实体数据，不会操作角色。\n4. 首次进入地图时直接显示角色周围区域，走过后会补全已探明区域。",
+            0 => "1. 打开右上角“设置”，点击“选择文件夹…”，手动选择包含 bluecg.exe 和 map 文件夹的 BlueCG 根目录。\n2. 在顶部选择游戏窗口，点击“开始”。\n3. 程序只读运行中的地图与实体数据，不会操作角色。\n4. 首次进入地图时直接显示角色周围区域，走过后会补全已探明区域。",
             1 => "• 双击地图任意格，或点击“坐标定位”（Ctrl+Q）。\n• 坐标框也能直接粘贴“NPC(561,387)说话”这类攻略片段。\n• 优先在已探明通路中选择实际距离最近的路线；只有无已探明通路时才穿越未知区域，并整条显示为红色虚线。\n• 勾选左侧“楼梯方向提示”后，靠近楼梯、洞口、传送石或传送点时会显示粗方向箭头、剩余格数和高亮圈；点击提示条可直接导航。关闭它不会影响出口、楼梯标记和原有寻路。\n• 按 Esc 取消当前导航。",
             2 => "• “地图库”会在独立窗口打开，不需要开始检测，也不会停止实时地图。可按名称、别名、编号或采集物搜索固定地图。\n• 顶部“采集”会把右侧列表切到采集资料。选择技能、等级和物品后可查看各位置；当前地图的精确坐标可以双击导航。\n• 跨地图或“附近”“全域”等模糊位置只作说明。设置中的“显示采集坐标”控制地图上的图标。",
             3 => "• 勾选“显示 NPC”后，运行时 map_unit 实体表中的 NPC 会以青色圆点显示。\n• 楼梯、传送点和道具坐标使用不同颜色与形状。\n• 右侧“全部”聚合所有坐标并按距角色从近到远排序，可搜索名称或坐标；再次选择同一项即可停止闪烁。",
@@ -1848,19 +1848,44 @@ impl MapperUi {
     }
 
     fn settings_modal(&mut self, ui: &mut egui::Ui, view: &ViewModel, actions: &mut Vec<UiAction>) {
-        ui.label(self.t("BlueCG 游戏目录"));
-        let directory_hint = self.t(r"例如：C:\BlueCG 或 F:\BlueCG");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.settings_dir)
-                .hint_text(directory_hint)
-                .desired_width(f32::INFINITY),
+        ui.label(RichText::new(self.t("BlueCG 游戏目录")).strong());
+        let directory_hint = self.t("请点击右侧按钮选择 BlueCG 文件夹");
+        ui.horizontal(|ui| {
+            let button_width = 128.0;
+            let edit_width =
+                (ui.available_width() - button_width - ui.spacing().item_spacing.x).max(180.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings_dir)
+                    .hint_text(directory_hint)
+                    .desired_width(edit_width),
+            );
+            if ui
+                .add_sized(
+                    [button_width, ui.spacing().interact_size.y],
+                    egui::Button::new(self.t("选择文件夹…")),
+                )
+                .clicked()
+            {
+                let mut dialog = rfd::FileDialog::new().set_title(self.t("选择 BlueCG 游戏目录"));
+                let current = std::path::PathBuf::from(self.settings_dir.trim());
+                if current.is_dir() {
+                    dialog = dialog.set_directory(current);
+                }
+                if let Some(path) = dialog.pick_folder() {
+                    self.settings_dir = path.display().to_string();
+                }
+            }
+        });
+        ui.label(
+            RichText::new(self.t(
+                "请选择包含 bluecg.exe 和 map 文件夹的 BlueCG 根目录；游戏目录需要在这里手动选择。",
+            ))
+            .small(),
         );
         ui.label(
-            RichText::new(
-                self.t(
-                    "设置优先保存在程序旁边，并镜像到 %APPDATA%\\HeimowanMap，便于不同版本目录继承偏好。",
-                ),
-            )
+            RichText::new(self.t(
+                "设置优先保存在程序旁边，并镜像到 %APPDATA%\\HeimowanMap，便于不同版本目录继承偏好。",
+            ))
             .small(),
         );
         ui.add_space(10.0);

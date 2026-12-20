@@ -194,11 +194,15 @@ impl GuideState {
         match result {
             Ok((summary, output)) => {
                 self.package_status = Some(format!(
-                    "已导出 {} 张非迷宫地图到 {}；跳过 {} 条迷宫记录，{} 张地图缺少本地文件",
+                    "已导出 {} 张地图到 {}；{} 张地图缺少或无法读取本地文件{}",
                     summary.exported,
                     output.display(),
-                    summary.skipped_maze,
-                    summary.missing_files
+                    summary.missing_files,
+                    if summary.skipped_unsupported == 0 {
+                        String::new()
+                    } else {
+                        format!("，跳过 {} 条无效路径记录", summary.skipped_unsupported)
+                    }
                 ));
             }
             Err(error) => {
@@ -217,7 +221,7 @@ impl GuideState {
         let data_dir = self.data_dir.clone();
         let learned = self.learned_store.clone();
         let catalog = self.catalog.clone();
-        self.package_status = Some(format!("正在导出全部非迷宫地图到 {}…", output.display()));
+        self.package_status = Some(format!("正在全量导出地图到 {}…", output.display()));
         let (sender, receiver) = mpsc::channel();
         self.package_export = Some(receiver);
         thread::spawn(move || {
@@ -1000,7 +1004,7 @@ mod tests {
         sender.learn_runtime_map(Some(&game_dir), r"map\0\65448.dat", "織之島", 100);
         let package = temp.path().join("shared-pack.hmmap");
         sender.export_package(&package, Some(&game_dir), 200);
-        assert!(sender.package_status().unwrap().contains("正在导出"));
+        assert!(sender.package_status().unwrap().contains("正在全量导出"));
         wait_for_package_export(&mut sender);
         assert!(sender.package_status().unwrap().contains("已导出 1 张"));
 
@@ -1020,6 +1024,41 @@ mod tests {
             .offline_view(true, None, ChineseScript::Traditional)
             .unwrap();
         assert_eq!(view.scene.pixels.width, 120);
+    }
+
+    #[test]
+    fn imported_full_package_exposes_nested_fixed_maze_without_a_game_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let game_dir = temp.path().join("game");
+        write_map(&game_dir.join("map/1/3/44001.dat"), 137, 96);
+        let mut sender = GuideState::load(temp.path().join("sender"));
+        sender.learn_runtime_map(Some(&game_dir), r"map\1\3\44001.dat", "常驻深层迷宫", 100);
+        let package = temp.path().join("full-pack.hmmap");
+        sender.export_package(&package, Some(&game_dir), 200);
+        wait_for_package_export(&mut sender);
+        assert!(sender.package_status().unwrap().contains("已导出 1 张"));
+
+        let mut receiver = GuideState::load(temp.path().join("receiver"));
+        receiver.import_package(&package, 300);
+        wait_for_package_import(&mut receiver);
+        assert!(receiver.package_status().unwrap().contains("已导入 1 张"));
+        let imported_id = receiver
+            .map_id_for_path(r"map\1\3\44001.dat")
+            .unwrap()
+            .to_owned();
+        let result = receiver
+            .library_results(None, ChineseScript::Simplified)
+            .into_iter()
+            .find(|map| map.id == imported_id)
+            .unwrap();
+        assert!(result.available);
+        assert_eq!(result.name, "常驻深层迷宫");
+        assert_eq!(result.category, "已导入地图");
+        receiver.open_library_map(&result.id, None, false).unwrap();
+        let view = receiver
+            .offline_view(true, None, ChineseScript::Traditional)
+            .unwrap();
+        assert_eq!(view.scene.pixels.width, 137);
     }
 
     #[test]

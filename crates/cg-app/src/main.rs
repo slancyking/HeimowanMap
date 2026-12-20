@@ -5,11 +5,14 @@ mod game_text;
 mod local_maps;
 mod map_package;
 mod map_source;
+mod runtime_log;
 mod update;
 
 use controller::AppController;
 use eframe::egui::{self, pos2, ViewportBuilder, ViewportCommand, WindowLevel};
-use eframe::App;
+use eframe::{App, Renderer};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon.png");
@@ -19,23 +22,40 @@ struct DesktopApp {
     presentation: cg_ui::app::MapperUi,
     applied_window_level: Option<bool>,
     applied_title: Option<String>,
+    first_logic_logged: bool,
+    first_ui_logged: bool,
+    exit_logged: bool,
 }
 
 impl DesktopApp {
     fn new(controller: AppController) -> Self {
+        log::info!(target: "heimowan_map::startup", "[界面] 创建界面状态");
+        let presentation = cg_ui::app::MapperUi::default();
+        log::info!(target: "heimowan_map::startup", "[界面] 界面状态已创建");
         Self {
             controller,
-            presentation: cg_ui::app::MapperUi::default(),
+            presentation,
             applied_window_level: None,
             applied_title: None,
+            first_logic_logged: false,
+            first_ui_logged: false,
+            exit_logged: false,
         }
     }
 }
 
 impl App for DesktopApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.first_logic_logged {
+            self.first_logic_logged = true;
+            log::info!(target: "heimowan_map::startup", "[运行] 已进入首个逻辑帧");
+        }
         self.controller.poll_if_due();
         if self.controller.exit_requested() {
+            if !self.exit_logged {
+                self.exit_logged = true;
+                log::info!(target: "heimowan_map::startup", "[退出] 更新流程请求关闭窗口");
+            }
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
@@ -79,6 +99,10 @@ impl App for DesktopApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if !self.first_ui_logged {
+            self.first_ui_logged = true;
+            log::info!(target: "heimowan_map::startup", "[运行] 已进入首个界面绘制帧");
+        }
         let view = self.controller.view_model();
         let actions = self.presentation.show(ui, &view);
         for action in actions {
@@ -88,18 +112,170 @@ impl App for DesktopApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        log::info!(target: "heimowan_map::startup", "[退出] 窗口正在关闭，保存设置");
         self.controller.flush_settings();
+        log::info!(target: "heimowan_map::startup", "[退出] 设置已保存，界面生命周期结束");
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DesktopRenderer {
+    Wgpu,
+    WgpuWarp,
+    Glow,
+}
+
+impl DesktopRenderer {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Wgpu => "WGPU/Direct3D 12（自动选择适配器）",
+            Self::WgpuWarp => "WGPU/Direct3D 12（WARP 软件渲染）",
+            Self::Glow => "Glow/OpenGL",
+        }
+    }
+
+    fn eframe_renderer(self) -> Renderer {
+        match self {
+            Self::Wgpu | Self::WgpuWarp => Renderer::Wgpu,
+            Self::Glow => Renderer::Glow,
+        }
     }
 }
 
 fn main() -> eframe::Result {
+    let _ = runtime_log::init();
+    log::info!(target: "heimowan_map::startup", "[启动] 进入 main");
+    log::info!(target: "heimowan_map::startup", "[启动] 清理上次更新备份：开始");
     update::cleanup_update_backup();
+    log::info!(target: "heimowan_map::startup", "[启动] 清理上次更新备份：结束");
+
+    let renderers = preferred_renderers();
+    log::info!(
+        target: "heimowan_map::startup",
+        "[渲染] 本次启动顺序：{}",
+        renderers
+            .iter()
+            .map(|renderer| renderer.name())
+            .collect::<Vec<_>>()
+            .join(" → ")
+    );
+
+    let mut last_error = None;
+    for (index, renderer) in renderers.iter().copied().enumerate() {
+        if index > 0 {
+            log::warn!(
+                target: "heimowan_map::startup",
+                "[渲染] {} 未能创建界面，开始回退到 {}",
+                renderers[index - 1].name(),
+                renderer.name()
+            );
+        }
+        let DesktopRunOutcome {
+            result,
+            initialized,
+        } = run_desktop(renderer);
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                log::error!(
+                    target: "heimowan_map::startup",
+                    "[错误] {} {}：{error}",
+                    renderer.name(),
+                    if initialized {
+                        "运行中断"
+                    } else {
+                        "初始化失败"
+                    }
+                );
+                last_error = Some((renderer, error, initialized));
+                // 已经创建过窗口后的运行错误属于本次会话，不自动换渲染器重开窗口。
+                if initialized {
+                    break;
+                }
+            }
+        }
+    }
+
+    Err(last_error
+        .map(|(_, error, _)| error)
+        .unwrap_or_else(|| panic!("at least one desktop renderer must be configured")))
+}
+
+struct DesktopRunOutcome {
+    result: eframe::Result,
+    initialized: bool,
+}
+
+fn preferred_renderers() -> Vec<DesktopRenderer> {
+    let mut renderers = if cfg!(windows) {
+        vec![
+            DesktopRenderer::Wgpu,
+            DesktopRenderer::WgpuWarp,
+            DesktopRenderer::Glow,
+        ]
+    } else {
+        vec![
+            DesktopRenderer::Glow,
+            DesktopRenderer::Wgpu,
+            DesktopRenderer::WgpuWarp,
+        ]
+    };
+    if std::env::var("HEIMOWAN_WGPU_SOFTWARE")
+        .ok()
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "cpu" | "warp"
+            )
+        })
+    {
+        renderers = vec![
+            DesktopRenderer::WgpuWarp,
+            DesktopRenderer::Wgpu,
+            DesktopRenderer::Glow,
+        ];
+    }
+    if let Ok(preference) = std::env::var("HEIMOWAN_RENDERER") {
+        match preference.trim().to_ascii_lowercase().as_str() {
+            "wgpu" | "dx12" | "direct3d" => {
+                renderers = vec![
+                    DesktopRenderer::Wgpu,
+                    DesktopRenderer::WgpuWarp,
+                    DesktopRenderer::Glow,
+                ];
+            }
+            "glow" | "opengl" => {
+                renderers = vec![
+                    DesktopRenderer::Glow,
+                    DesktopRenderer::Wgpu,
+                    DesktopRenderer::WgpuWarp,
+                ];
+            }
+            "" => {}
+            other => {
+                log::warn!(
+                    target: "heimowan_map::render",
+                    "[渲染] 忽略未知的 HEIMOWAN_RENDERER={other}，使用默认顺序"
+                );
+            }
+        }
+    }
+    renderers
+}
+
+fn run_desktop(renderer: DesktopRenderer) -> DesktopRunOutcome {
+    log::info!(target: "heimowan_map::startup", "[启动] 初始化应用控制器：开始");
     let controller = AppController::new();
+    log::info!(target: "heimowan_map::startup", "[启动] 初始化应用控制器：完成");
     let saved_bounds = controller.window_bounds();
     let initial_title = controller.window_title();
     let mut viewport = ViewportBuilder::default()
         .with_title(initial_title.clone())
         .with_min_inner_size([920.0, 620.0]);
+    log::info!(
+        target: "heimowan_map::startup",
+        "[启动] 解码内嵌窗口图标，标题={initial_title}"
+    );
     let icon = eframe::icon_data::from_png_bytes(APP_ICON_PNG)
         .expect("the embedded application icon must be a valid PNG");
     viewport = viewport.with_icon(icon);
@@ -110,16 +286,124 @@ fn main() -> eframe::Result {
     } else {
         viewport = viewport.with_inner_size([1180.0, 760.0]);
     }
-    let options = eframe::NativeOptions {
+    log::info!(
+        target: "heimowan_map::startup",
+        "[界面] 窗口参数：{:?}",
+        saved_bounds
+    );
+    let mut options = eframe::NativeOptions {
         viewport,
+        renderer: renderer.eframe_renderer(),
         ..Default::default()
     };
-    eframe::run_native(
+    if matches!(renderer, DesktopRenderer::Wgpu | DesktopRenderer::WgpuWarp) {
+        options.wgpu_options = wgpu_configuration(renderer == DesktopRenderer::WgpuWarp);
+    }
+    let initialized = Arc::new(AtomicBool::new(false));
+    let initialized_in_callback = Arc::clone(&initialized);
+    log::info!(
+        target: "heimowan_map::startup",
+        "[界面] 创建原生窗口并初始化 {}：开始",
+        renderer.name()
+    );
+    let result = eframe::run_native(
         &initial_title,
         options,
-        Box::new(|creation| {
+        Box::new(move |creation| {
+            initialized_in_callback.store(true, Ordering::Release);
+            log::info!(
+                target: "heimowan_map::startup",
+                "[界面] {} 的 eframe 创建回调已进入",
+                renderer.name()
+            );
+            log::info!(
+                target: "heimowan_map::startup",
+                "[界面] 安装界面字体：开始"
+            );
             cg_ui::app::MapperUi::install_fonts(&creation.egui_ctx);
+            log::info!(
+                target: "heimowan_map::startup",
+                "[界面] 安装界面字体：完成"
+            );
             Ok(Box::new(DesktopApp::new(controller)))
         }),
-    )
+    );
+    match &result {
+        Ok(()) => {
+            log::info!(target: "heimowan_map::startup", "[退出] eframe 主循环正常返回");
+        }
+        Err(error) => {
+            log::error!(
+                target: "heimowan_map::startup",
+                "[错误] {} {}：{error}",
+                renderer.name(),
+                if initialized.load(Ordering::Acquire) {
+                    "主循环失败"
+                } else {
+                    "初始化失败"
+                }
+            );
+        }
+    }
+    DesktopRunOutcome {
+        result,
+        initialized: initialized.load(Ordering::Acquire),
+    }
+}
+
+fn wgpu_configuration(software_only: bool) -> eframe::WgpuConfiguration {
+    use eframe::egui_wgpu::{adapter_info_summary, WgpuConfiguration, WgpuSetup};
+    use eframe::wgpu::{Backends, DeviceType};
+
+    let mut configuration =
+        WgpuConfiguration::default().with_surface_config(eframe::SurfaceConfig::LOW_LATENCY);
+    if let WgpuSetup::CreateNew(ref mut setup) = configuration.wgpu_setup {
+        // Windows 虚拟机通常没有可用的硬件 Direct3D 12 设备，但 Windows 自带
+        // Microsoft Basic Render Driver（WARP）。明确使用 DX12，避免落到同一台
+        // 虚拟机里同样不完整的 OpenGL/Vulkan 实现。
+        setup.instance_descriptor.backends = Backends::DX12;
+        setup.native_adapter_selector = Some(Arc::new(move |adapters, surface| {
+            let mut candidates = Vec::new();
+            for (index, adapter) in adapters.iter().enumerate() {
+                let info = adapter.get_info();
+                let compatible =
+                    surface.is_none_or(|surface| adapter.is_surface_supported(surface));
+                log::info!(
+                    target: "heimowan_map::render",
+                    "[渲染] DX12 适配器[{index}]：{}；支持当前窗口={compatible}",
+                    adapter_info_summary(&info)
+                );
+                if compatible && (!software_only || info.device_type == DeviceType::Cpu) {
+                    candidates.push((index, adapter, info.device_type));
+                }
+            }
+
+            let rank = |device_type: DeviceType| -> u8 {
+                match device_type {
+                    DeviceType::DiscreteGpu => 0,
+                    DeviceType::IntegratedGpu => 1,
+                    DeviceType::VirtualGpu => 2,
+                    DeviceType::Cpu => 3,
+                    DeviceType::Other => 4,
+                }
+            };
+            candidates
+                .into_iter()
+                .min_by_key(|(index, _, device_type)| (rank(*device_type), *index))
+                .map(|(_, adapter, _)| adapter.clone())
+                .ok_or_else(|| {
+                    if software_only {
+                        "没有发现可用的 Direct3D 12 WARP 软件适配器".to_owned()
+                    } else if adapters.is_empty() {
+                        "没有发现可用的 Direct3D 12 适配器（包括 WARP）".to_owned()
+                    } else {
+                        format!(
+                            "发现 {} 个 Direct3D 12 适配器，但都不支持当前窗口显示",
+                            adapters.len()
+                        )
+                    }
+                })
+        }));
+    }
+    configuration
 }

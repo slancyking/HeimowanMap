@@ -5,7 +5,7 @@ use cg_clues::chat_log::ChatLogReader;
 use cg_clues::{find_farthest_excluding_arrival, ClueCache};
 use cg_core::{Cell, CollisionMode};
 use cg_game::game_reader::{GameReader, GameSnapshot};
-use cg_game::identity::{format_display_name, Identity};
+use cg_game::identity::{extract_line_name, format_display_name, Identity};
 use cg_game::session::{ConnectionState, DetectionTracker, PollInput};
 use cg_game::windows::{list_game_windows, WindowInfo};
 use cg_guide::{AnnotationKind, CoordinatePrecision, NavigationRejection};
@@ -68,6 +68,9 @@ pub struct AppController {
     clue_reader: ChatLogReader,
     clue_initialized: bool,
     status_error: Option<String>,
+    last_connection_log: Option<ConnectionState>,
+    last_memory_state: Option<(bool, bool)>,
+    last_map_error_log: Option<String>,
     last_poll: Option<Instant>,
     last_player_poll: Option<Instant>,
     last_window_refresh: Option<Instant>,
@@ -79,6 +82,7 @@ pub struct AppController {
 
 impl AppController {
     pub fn new() -> Self {
+        log::info!(target: "heimowan_map::startup", "[控制器] 解析程序目录与设置路径");
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|path| path.parent().map(Path::to_path_buf))
@@ -93,12 +97,20 @@ impl AppController {
             exe_dir.join("CgStairFinder.json"),
             app_data.join("CgStairFinder").join("CgStairFinder.json"),
         ];
-        let settings_store = SettingsStore::new(portable, fallback);
+        let settings_store = SettingsStore::new(portable.clone(), fallback.clone());
+        log::info!(
+            target: "heimowan_map::startup",
+            "[控制器] 便携设置={}，回退设置={}，便携文件存在={}",
+            portable.display(),
+            fallback.display(),
+            settings_store.exists()
+        );
         let mut dirty = false;
         let previous_fallbacks = [
             app_data.join("DamowanMap").join("settings.json"),
             app_data.join("WanwanMap").join("settings.json"),
         ];
+        log::info!(target: "heimowan_map::startup", "[控制器] 读取设置：开始");
         let mut settings = if settings_store.exists() {
             settings_store.load()
         } else if let Some(previous) = previous_fallbacks.iter().find(|path| path.is_file()) {
@@ -111,6 +123,13 @@ impl AppController {
             dirty = imported.is_some();
             imported.unwrap_or_default()
         };
+        log::info!(
+            target: "heimowan_map::startup",
+            "[控制器] 读取设置：完成，已配置游戏目录={}，线索数={}，内存地图缩放记录数={}",
+            settings.cg_dir.is_some(),
+            settings.clues.len(),
+            settings.map_zooms.len()
+        );
         let active_clues = ClueCache::from_records(settings.clues.clone()).records(unix_now());
         if active_clues != settings.clues {
             settings.clues = active_clues;
@@ -119,22 +138,35 @@ impl AppController {
         if settings
             .cg_dir
             .as_ref()
-            .is_none_or(|directory| !directory.is_dir())
+            .is_some_and(|directory| !directory.is_dir())
         {
-            if let Some(directory) = discover_game_directory() {
-                settings.cg_dir = Some(directory);
-                dirty = true;
-            }
+            settings.cg_dir = None;
+            dirty = true;
         }
         if dirty {
-            let _ = settings_store.save(&settings);
-            let _ = settings_store.save_fallback(&settings);
+            log::info!(target: "heimowan_map::startup", "[控制器] 设置已迁移或修正，写回磁盘");
+            if let Err(error) = settings_store.save(&settings) {
+                log::warn!(target: "heimowan_map::startup", "[控制器] 写入便携设置失败：{error}");
+            }
+            if let Err(error) = settings_store.save_fallback(&settings) {
+                log::warn!(target: "heimowan_map::startup", "[控制器] 写入回退设置失败：{error}");
+            }
         }
+        log::info!(target: "heimowan_map::startup", "[控制器] 枚举游戏窗口：开始");
         let windows = list_game_windows();
+        log::info!(
+            target: "heimowan_map::startup",
+            "[控制器] 枚举游戏窗口：完成，共 {} 个",
+            windows.len()
+        );
         let selected_process_id = windows.first().map(|window| window.process_id);
+        log::info!(target: "heimowan_map::startup", "[控制器] 载入指南与采集资料：开始");
         let guide = GuideState::load(app_data.join("HeimowanMap"));
+        log::info!(target: "heimowan_map::startup", "[控制器] 载入指南与采集资料：完成");
         let mut update = UpdateManager::new(env!("CARGO_PKG_VERSION"));
+        log::info!(target: "heimowan_map::startup", "[控制器] 启动后台更新检查");
         update.check_async();
+        log::info!(target: "heimowan_map::startup", "[控制器] 初始化完成");
         Self {
             settings_store,
             settings,
@@ -156,6 +188,9 @@ impl AppController {
             clue_reader: ChatLogReader::default(),
             clue_initialized: false,
             status_error: None,
+            last_connection_log: None,
+            last_memory_state: None,
+            last_map_error_log: None,
             last_poll: None,
             last_player_poll: None,
             last_window_refresh: None,
@@ -209,9 +244,19 @@ impl AppController {
                 if !self.tracker.is_running() {
                     self.selected_process_id = Some(process_id);
                     self.status_error = None;
+                    log::info!(
+                        target: "heimowan_map::runtime",
+                        "[操作] 选择游戏窗口：pid={process_id}，标题={:?}",
+                        self.window_title_for_log(process_id)
+                    );
                 }
             }
             UiAction::Start(process_id) => {
+                log::info!(
+                    target: "heimowan_map::runtime",
+                    "[操作] 点击开始检测：pid={process_id}，标题={:?}",
+                    self.window_title_for_log(process_id)
+                );
                 self.selected_process_id = Some(process_id);
                 self.tracker.start(process_id);
                 self.reader = None;
@@ -224,6 +269,9 @@ impl AppController {
                 self.arrival_map_path = None;
                 self.arrival_cell = None;
                 self.status_error = None;
+                self.last_connection_log = None;
+                self.last_memory_state = None;
+                self.last_map_error_log = None;
                 self.last_poll = None;
                 self.last_player_poll = None;
                 self.last_window_refresh = None;
@@ -232,6 +280,11 @@ impl AppController {
                 self.poll();
             }
             UiAction::Stop => {
+                log::info!(
+                    target: "heimowan_map::runtime",
+                    "[操作] 点击停止检测：原 pid={:?}",
+                    self.selected_process_id
+                );
                 self.tracker.stop();
                 self.reader = None;
                 self.snapshot = GameSnapshot::default();
@@ -242,6 +295,9 @@ impl AppController {
                 self.arrival_map_path = None;
                 self.arrival_cell = None;
                 self.status_error = None;
+                self.last_connection_log = None;
+                self.last_memory_state = None;
+                self.last_map_error_log = None;
                 self.last_player_poll = None;
                 self.refresh_windows();
                 self.last_window_refresh = Some(Instant::now());
@@ -350,6 +406,11 @@ impl AppController {
             UiAction::SetGameDirectory(directory) => {
                 let path = PathBuf::from(directory);
                 if path.is_dir() {
+                    log::info!(
+                        target: "heimowan_map::runtime",
+                        "[操作] 设置游戏目录：{}",
+                        path.display()
+                    );
                     self.settings.cg_dir = Some(path);
                     self.catalog_cache = GraphicCatalogCache::default();
                     self.loaded = None;
@@ -358,6 +419,11 @@ impl AppController {
                     self.status_error = None;
                     self.save_settings();
                 } else {
+                    log::warn!(
+                        target: "heimowan_map::runtime",
+                        "[操作] 游戏目录不存在：{}",
+                        path.display()
+                    );
                     self.status_error = Some("游戏目录不存在".to_owned());
                 }
             }
@@ -810,6 +876,51 @@ impl AppController {
         }
     }
 
+    fn window_title_for_log(&self, process_id: u32) -> &str {
+        self.windows
+            .iter()
+            .find(|window| window.process_id == process_id)
+            .map(|window| window.title.as_str())
+            .unwrap_or("<未找到对应窗口>")
+    }
+
+    fn note_connection(&mut self, detail: &str, title: Option<&str>) {
+        let current = self.tracker.connection();
+        if self.last_connection_log == Some(current) {
+            return;
+        }
+        self.last_connection_log = Some(current);
+        match current {
+            ConnectionState::Stopped => {
+                log::info!(target: "heimowan_map::runtime", "[连接] 已停止检测");
+            }
+            ConnectionState::WaitingForLogin => {
+                log::info!(
+                    target: "heimowan_map::runtime",
+                    "[连接] 等待登录：{detail}；原始窗口标题={title:?}"
+                );
+            }
+            ConnectionState::Online => {
+                log::info!(
+                    target: "heimowan_map::runtime",
+                    "[连接] 已连接：{detail}；原始窗口标题={title:?}"
+                );
+            }
+        }
+    }
+
+    fn note_map_error(&mut self, key: String, warning: bool, message: String) {
+        if self.last_map_error_log.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        if warning {
+            log::warn!(target: "heimowan_map::runtime", "{message}");
+        } else {
+            log::error!(target: "heimowan_map::runtime", "{message}");
+        }
+        self.last_map_error_log = Some(key);
+    }
+
     fn poll(&mut self) {
         self.refresh_windows();
         if !self.tracker.is_running() {
@@ -824,12 +935,11 @@ impl AppController {
             .find(|window| window.process_id == process_id)
             .map(|window| window.title.clone())
             .unwrap_or_default();
-        if ConnectionState::from_title(&title) != ConnectionState::Online {
-            if should_hold_title_drop(
-                self.tracker.connection() == ConnectionState::Online,
-                &mut self.title_drop_started,
-                Instant::now(),
-            ) {
+        let title_online = ConnectionState::from_title(&title) == ConnectionState::Online;
+        let was_online = self.tracker.connection() == ConnectionState::Online;
+
+        if title.is_empty() {
+            if should_hold_title_drop(was_online, &mut self.title_drop_started, Instant::now()) {
                 return;
             }
             self.title_drop_started = None;
@@ -840,16 +950,31 @@ impl AppController {
                 memory_identity: None,
                 map_path: None,
             });
+            self.note_connection("等待角色登录：所选游戏窗口已不在窗口列表中", Some(&title));
             self.route = None;
             self.route_key = None;
             return;
         }
-        self.title_drop_started = None;
 
         if self.reader.as_ref().map(|(pid, _)| *pid) != Some(process_id) {
             match GameReader::open(process_id) {
-                Ok(reader) => self.reader = Some((process_id, reader)),
-                Err(_) => {
+                Ok(reader) => {
+                    log::info!(
+                        target: "heimowan_map::runtime",
+                        "[游戏] 打开进程成功：pid={process_id}，内存布局={:?}",
+                        reader.resolved_layout()
+                    );
+                    self.reader = Some((process_id, reader));
+                }
+                Err(error) => {
+                    if self.last_memory_state != Some((false, false)) {
+                        log::error!(
+                            target: "heimowan_map::runtime",
+                            "[游戏] 打开进程失败：pid={process_id}，错误={error}，系统错误={:?}",
+                            std::io::Error::last_os_error()
+                        );
+                        self.last_memory_state = Some((false, false));
+                    }
                     self.status_error = Some(
                         "无法打开游戏进程；若游戏以管理员身份运行，请以相同权限启动".to_owned(),
                     );
@@ -862,6 +987,75 @@ impl AppController {
             return;
         };
         let mut snapshot = reader.read(self.settings.npc_visible);
+        let raw_map_path = snapshot.map_path.clone();
+        let title_line_name = extract_line_name(&title, "");
+        let memory_line_name = snapshot.memory_identity.line_name.trim();
+        let memory_character_name = snapshot.memory_identity.character_name.trim();
+        let login_line_ready = !memory_line_name.is_empty() || !title_line_name.trim().is_empty();
+        let memory_login_ready = login_line_ready && !memory_character_name.is_empty();
+        let memory_map_ready = snapshot.map_path.is_some() && snapshot.player.is_some();
+        let memory_state = (memory_login_ready, memory_map_ready);
+        if self.last_memory_state != Some(memory_state) {
+            self.last_memory_state = Some(memory_state);
+            match memory_state {
+                (true, true) => log::info!(
+                    target: "heimowan_map::runtime",
+                    "[游戏] 内存登录状态完整：pid={process_id}，内存线路={memory_line_name:?}，标题线路={title_line_name:?}，角色名={memory_character_name:?}，地图路径={:?}，地图名={:?}，角色坐标={:?}",
+                    snapshot.map_path,
+                    snapshot.map_name,
+                    snapshot.player
+                ),
+                (true, false) => log::info!(
+                    target: "heimowan_map::runtime",
+                    "[游戏] 内存登录身份已就绪，但地图路径或角色坐标暂未完整：pid={process_id}，内存线路={memory_line_name:?}，标题线路={title_line_name:?}，角色名={memory_character_name:?}，地图路径={:?}，地图名={:?}，角色坐标={:?}",
+                    snapshot.map_path,
+                    snapshot.map_name,
+                    snapshot.player
+                ),
+                (false, true) => log::warn!(
+                    target: "heimowan_map::runtime",
+                    "[游戏] 已读到地图路径和角色坐标，但尚未取得完整登录身份（线路或角色名）；旧标题客户端暂不判定为在线。pid={process_id}，内存线路={memory_line_name:?}，标题线路={title_line_name:?}，角色名={memory_character_name:?}，地图路径={:?}，地图名={:?}，角色坐标={:?}",
+                    snapshot.map_path,
+                    snapshot.map_name,
+                    snapshot.player
+                ),
+                (false, false) => log::warn!(
+                    target: "heimowan_map::runtime",
+                    "[游戏] 进程已打开，但未读到登录线路、角色名或完整地图状态；可能仍在登录/读图、客户端版本不同或内存布局不匹配。pid={process_id}，内存线路={memory_line_name:?}，标题线路={title_line_name:?}，角色名={memory_character_name:?}，地图路径={:?}，地图名={:?}，角色坐标={:?}",
+                    snapshot.map_path,
+                    snapshot.map_name,
+                    snapshot.player
+                ),
+            }
+        }
+
+        // 旧客户端在线后仍只显示 “Blue V.xxxx [线路]”，不会在标题里提供
+        // Map:/Name:。此时改用内存中的登录身份判断：角色名必须可读，线路名
+        // 可来自内存或旧标题的 [线路]。地图路径与坐标独立加载，允许稍晚就绪。
+        if !title_online && !memory_login_ready {
+            if should_hold_title_drop(was_online, &mut self.title_drop_started, Instant::now()) {
+                return;
+            }
+            self.title_drop_started = None;
+            self.tracker.observe_with_memory_login(
+                PollInput {
+                    process_id,
+                    title: &title,
+                    memory_identity: Some(&snapshot.memory_identity),
+                    map_path: snapshot.map_path.as_deref(),
+                },
+                false,
+            );
+            self.note_connection(
+                "等待角色登录：标题为旧格式，且内存中尚未读到登录线路与角色名",
+                Some(&title),
+            );
+            self.route = None;
+            self.route_key = None;
+            return;
+        }
+        self.title_drop_started = None;
+
         if snapshot.map_path.is_none() && self.snapshot.map_path.is_some() {
             snapshot.map_path = self.snapshot.map_path.clone();
             snapshot.map_name = self.snapshot.map_name.clone();
@@ -870,12 +1064,32 @@ impl AppController {
             snapshot.npcs = self.snapshot.npcs.clone();
             snapshot.collision_mode = self.snapshot.collision_mode;
         }
-        self.tracker.observe(PollInput {
-            process_id,
-            title: &title,
-            memory_identity: Some(&snapshot.memory_identity),
-            map_path: snapshot.map_path.as_deref(),
-        });
+        self.tracker.observe_with_memory_login(
+            PollInput {
+                process_id,
+                title: &title,
+                memory_identity: Some(&snapshot.memory_identity),
+                map_path: snapshot.map_path.as_deref(),
+            },
+            memory_login_ready,
+        );
+        let connection_detail = if raw_map_path.is_some() {
+            format!(
+                "已连接：pid={process_id}，判定依据={}，地图路径={raw_map_path:?}，地图名={:?}，角色坐标={:?}",
+                if title_online {
+                    "标准窗口标题"
+                } else {
+                    "旧客户端标题＋内存登录线路与角色名"
+                },
+                snapshot.map_name,
+                snapshot.player
+            )
+        } else if self.snapshot.map_path.is_some() {
+            "已连接，但本次未读到新的地图路径，暂时保留上一张地图".to_owned()
+        } else {
+            "已连接，但尚未读到有效地图路径，界面可能暂时没有地图".to_owned()
+        };
+        self.note_connection(&connection_detail, Some(&title));
         if let Some(target) = self.tracker.target() {
             self.selected_cell = Some(target);
         } else {
@@ -928,7 +1142,22 @@ impl AppController {
     }
 
     fn refresh_windows(&mut self) {
-        self.windows = list_game_windows();
+        let previous = self.windows.clone();
+        let current = list_game_windows();
+        let membership_changed = previous.len() != current.len()
+            || previous
+                .iter()
+                .zip(&current)
+                .any(|(before, after)| before.process_id != after.process_id);
+        if membership_changed {
+            log::info!(
+                target: "heimowan_map::runtime",
+                "[窗口] 游戏窗口列表变化：{} → {}",
+                summarize_windows(&previous),
+                summarize_windows(&current)
+            );
+        }
+        self.windows = current;
         self.last_window_refresh = Some(Instant::now());
         if !self.tracker.is_running() {
             if let Some(selected) = self.selected_process_id {
@@ -967,18 +1196,46 @@ impl AppController {
 
     fn reload_map(&mut self, relative_path: &str, preserve_navigation: bool) {
         let Some(game_dir) = self.settings.cg_dir.clone() else {
+            self.note_map_error(
+                "game-directory-missing".to_owned(),
+                false,
+                format!("[地图] 无法载入 map={relative_path}：尚未设置 BlueCG 游戏目录"),
+            );
             self.status_error = Some("尚未设置 BlueCG 游戏目录".to_owned());
             self.loaded = None;
             return;
         };
         let full_path = game_dir.join(relative_path);
+        if !preserve_navigation && self.last_map_error_log.is_none() {
+            log::info!(
+                target: "heimowan_map::runtime",
+                "[地图] 开始载入：map={relative_path}，路径={}，地图名={:?}",
+                full_path.display(),
+                self.snapshot.map_name
+            );
+        }
         let stamp_before = file_stamp(&full_path);
         let map = match MapData::load(&full_path) {
             Ok(map) => map,
             Err(error) => {
                 if preserve_navigation {
+                    self.note_map_error(
+                        format!("refresh|{relative_path}|{error}"),
+                        true,
+                        format!(
+                            "[地图] 刷新时读取地图失败：map={relative_path}，错误={error}；暂时保留已载入地图"
+                        ),
+                    );
                     return;
                 }
+                self.note_map_error(
+                    format!("load|{relative_path}|{error}"),
+                    false,
+                    format!(
+                        "[地图] 读取地图失败：map={relative_path}，路径={}，错误={error}",
+                        full_path.display()
+                    ),
+                );
                 self.status_error = Some(format!("无法读取地图文件：{error}"));
                 self.loaded = None;
                 return;
@@ -986,6 +1243,11 @@ impl AppController {
         };
         let stamp_after = file_stamp(&full_path);
         if stamp_before != stamp_after {
+            self.note_map_error(
+                format!("updating|{relative_path}"),
+                true,
+                format!("[地图] 文件在读取时发生变化：map={relative_path}，稍后重试"),
+            );
             if !preserve_navigation {
                 self.status_error = Some("地图文件正在更新，请稍后".to_owned());
                 self.loaded = None;
@@ -1002,6 +1264,7 @@ impl AppController {
                 {
                     loaded.source_stamp = stamp_after;
                     self.status_error = None;
+                    self.last_map_error_log = None;
                     return;
                 }
             }
@@ -1024,8 +1287,18 @@ impl AppController {
             None
         };
         let (terrain, catalog) = if collision_mode == CollisionMode::GraphicInfo {
-            let catalog = reusable_catalog
-                .unwrap_or_else(|| Arc::new(self.catalog_cache.load_for_map(&game_dir, &map)));
+            let catalog = reusable_catalog.unwrap_or_else(|| {
+                log::info!(
+                    target: "heimowan_map::runtime",
+                    "[地图] 载入 GraphicInfo 通行资料：开始，map={relative_path}"
+                );
+                let catalog = Arc::new(self.catalog_cache.load_for_map(&game_dir, &map));
+                log::info!(
+                    target: "heimowan_map::runtime",
+                    "[地图] 载入 GraphicInfo 通行资料：完成，map={relative_path}"
+                );
+                catalog
+            });
             let terrain = TerrainMap::classify_with_mode(&map, catalog.as_ref(), collision_mode);
             (Arc::new(terrain), Some(catalog))
         } else {
@@ -1073,6 +1346,18 @@ impl AppController {
             source_stamp: stamp_after,
         });
         self.status_error = None;
+        self.last_map_error_log = None;
+        let loaded = self.loaded.as_ref();
+        log::info!(
+            target: "heimowan_map::runtime",
+            "[地图] 载入完成：map={relative_path}，尺寸={}×{}，碰撞模式={:?}，楼梯={}，传送点={}，通行资料已附加={}",
+            map.width,
+            map.height,
+            collision_mode,
+            loaded.map_or(0, |loaded| loaded.stairs.len()),
+            loaded.map_or(0, |loaded| loaded.teleports.len()),
+            loaded.is_some_and(|loaded| loaded.catalog.is_some())
+        );
     }
 
     fn rebuild_route(&mut self) {
@@ -1157,8 +1442,18 @@ impl AppController {
     }
 
     fn save_settings(&self) {
-        let _ = self.settings_store.save(&self.settings);
-        let _ = self.settings_store.save_fallback(&self.settings);
+        if let Err(error) = self.settings_store.save(&self.settings) {
+            log::warn!(
+                target: "heimowan_map::runtime",
+                "[设置] 保存设置失败：{error}"
+            );
+        }
+        if let Err(error) = self.settings_store.save_fallback(&self.settings) {
+            log::warn!(
+                target: "heimowan_map::runtime",
+                "[设置] 保存回退设置失败：{error}"
+            );
+        }
     }
 
     fn game_text(&self, text: &str) -> String {
@@ -1248,24 +1543,15 @@ fn map_colors(dark_mode: bool) -> MapColors {
     }
 }
 
-fn discover_game_directory() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(exe) = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(Path::to_path_buf))
-    {
-        candidates.push(exe);
+fn summarize_windows(windows: &[WindowInfo]) -> String {
+    if windows.is_empty() {
+        return "无游戏窗口".to_owned();
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd);
-    }
-    #[cfg(windows)]
-    for letter in b'A'..=b'Z' {
-        candidates.push(PathBuf::from(format!("{}:\\BlueCG", char::from(letter))));
-    }
-    candidates
-        .into_iter()
-        .find(|path| path.join("bluecg.exe").is_file() && path.join("map").is_dir())
+    windows
+        .iter()
+        .map(|window| format!("pid={} title={:?}", window.process_id, window.title))
+        .collect::<Vec<_>>()
+        .join("；")
 }
 
 fn unix_now() -> i64 {
@@ -1320,6 +1606,9 @@ mod tests {
             clue_reader: ChatLogReader::default(),
             clue_initialized: false,
             status_error: None,
+            last_connection_log: None,
+            last_memory_state: None,
+            last_map_error_log: None,
             last_poll: None,
             last_player_poll: None,
             last_window_refresh: None,

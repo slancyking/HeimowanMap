@@ -1,4 +1,4 @@
-use cg_guide::{is_fixed_map_path, LearnedMapStore, MapCatalog};
+use cg_guide::{is_runtime_map_path, LearnedMapStore, MapCatalog};
 use cg_map::MapData;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -11,9 +11,10 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const FORMAT_VERSION: u32 = 1;
 const MANIFEST_NAME: &str = "manifest.json";
-const MANIFEST_SIZE_LIMIT: u64 = 8 * 1024 * 1024;
+const MANIFEST_SIZE_LIMIT: u64 = 16 * 1024 * 1024;
+const MAX_MAP_COUNT: usize = 20_000;
 const MAP_SIZE_LIMIT: u64 = 512 * 1024 * 1024;
-const PACKAGE_SIZE_LIMIT: u64 = 1024 * 1024 * 1024;
+const PACKAGE_SIZE_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MapPackageManifest {
@@ -47,8 +48,8 @@ pub struct ValidatedPackage {
 #[derive(Debug)]
 pub struct ExportSummary {
     pub exported: usize,
-    pub skipped_maze: usize,
     pub missing_files: usize,
+    pub skipped_unsupported: usize,
 }
 
 #[derive(Debug, Error)]
@@ -130,13 +131,13 @@ fn write_map_archive(
         .compression_method(CompressionMethod::Deflated)
         .unix_permissions(0o644);
     let mut manifest_maps = Vec::new();
-    let mut skipped_maze = 0;
     let mut missing_files = 0;
+    let mut skipped_unsupported = 0;
     let mut candidates = BTreeMap::new();
 
     for observed in learned.entries() {
-        if !is_fixed_map_path(&observed.relative_path) {
-            skipped_maze += 1;
+        if !is_runtime_map_path(&observed.relative_path) {
+            skipped_unsupported += 1;
             continue;
         }
         candidates.insert(
@@ -148,7 +149,7 @@ fn write_map_archive(
         );
     }
     if let Some(game_dir) = game_dir {
-        for relative_path in fixed_game_map_paths(game_dir)? {
+        for relative_path in all_game_map_paths(game_dir)? {
             candidates
                 .entry(normalized_relative_path(&relative_path))
                 .or_insert(ExportCandidate {
@@ -211,8 +212,8 @@ fn write_map_archive(
     file.sync_all()?;
     let summary = ExportSummary {
         exported: manifest.maps.len(),
-        skipped_maze,
         missing_files,
+        skipped_unsupported,
     };
     Ok(summary)
 }
@@ -222,8 +223,8 @@ struct ExportCandidate {
     learned_name: Option<String>,
 }
 
-fn fixed_game_map_paths(game_dir: &Path) -> io::Result<Vec<String>> {
-    let directory = game_dir.join("map").join("0");
+fn all_game_map_paths(game_dir: &Path) -> io::Result<Vec<String>> {
+    let directory = game_dir.join("map");
     let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -231,28 +232,52 @@ fn fixed_game_map_paths(game_dir: &Path) -> io::Result<Vec<String>> {
     };
     let mut paths = Vec::new();
     for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        let file_name = entry.file_name();
-        let Some(file_name) = file_name.to_str() else {
-            continue;
-        };
-        let relative_path = format!(r"map\0\{file_name}");
-        if is_fixed_map_path(&relative_path) {
-            let Ok(mut file) = fs::File::open(directory.join(file_name)) else {
-                continue;
-            };
-            let mut signature = [0_u8; 3];
-            if file.read_exact(&mut signature).is_err() || &signature != b"MAP" {
-                continue;
-            }
-            paths.push(relative_path);
-        }
+        collect_game_map_paths(game_dir, &entry?.path(), &mut paths)?;
     }
     paths.sort_by_key(|path| path.to_ascii_lowercase());
     Ok(paths)
+}
+
+fn collect_game_map_paths(
+    game_dir: &Path,
+    directory: &Path,
+    paths: &mut Vec<String>,
+) -> io::Result<()> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            collect_game_map_paths(game_dir, &entry.path(), paths)?;
+            continue;
+        }
+        if !file_type.is_file() {
+            continue;
+        }
+
+        let relative = entry
+            .path()
+            .strip_prefix(game_dir)
+            .ok()
+            .and_then(|path| path.to_str())
+            .map(|path| path.replace('/', "\\"));
+        let Some(relative_path) = relative else {
+            continue;
+        };
+        // map 下任意合法相对路径的 .dat 都属于全量导出范围，不按目录层数或
+        // 文件名格式猜测是否为迷宫；路径穿越和绝对路径样式不会进入导出包。
+        if !is_runtime_map_path(&relative_path) {
+            continue;
+        }
+        let Ok(mut file) = fs::File::open(entry.path()) else {
+            continue;
+        };
+        let mut signature = [0_u8; 3];
+        if file.read_exact(&mut signature).is_err() || &signature != b"MAP" {
+            continue;
+        }
+        paths.push(relative_path);
+    }
+    Ok(())
 }
 
 fn normalized_relative_path(path: &str) -> String {
@@ -407,6 +432,7 @@ pub fn record_imported_maps(
             observed_at,
             Some((map.width, map.height, map.file_size)),
         );
+        learned.mark_imported(&map.relative_path);
     }
     learned.save()?;
     Ok(())
@@ -425,15 +451,15 @@ fn validate_manifest(manifest: &MapPackageManifest) -> Result<(), PackageError> 
             manifest.format_version
         )));
     }
-    if manifest.maps.len() > 5000 {
+    if manifest.maps.len() > MAX_MAP_COUNT {
         return Err(PackageError::Invalid("too many maps in package".to_owned()));
     }
     let mut seen = std::collections::HashSet::new();
     let mut total_size = 0_u64;
     for map in &manifest.maps {
-        if !is_fixed_map_path(&map.relative_path) {
+        if !is_runtime_map_path(&map.relative_path) {
             return Err(PackageError::Invalid(format!(
-                "maze or unsupported map path: {}",
+                "unsupported map path: {}",
                 map.relative_path
             )));
         }
@@ -508,13 +534,18 @@ mod tests {
     }
 
     #[test]
-    fn exported_package_contains_only_fixed_maps_and_round_trips() {
+    fn full_package_exports_fixed_and_nested_maps_and_round_trips() {
         let temp = tempdir().unwrap();
         let game_dir = temp.path().join("game");
         let data_dir = temp.path().join("data");
         fs::create_dir_all(game_dir.join("map/0")).unwrap();
+        fs::create_dir_all(game_dir.join("map/1/3")).unwrap();
+        fs::create_dir_all(game_dir.join("map/2/7/extra")).unwrap();
         fs::write(game_dir.join("map/0/54321.dat"), map_bytes(12, 8)).unwrap();
         fs::write(game_dir.join("map/0/54322.dat"), map_bytes(9, 7)).unwrap();
+        fs::write(game_dir.join("map/0/402.2.dat"), map_bytes(6, 5)).unwrap();
+        fs::write(game_dir.join("map/1/3/40000.dat"), map_bytes(15, 11)).unwrap();
+        fs::write(game_dir.join("map/2/7/extra/45000.dat"), map_bytes(8, 8)).unwrap();
         let stale_shared = shared_map_path(&data_dir, r"map\0\54321.dat");
         fs::create_dir_all(stale_shared.parent().unwrap()).unwrap();
         fs::write(stale_shared, map_bytes(5, 5)).unwrap();
@@ -536,10 +567,10 @@ mod tests {
         assert_eq!(
             (
                 summary.exported,
-                summary.skipped_maze,
-                summary.missing_files
+                summary.missing_files,
+                summary.skipped_unsupported
             ),
-            (2, 1, 0)
+            (5, 0, 0)
         );
         assert!(package.is_file());
         let archive = ZipArchive::new(fs::File::open(&package).unwrap()).unwrap();
@@ -550,10 +581,14 @@ mod tests {
         assert!(names.iter().any(|name| name == MANIFEST_NAME));
         assert!(names.iter().any(|name| name == "maps/map_0_54321.dat"));
         assert!(names.iter().any(|name| name == "maps/map_0_54322.dat"));
-        assert!(!names.iter().any(|name| name == "maps/map_1_3_40000.dat"));
+        assert!(names.iter().any(|name| name == "maps/map_0_402.2.dat"));
+        assert!(names.iter().any(|name| name == "maps/map_1_3_40000.dat"));
+        assert!(names
+            .iter()
+            .any(|name| name == "maps/map_2_7_extra_45000.dat"));
 
         let reader = read_map_package(&package).unwrap();
-        assert_eq!(reader.maps.len(), 2);
+        assert_eq!(reader.maps.len(), 5);
         let updated = reader
             .maps
             .iter()
@@ -573,7 +608,7 @@ mod tests {
         let cached = shared_map_path(&receiver, r"map\0\54322.dat");
         let imported = MapData::load(cached).unwrap();
         assert_eq!((imported.width, imported.height), (9, 7));
-        assert_eq!(receiver_learned.entries().len(), 2);
+        assert_eq!(receiver_learned.entries().len(), 5);
         assert_eq!(
             receiver_learned
                 .entries()
@@ -583,10 +618,24 @@ mod tests {
                 .width,
             Some(12)
         );
+        let receiver_catalog = MapCatalog::bundled()
+            .unwrap()
+            .with_learned(&receiver_learned);
+        let dynamic_path = Path::new(r"map\1\3\40000.dat");
+        let imported_id = receiver_catalog.map_id_for_path(dynamic_path).unwrap();
+        let imported_entry = receiver_catalog.entry(imported_id).unwrap();
+        assert_eq!(imported_entry.name, "随机迷宫");
+        assert_eq!(imported_entry.category, "已导入地图");
+        assert_eq!(
+            MapData::load(shared_map_path(&receiver, r"map\1\3\40000.dat"))
+                .unwrap()
+                .width,
+            15
+        );
     }
 
     #[test]
-    fn manifest_rejects_maze_bindings_and_path_traversal() {
+    fn manifest_accepts_full_runtime_paths_and_rejects_path_traversal() {
         let mut manifest = MapPackageManifest {
             format_version: FORMAT_VERSION,
             generated_at: 0,
@@ -600,7 +649,7 @@ mod tests {
                 file_size: 26,
             }],
         };
-        assert!(validate_manifest(&manifest).is_err());
+        assert!(validate_manifest(&manifest).is_ok());
         manifest.maps[0].relative_path = r"map\0\1.dat".into();
         manifest.maps[0].package_path = "../escape.dat".into();
         assert!(validate_manifest(&manifest).is_err());
@@ -624,8 +673,8 @@ mod tests {
         assert_eq!(
             (
                 summary.exported,
-                summary.skipped_maze,
-                summary.missing_files
+                summary.missing_files,
+                summary.skipped_unsupported
             ),
             (1, 0, 0)
         );
@@ -635,12 +684,12 @@ mod tests {
     }
 
     #[test]
-    fn exports_every_real_fixed_map_when_a_game_directory_is_configured() {
+    fn exports_every_real_map_when_a_game_directory_is_configured() {
         let Some(game_dir) = std::env::var_os("HEIMOWAN_MAP_CGDIR") else {
             return;
         };
         let game_dir = PathBuf::from(game_dir);
-        let expected_paths = fixed_game_map_paths(&game_dir).unwrap();
+        let expected_paths = all_game_map_paths(&game_dir).unwrap();
         if expected_paths.is_empty() {
             return;
         }
@@ -648,7 +697,7 @@ mod tests {
         let data_dir = temp.path().join("data");
         let learned = LearnedMapStore::empty(data_dir.join("learned_maps.json"));
         let catalog = MapCatalog::bundled().unwrap();
-        let package = temp.path().join("all-fixed-maps.hmmap");
+        let package = temp.path().join("all-maps.hmmap");
 
         let summary = export_map_package(
             &package,
@@ -664,10 +713,17 @@ mod tests {
         assert_eq!(summary.missing_files, 0);
         let reader = read_map_package(&package).unwrap();
         assert_eq!(reader.maps.len(), expected_paths.len());
-        assert!(reader
-            .maps
+        if expected_paths
             .iter()
-            .all(|map| map.metadata.relative_path.starts_with(r"map\0\")));
+            .any(|path| path.to_ascii_lowercase().starts_with(r"map\1\"))
+        {
+            assert!(reader.maps.iter().any(|map| {
+                map.metadata
+                    .relative_path
+                    .to_ascii_lowercase()
+                    .starts_with(r"map\1\")
+            }));
+        }
     }
 
     #[test]
