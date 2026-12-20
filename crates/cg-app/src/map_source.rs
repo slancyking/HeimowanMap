@@ -1,7 +1,7 @@
 use cg_core::{Cell, CollisionMode};
 use cg_map::{
     find_stairs, find_teleports, infer_collision_mode, GraphicCatalog, GraphicCatalogCache,
-    MapColors, MapData, MapError, MapPixels, MarkerKind, TerrainMap,
+    MapColors, MapData, MapError, MapPixels, MarkerKind, TeleportGroup, TerrainMap,
 };
 use std::fs;
 use std::path::Path;
@@ -13,7 +13,7 @@ pub struct LoadedMapBase {
     pub pixels: Arc<MapPixels>,
     pub terrain: Arc<TerrainMap>,
     pub stairs: Vec<(Cell, MarkerKind)>,
-    pub teleports: Vec<Cell>,
+    pub teleports: Vec<TeleportGroup>,
 }
 
 #[derive(Debug, Error)]

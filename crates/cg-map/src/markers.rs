@@ -1,5 +1,6 @@
 use crate::{MapData, TerrainMap};
 use cg_core::{Cell, CellKind};
+use std::collections::BTreeSet;
 
 const FLAG_STAIR: u16 = 0xC003;
 const OBJECT_TELEPORT_STONE: u16 = 0x2E1B;
@@ -22,6 +23,13 @@ pub enum MarkerKind {
     CaveEntrance,
     TeleportStone,
     Teleport,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TeleportGroup {
+    pub anchor: Cell,
+    pub cells: Vec<Cell>,
+    pub center: [f32; 2],
 }
 
 pub fn find_stairs(map: &MapData) -> Vec<(Cell, MarkerKind)> {
@@ -113,14 +121,63 @@ fn is_teleport_stone_center(map: &MapData, east: i32, south: i32) -> bool {
     true
 }
 
-pub fn find_teleports(terrain: &TerrainMap) -> Vec<Cell> {
-    let mut result = Vec::new();
+pub fn find_teleports(terrain: &TerrainMap) -> Vec<TeleportGroup> {
+    let mut remaining = BTreeSet::new();
     for south in 0..terrain.height() {
         for east in 0..terrain.width() {
             if terrain.kind_at(east, south) == CellKind::Teleport {
-                result.push(Cell::new(east, south));
+                remaining.insert(Cell::new(east, south));
             }
         }
     }
+
+    let mut result = Vec::new();
+    while let Some(start) = remaining.pop_first() {
+        let mut stack = vec![start];
+        let mut cells = Vec::new();
+        while let Some(cell) = stack.pop() {
+            cells.push(cell);
+            for south_offset in -1..=1 {
+                for east_offset in -1..=1 {
+                    if east_offset == 0 && south_offset == 0 {
+                        continue;
+                    }
+                    let neighbor = Cell::new(cell.east + east_offset, cell.south + south_offset);
+                    if remaining.remove(&neighbor) {
+                        stack.push(neighbor);
+                    }
+                }
+            }
+        }
+        cells.sort_by_key(|cell| (cell.south, cell.east));
+        let center_east =
+            cells.iter().map(|cell| cell.east as f64 + 0.5).sum::<f64>() / cells.len() as f64;
+        let center_south = cells
+            .iter()
+            .map(|cell| cell.south as f64 + 0.5)
+            .sum::<f64>()
+            / cells.len() as f64;
+        let anchor = cells
+            .iter()
+            .copied()
+            .min_by(|left, right| {
+                let distance = |cell: &Cell| {
+                    let east = cell.east as f64 + 0.5 - center_east;
+                    let south = cell.south as f64 + 0.5 - center_south;
+                    east * east + south * south
+                };
+                distance(left)
+                    .total_cmp(&distance(right))
+                    .then_with(|| left.south.cmp(&right.south))
+                    .then_with(|| left.east.cmp(&right.east))
+            })
+            .expect("a teleport group always has at least one cell");
+        result.push(TeleportGroup {
+            anchor,
+            cells,
+            center: [center_east as f32, center_south as f32],
+        });
+    }
+    result.sort_by_key(|group| (group.anchor.south, group.anchor.east));
     result
 }

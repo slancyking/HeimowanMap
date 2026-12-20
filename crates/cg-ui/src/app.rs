@@ -14,7 +14,7 @@ use cg_clues::parse_coordinate;
 use cg_core::chinese::{ui_text, ChineseScript};
 use cg_core::Cell;
 use cg_guide::{AnnotationKind, CoordinatePrecision, GatheringSkill, MarkerOrigin};
-use cg_map::MarkerKind;
+use cg_map::{MarkerKind, TeleportGroup};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontData, FontDefinitions, FontFamily, Id, Key, Pos2, Rect,
     RichText, Sense, Shape, Stroke, TextureHandle, TextureOptions, Vec2,
@@ -79,23 +79,29 @@ enum GuidanceKind {
     Teleport,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct NearbyGuidance {
     cell: Cell,
+    center: Pos2,
     kind: GuidanceKind,
     distance: i32,
     arrow: &'static str,
 }
 
+struct HoveredMapMarker {
+    key: String,
+    cell: Cell,
+    position: Pos2,
+    radius: f32,
+    priority: u8,
+    tooltip: Option<String>,
+}
+
 impl NearbyGuidance {
     fn key(self) -> String {
         match self.kind {
-            GuidanceKind::Stair(_) => {
-                format!("stair:{}:{}", self.cell.east, self.cell.south)
-            }
-            GuidanceKind::Teleport => {
-                format!("teleport:{}:{}", self.cell.east, self.cell.south)
-            }
+            GuidanceKind::Stair(_) => stair_marker_key(self.cell),
+            GuidanceKind::Teleport => teleport_marker_key(self.cell),
         }
     }
 
@@ -124,6 +130,7 @@ pub struct MapperUi {
     blink_epoch: Instant,
     show_right: bool,
     compact_legend_open: bool,
+    hovered_map_marker: Option<String>,
     hover_cell: Option<Cell>,
     guide_section: usize,
     script: ChineseScript,
@@ -154,6 +161,7 @@ impl Default for MapperUi {
             blink_epoch: Instant::now(),
             show_right: true,
             compact_legend_open: false,
+            hovered_map_marker: None,
             hover_cell: None,
             guide_section: 0,
             script: ChineseScript::Traditional,
@@ -1012,19 +1020,19 @@ impl MapperUi {
         for point in &scene.stairs {
             entries.push(RightEntry {
                 kind: RightKind::Stair,
-                key: format!("stair:{}:{}", point.cell.east, point.cell.south),
+                key: stair_marker_key(point.cell),
                 label: point_label(view, point.cell, &self.t(marker_name(point.kind))),
                 cell: point.cell,
                 note: String::new(),
             });
         }
         let teleport_text = self.t("◆ 传送点");
-        for cell in &scene.teleports {
+        for teleport in &scene.teleports {
             entries.push(RightEntry {
                 kind: RightKind::Teleport,
-                key: format!("teleport:{}:{}", cell.east, cell.south),
-                label: point_label(view, *cell, &teleport_text),
-                cell: *cell,
+                key: teleport_marker_key(teleport.anchor),
+                label: point_label(view, teleport.anchor, &teleport_text),
+                cell: teleport.anchor,
                 note: String::new(),
             });
         }
@@ -1093,7 +1101,9 @@ impl MapperUi {
                         RightKind::Clue => theme.clue,
                         RightKind::Annotation(kind) => annotation_color(kind),
                     };
-                    item_button(ui, view, entry, accent, theme, actions);
+                    let map_highlighted =
+                        self.hovered_map_marker.as_deref() == Some(entry.key.as_str());
+                    item_button(ui, view, entry, accent, theme, map_highlighted, actions);
                     if !entry.note.is_empty() {
                         ui.label(
                             RichText::new(format!("　{}：{}", self.t("备注"), entry.note))
@@ -1618,6 +1628,9 @@ impl MapperUi {
                         egui::FontId::proportional(17.0),
                         theme.muted,
                     );
+                    if self.hovered_map_marker.take().is_some() {
+                        ctx.request_repaint();
+                    }
                     return;
                 };
                 let badge_label = self.t("当前地图");
@@ -1831,15 +1844,105 @@ impl MapperUi {
                 } else {
                     self.hover_cell = None;
                 }
-                if response.double_clicked() && !pointer_on_map_chrome {
+                let to_screen_world =
+                    |east: f32, south: f32| origin + isometric_raw(east, south, cw, ch);
+                let to_screen = |cell: Cell| {
+                    to_screen_world(cell.east as f32 + 0.5, cell.south as f32 + 0.5)
+                };
+                let mut hover_markers =
+                    Vec::with_capacity(scene.stairs.len() + scene.teleports.len() + scene.npcs.len());
+                for point in &scene.stairs {
+                    let name = self.t(marker_name(point.kind));
+                    hover_markers.push(HoveredMapMarker {
+                        key: stair_marker_key(point.cell),
+                        cell: point.cell,
+                        position: to_screen(point.cell),
+                        radius: 12.0,
+                        priority: 10,
+                        tooltip: Some(format!(
+                            "{name} · 东 {}, 南 {}",
+                            point.cell.east, point.cell.south
+                        )),
+                    });
+                }
+                for teleport in &scene.teleports {
+                    hover_markers.push(HoveredMapMarker {
+                        key: teleport_marker_key(teleport.anchor),
+                        cell: teleport.anchor,
+                        position: to_screen_world(teleport.center[0], teleport.center[1]),
+                        radius: 13.0,
+                        priority: 20,
+                        tooltip: Some(format!(
+                            "{} · 东 {}, 南 {}",
+                            self.t("传送点"),
+                            teleport.anchor.east,
+                            teleport.anchor.south
+                        )),
+                    });
+                }
+                if view.npc_visible {
+                    for npc in &scene.npcs {
+                        hover_markers.push(HoveredMapMarker {
+                            key: npc.key.clone(),
+                            cell: npc.cell,
+                            position: to_screen(npc.cell),
+                            radius: 14.0,
+                            priority: 30,
+                            tooltip: Some(format!(
+                                "NPC · {} · 东 {}, 南 {}",
+                                npc.name, npc.cell.east, npc.cell.south
+                            )),
+                        });
+                    }
+                }
+                for clue in &scene.clues {
+                    hover_markers.push(HoveredMapMarker {
+                        key: clue.key.clone(),
+                        cell: clue.cell,
+                        position: to_screen(clue.cell),
+                        radius: 13.0,
+                        priority: 40,
+                        tooltip: Some(format!(
+                            "{} · {} · 东 {}, 南 {}",
+                            self.t("道具坐标"),
+                            clue.name,
+                            clue.cell.east,
+                            clue.cell.south
+                        )),
+                    });
+                }
+                for annotation in &view.live_annotations {
+                    hover_markers.push(HoveredMapMarker {
+                        key: annotation.id.clone(),
+                        cell: annotation.cell,
+                        position: to_screen(annotation.cell),
+                        radius: 18.0,
+                        priority: 50,
+                        tooltip: None,
+                    });
+                }
+                let hovered_marker = response
+                    .hover_pos()
+                    .filter(|_| !pointer_on_map_chrome)
+                    .and_then(|pointer| hovered_marker_at(pointer, &hover_markers));
+                let hovered_key = hovered_marker.map(|marker| marker.key.clone());
+                if self.hovered_map_marker != hovered_key {
+                    self.hovered_map_marker = hovered_key;
+                    ctx.request_repaint();
+                }
+                if let Some(marker) = hovered_marker {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    if response.clicked() && !response.double_clicked() {
+                        actions.push(UiAction::NavigateMarker {
+                            key: marker.key.clone(),
+                            cell: marker.cell,
+                        });
+                    }
+                } else if response.double_clicked() && !pointer_on_map_chrome {
                     if let Some(cell) = self.hover_cell {
                         actions.push(UiAction::Navigate(cell));
                     }
                 }
-
-                let to_screen = |cell: Cell| {
-                    origin + isometric_raw(cell.east as f32 + 0.5, cell.south as f32 + 0.5, cw, ch)
-                };
                 if let Some(route) = view.route.as_ref() {
                     let points: Vec<Pos2> =
                         route.path.iter().map(|cell| to_screen(*cell)).collect();
@@ -1860,8 +1963,9 @@ impl MapperUi {
                     painter.circle_filled(center, 5.0, theme.selection);
                     painter.circle_stroke(center, 6.5, Stroke::new(1.5, Color32::BLACK));
                 }
-                for cell in &scene.teleports {
-                    painter.circle_filled(to_screen(*cell), 5.5, theme.teleport);
+                for teleport in &scene.teleports {
+                    let center = to_screen_world(teleport.center[0], teleport.center[1]);
+                    painter.circle_filled(center, 5.5, theme.teleport);
                 }
                 for (index, point) in scene.gathering.iter().enumerate() {
                     let mut center = to_screen(point.cell);
@@ -1943,7 +2047,7 @@ impl MapperUi {
                 }
                 if let (Some(guidance), Some(player)) = (nearby_guidance, view.player) {
                     let from = to_screen(player);
-                    let target = to_screen(guidance.cell);
+                    let target = to_screen_world(guidance.center.x, guidance.center.y);
                     let delta = target - from;
                     if delta.length_sq() > 4.0 {
                         let direction = delta.normalized();
@@ -1972,6 +2076,19 @@ impl MapperUi {
                     );
                     painter.circle_stroke(target, 12.0 + phase * 5.0, Stroke::new(2.5, color));
                 }
+                if let Some(marker) = hovered_marker {
+                    let radius = (marker.radius - 1.0).max(10.0);
+                    painter.circle_stroke(
+                        marker.position,
+                        radius + 2.0,
+                        Stroke::new(4.5, Color32::from_black_alpha(105)),
+                    );
+                    painter.circle_stroke(
+                        marker.position,
+                        radius,
+                        Stroke::new(2.5, theme.accent),
+                    );
+                }
                 paint_current_map_badge(
                     &painter,
                     badge_rect,
@@ -1990,7 +2107,7 @@ impl MapperUi {
                         .gathering
                         .iter()
                         .find(|point| to_screen(point.cell).distance(cursor) <= hover_radius);
-                    let raw = if let Some(annotation) = hovering_annotation {
+                    let mut raw = if let Some(annotation) = hovering_annotation {
                         let kind = annotation_kind_label(annotation.kind, self.script);
                         if annotation.note.is_empty() {
                             format!(
@@ -2006,6 +2123,10 @@ impl MapperUi {
                                 annotation.note
                             )
                         }
+                    } else if let Some(tooltip) =
+                        hovered_marker.and_then(|marker| marker.tooltip.as_ref())
+                    {
+                        tooltip.clone()
                     } else {
                         match hovering_gathering {
                             Some(point) => format!(
@@ -2015,6 +2136,9 @@ impl MapperUi {
                             None => format!("东 {}, 南 {}", cell.east, cell.south),
                         }
                     };
+                    if hovered_marker.is_some() {
+                        raw.push_str("\n单击导航");
+                    }
                     let text = ui_text(&raw, view.chinese_script);
                     let text_color = theme.text;
                     let tooltip_size = if hovering_annotation.is_some() {
@@ -2703,7 +2827,7 @@ fn marker_rank(kind: MarkerKind) -> u8 {
 fn nearby_exit_guidance(
     player: Option<Cell>,
     stairs: &[StairPoint],
-    teleports: &[Cell],
+    teleports: &[TeleportGroup],
 ) -> Option<NearbyGuidance> {
     let player = player?;
     let mut best_stair: Option<(i32, i64, u8, i32, i32, MarkerKind)> = None;
@@ -2736,35 +2860,54 @@ fn nearby_exit_guidance(
         let cell = Cell::new(east, south);
         return Some(NearbyGuidance {
             cell,
+            center: pos2(cell.east as f32 + 0.5, cell.south as f32 + 0.5),
             kind: GuidanceKind::Stair(kind),
             distance,
             arrow: direction_arrow(player, cell),
         });
     }
 
-    let mut best_teleport: Option<(i32, i64, i32, i32)> = None;
-    for cell in teleports {
-        let distance = chebyshev_distance(player, *cell);
+    let mut best_teleport: Option<(i32, i64, i32, i32, Cell, [f32; 2])> = None;
+    for teleport in teleports {
+        let nearest = teleport
+            .cells
+            .iter()
+            .copied()
+            .min_by_key(|cell| {
+                (
+                    chebyshev_distance(player, *cell),
+                    distance_squared(player, *cell),
+                    cell.east,
+                    cell.south,
+                )
+            })
+            .unwrap_or(teleport.anchor);
+        let distance = chebyshev_distance(player, nearest);
         if distance > NEARBY_TELEPORT_RADIUS {
             continue;
         }
         let candidate = (
             distance,
-            distance_squared(player, *cell),
-            cell.east,
-            cell.south,
+            distance_squared(player, nearest),
+            teleport.anchor.east,
+            teleport.anchor.south,
+            nearest,
+            teleport.center,
         );
-        if best_teleport.is_none_or(|best| candidate < best) {
+        if best_teleport.is_none_or(|best| {
+            (candidate.0, candidate.1, candidate.2, candidate.3) < (best.0, best.1, best.2, best.3)
+        }) {
             best_teleport = Some(candidate);
         }
     }
-    best_teleport.map(|(distance, _, east, south)| {
+    best_teleport.map(|(distance, _, east, south, nearest, center)| {
         let cell = Cell::new(east, south);
         NearbyGuidance {
             cell,
+            center: pos2(center[0], center[1]),
             kind: GuidanceKind::Teleport,
             distance,
-            arrow: direction_arrow(player, cell),
+            arrow: direction_arrow(player, nearest),
         }
     })
 }
@@ -2819,11 +2962,17 @@ pub(crate) fn styled_list_button(
     accent: Color32,
     height: f32,
     selected: bool,
+    map_highlighted: bool,
     theme: &Theme,
 ) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-    let colors = list_button_colors(theme, accent, selected, response.hovered());
+    let colors = list_button_colors(
+        theme,
+        accent,
+        selected,
+        response.hovered() || map_highlighted,
+    );
     let painter = ui.painter();
     painter.rect_filled(rect, 6.0, colors.fill);
     if let Some(border) = colors.border {
@@ -2853,10 +3002,23 @@ fn item_button(
     entry: &RightEntry,
     accent: Color32,
     theme: &Theme,
+    map_highlighted: bool,
     actions: &mut Vec<UiAction>,
 ) {
     let selected = view.selected_key.as_deref() == Some(entry.key.as_str());
-    if styled_list_button(ui, &entry.label, accent, 30.0, selected, theme).clicked() {
+    let response = styled_list_button(
+        ui,
+        &entry.label,
+        accent,
+        30.0,
+        selected,
+        map_highlighted,
+        theme,
+    );
+    if map_highlighted {
+        ui.scroll_to_rect(response.rect, Some(egui::Align::Center));
+    }
+    if response.clicked() {
         actions.push(UiAction::SelectItem {
             key: entry.key.clone(),
             cell: entry.cell,
@@ -2945,8 +3107,29 @@ pub(crate) fn paint_gathering_icon(
     }
 }
 
+fn stair_marker_key(cell: Cell) -> String {
+    format!("stair:{}:{}", cell.east, cell.south)
+}
+
+fn teleport_marker_key(cell: Cell) -> String {
+    format!("teleport:{}:{}", cell.east, cell.south)
+}
+
 fn format_cell(cell: Cell) -> String {
     format!("({}, {})", cell.east, cell.south)
+}
+
+fn hovered_marker_at(pointer: Pos2, markers: &[HoveredMapMarker]) -> Option<&HoveredMapMarker> {
+    markers
+        .iter()
+        .filter(|marker| marker.position.distance(pointer) <= marker.radius)
+        .min_by(|left, right| {
+            let left_distance = left.position.distance(pointer) / left.radius;
+            let right_distance = right.position.distance(pointer) / right.radius;
+            left_distance
+                .total_cmp(&right_distance)
+                .then_with(|| right.priority.cmp(&left.priority))
+        })
 }
 
 fn is_valid_game_directory(directory: &str) -> bool {
@@ -3283,7 +3466,7 @@ mod tests {
                     kind: MarkerKind::StairUp,
                 })
                 .collect(),
-            teleports: vec![Cell::new(2, 2)],
+            teleports: vec![teleport_group(&[Cell::new(2, 2)])],
             npcs: vec![],
             clues: vec![],
             gathering: vec![],
@@ -3465,10 +3648,44 @@ mod tests {
         let accent = Color32::from_rgb(30, 120, 210);
         let normal = list_button_colors(&theme, accent, false, false);
         let selected = list_button_colors(&theme, accent, true, false);
+        let map_highlighted = list_button_colors(&theme, accent, false, true);
         assert_eq!(normal.text, accent);
         assert_eq!(selected.text, accent);
         assert_eq!(selected.border, Some(theme.selection));
         assert_eq!(normal.border, None);
+        assert_ne!(map_highlighted.fill, normal.fill);
+        assert_eq!(
+            map_highlighted.border,
+            Some(theme.accent.gamma_multiply(0.55))
+        );
+    }
+
+    #[test]
+    fn map_hover_prefers_overlapping_npc_over_stair_and_respects_hit_radius() {
+        let markers = [
+            HoveredMapMarker {
+                key: "stair:10:10".to_owned(),
+                cell: Cell::new(10, 10),
+                position: pos2(100.0, 100.0),
+                radius: 12.0,
+                priority: 10,
+                tooltip: None,
+            },
+            HoveredMapMarker {
+                key: "npc:10:10".to_owned(),
+                cell: Cell::new(10, 10),
+                position: pos2(100.0, 100.0),
+                radius: 14.0,
+                priority: 30,
+                tooltip: None,
+            },
+        ];
+
+        assert_eq!(
+            hovered_marker_at(pos2(102.0, 100.0), &markers).map(|marker| marker.key.as_str()),
+            Some("npc:10:10")
+        );
+        assert!(hovered_marker_at(pos2(130.0, 100.0), &markers).is_none());
     }
 
     #[test]
@@ -3488,7 +3705,7 @@ mod tests {
                 kind: MarkerKind::StairUnknown,
             },
         ];
-        let teleports = [Cell::new(11, 10)];
+        let teleports = [teleport_group(&[Cell::new(11, 10)])];
 
         let guidance = nearby_exit_guidance(Some(player), &stairs, &teleports).unwrap();
 
@@ -3506,15 +3723,18 @@ mod tests {
             cell: Cell::new(19, 10),
             kind: MarkerKind::StairUp,
         }];
-        let teleports = [Cell::new(10, 15)];
+        let teleports = [teleport_group(&[Cell::new(10, 15), Cell::new(11, 15)])];
 
         let guidance = nearby_exit_guidance(Some(player), &far_stair, &teleports).unwrap();
         assert_eq!(Cell::new(10, 15), guidance.cell);
         assert_eq!(GuidanceKind::Teleport, guidance.kind);
         assert_eq!(5, guidance.distance);
         assert_eq!("↘", guidance.arrow);
+        assert_eq!(Cell::new(10, 15), guidance.cell);
+        assert_eq!(pos2(11.0, 15.5), guidance.center);
+        assert_eq!("teleport:10:15", guidance.key());
 
-        let far_teleports = [Cell::new(10, 30)];
+        let far_teleports = [teleport_group(&[Cell::new(10, 30)])];
         assert!(nearby_exit_guidance(Some(player), &far_stair, &far_teleports).is_none());
         assert!(nearby_exit_guidance(None, &far_stair, &teleports).is_none());
     }
@@ -3533,6 +3753,35 @@ mod tests {
         assert_eq!(GuidanceKind::Stair(MarkerKind::CaveEntrance), guidance.kind);
         assert_eq!(0, guidance.distance);
         assert_eq!("stair:116:64", guidance.key());
+    }
+
+    fn teleport_group(cells: &[Cell]) -> TeleportGroup {
+        let center_east =
+            cells.iter().map(|cell| cell.east as f32 + 0.5).sum::<f32>() / cells.len() as f32;
+        let center_south = cells
+            .iter()
+            .map(|cell| cell.south as f32 + 0.5)
+            .sum::<f32>()
+            / cells.len() as f32;
+        let anchor = cells
+            .iter()
+            .copied()
+            .min_by(|left, right| {
+                let distance = |cell: &Cell| {
+                    (cell.east as f32 + 0.5 - center_east).powi(2)
+                        + (cell.south as f32 + 0.5 - center_south).powi(2)
+                };
+                distance(left)
+                    .total_cmp(&distance(right))
+                    .then_with(|| left.south.cmp(&right.south))
+                    .then_with(|| left.east.cmp(&right.east))
+            })
+            .unwrap();
+        TeleportGroup {
+            anchor,
+            cells: cells.to_vec(),
+            center: [center_east, center_south],
+        }
     }
 
     fn test_entry(kind: RightKind, label: &str, east: i32, south: i32) -> RightEntry {

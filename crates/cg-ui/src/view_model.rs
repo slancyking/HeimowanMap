@@ -1,7 +1,7 @@
 use cg_core::chinese::{ui_text, ChineseScript};
 use cg_core::Cell;
 use cg_guide::{AnnotationKind, CoordinatePrecision, GatheringSkill, MarkerOrigin};
-use cg_map::{MapPixels, MarkerKind, TerrainMap};
+use cg_map::{MapPixels, MarkerKind, TeleportGroup, TerrainMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -64,7 +64,7 @@ pub struct MapScene {
     pub pixels: Arc<MapPixels>,
     pub terrain: Arc<TerrainMap>,
     pub stairs: Vec<StairPoint>,
-    pub teleports: Vec<Cell>,
+    pub teleports: Vec<TeleportGroup>,
     pub npcs: Vec<NamedPoint>,
     pub clues: Vec<NamedPoint>,
     pub gathering: Vec<GatheringPointView>,
@@ -248,6 +248,10 @@ pub enum UiAction {
     Navigate(Cell),
     CancelNavigation,
     SelectItem {
+        key: String,
+        cell: Cell,
+    },
+    NavigateMarker {
         key: String,
         cell: Cell,
     },

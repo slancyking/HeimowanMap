@@ -11,7 +11,7 @@ use cg_game::windows::{list_game_windows, WindowInfo};
 use cg_guide::{AnnotationKind, CoordinatePrecision, NavigationRejection};
 use cg_map::{
     find_stairs, find_teleports, infer_collision_mode, GraphicCatalog, GraphicCatalogCache,
-    MapColors, MapData, MapPixels, MarkerKind, TerrainMap,
+    MapColors, MapData, MapPixels, MarkerKind, TeleportGroup, TerrainMap,
 };
 use cg_route::{RoutePlan, RoutePlanner};
 use cg_settings::{import_legacy_cg_stair_finder, Settings, SettingsStore, WindowBounds};
@@ -53,7 +53,7 @@ struct LoadedMap {
     tile_fingerprint: u64,
     flags_fingerprint: u64,
     stairs: Vec<StairPoint>,
-    teleports: Vec<Cell>,
+    teleports: Vec<TeleportGroup>,
     revision: u64,
     source_stamp: Option<FileStamp>,
 }
@@ -404,6 +404,19 @@ impl AppController {
             UiAction::Navigate(cell) => {
                 self.tracker.select_item(None);
                 self.automatic_target = false;
+                self.selected_cell = Some(cell);
+                self.tracker.set_target(Some(cell));
+                self.rebuild_route();
+            }
+            UiAction::NavigateMarker { key, cell } => {
+                log::info!(
+                    target: "heimowan_map::runtime",
+                    "[操作] 单击地图标记导航：key={key}，cell=({}, {})",
+                    cell.east,
+                    cell.south
+                );
+                self.automatic_target = false;
+                self.tracker.select_item(Some(key));
                 self.selected_cell = Some(cell);
                 self.tracker.set_target(Some(cell));
                 self.rebuild_route();
@@ -1710,6 +1723,29 @@ mod tests {
         assert_eq!(controller.tracker.target(), None);
         assert_eq!(controller.tracker.selected_item(), None);
         assert!(controller.route.is_none());
+    }
+
+    #[test]
+    fn repeated_marker_clicks_keep_the_marker_selected_and_navigating() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        let action = || UiAction::NavigateMarker {
+            key: "npc:2:2".to_owned(),
+            cell: Cell::new(2, 2),
+        };
+
+        controller.apply(action());
+
+        assert_eq!(controller.tracker.target(), Some(Cell::new(2, 2)));
+        assert_eq!(controller.tracker.selected_item(), Some("npc:2:2"));
+        assert!(controller.route.is_some());
+
+        controller.apply(action());
+
+        assert_eq!(controller.tracker.target(), Some(Cell::new(2, 2)));
+        assert_eq!(controller.tracker.selected_item(), Some("npc:2:2"));
+        assert_eq!(controller.selected_cell, Some(Cell::new(2, 2)));
+        assert!(controller.route.is_some());
     }
 
     #[test]

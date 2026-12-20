@@ -499,6 +499,7 @@ impl MapLibraryUi {
                                     annotation_color(annotation.kind),
                                     30.0,
                                     is_selected,
+                                    false,
                                     theme,
                                 );
                                 if response.clicked() {
@@ -607,11 +608,16 @@ impl MapLibraryUi {
                                 point.cell.south,
                                 precision
                             );
-                            let response =
-                                styled_list_button(ui, &label, color, 30.0, is_selected, theme)
-                                    .on_hover_text(
-                                        self.t("点击在地图上高亮这个坐标", view.chinese_script),
-                                    );
+                            let response = styled_list_button(
+                                ui,
+                                &label,
+                                color,
+                                30.0,
+                                is_selected,
+                                false,
+                                theme,
+                            )
+                            .on_hover_text(self.t("点击在地图上高亮这个坐标", view.chinese_script));
                             if response.clicked() {
                                 self.select_marker(
                                     &point.key,
@@ -863,9 +869,10 @@ impl MapLibraryUi {
                     mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
                     painter.add(Shape::mesh(mesh));
                 }
-                let to_screen = |east: i32, south: i32| {
-                    origin + isometric_raw(east as f32 + 0.5, south as f32 + 0.5, cw, ch)
-                };
+                let to_screen_world =
+                    |east: f32, south: f32| origin + isometric_raw(east, south, cw, ch);
+                let to_screen =
+                    |east: i32, south: i32| to_screen_world(east as f32 + 0.5, south as f32 + 0.5);
                 if let Some(route) = self.library_route.as_ref() {
                     let points: Vec<Pos2> = route
                         .path
@@ -927,8 +934,12 @@ impl MapLibraryUi {
                     painter.circle_filled(center, 5.0, theme.selection);
                     painter.circle_stroke(center, 6.5, Stroke::new(1.5, Color32::BLACK));
                 }
-                for cell in &scene.teleports {
-                    painter.circle_filled(to_screen(cell.east, cell.south), 5.5, theme.teleport);
+                for teleport in &scene.teleports {
+                    painter.circle_filled(
+                        to_screen_world(teleport.center[0], teleport.center[1]),
+                        5.5,
+                        theme.teleport,
+                    );
                 }
                 for point in &scene.gathering {
                     let icon_texture = point.icon_path.as_deref().and_then(|path| {

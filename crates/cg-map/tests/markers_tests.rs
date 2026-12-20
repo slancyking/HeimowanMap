@@ -1,5 +1,5 @@
 use cg_core::Cell;
-use cg_map::{find_stairs, MapData, MarkerKind};
+use cg_map::{find_stairs, find_teleports, GraphicCatalog, MapData, MarkerKind, TerrainMap};
 
 fn map(width: i32, height: i32, objects: &[(i32, i32, u16, u16)]) -> MapData {
     let count = (width * height) as usize;
@@ -82,4 +82,36 @@ fn multi_tile_teleport_stone_produces_only_one_center_marker() {
         vec![(Cell::new(3, 3), MarkerKind::TeleportStone)],
         find_stairs(&data)
     );
+}
+
+#[test]
+fn adjacent_teleport_tiles_become_one_centered_group() {
+    let width = 8;
+    let height = 6;
+    let mut data = map(width, height, &[]);
+    data.flags.fill(0xC000);
+    for (east, south) in [(1, 1), (2, 1), (1, 2), (2, 2), (4, 0), (5, 1), (7, 5)] {
+        data.flags[(east + south * width) as usize] = 0xC00A;
+    }
+    let terrain = TerrainMap::classify(&data, &GraphicCatalog::new());
+
+    let groups = find_teleports(&terrain);
+
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups[0].cells, [Cell::new(4, 0), Cell::new(5, 1)]);
+    assert_eq!(groups[0].anchor, Cell::new(4, 0));
+    assert_eq!(groups[0].center, [5.0, 1.0]);
+    assert_eq!(
+        groups[1].cells,
+        [
+            Cell::new(1, 1),
+            Cell::new(2, 1),
+            Cell::new(1, 2),
+            Cell::new(2, 2),
+        ]
+    );
+    assert_eq!(groups[1].anchor, Cell::new(1, 1));
+    assert_eq!(groups[1].center, [2.0, 2.0]);
+    assert_eq!(groups[2].cells, [Cell::new(7, 5)]);
+    assert_eq!(groups[2].center, [7.5, 5.5]);
 }
