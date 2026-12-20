@@ -23,6 +23,7 @@ pub struct WindowBounds {
 pub struct Settings {
     pub cg_dir: Option<PathBuf>,
     pub window: Option<WindowBounds>,
+    pub window_layout_version: u8,
     pub dark_mode: bool,
     pub npc_visible: bool,
     pub follow_player: bool,
@@ -43,6 +44,7 @@ impl Default for Settings {
         Self {
             cg_dir: None,
             window: None,
+            window_layout_version: 0,
             dark_mode: false,
             npc_visible: true,
             follow_player: true,

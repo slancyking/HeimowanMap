@@ -15,6 +15,7 @@ use cg_map::{
 };
 use cg_route::{RoutePlan, RoutePlanner};
 use cg_settings::{import_legacy_cg_stair_finder, Settings, SettingsStore, WindowBounds};
+use cg_ui::app::{DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE, WINDOW_LAYOUT_VERSION};
 use cg_ui::view_model::{
     AnnotationVisibility, ConnectionStatus, MapLibraryView, MapScene, NamedPoint, RouteView,
     StairPoint, UiAction, ViewModel, WindowChoice,
@@ -27,6 +28,22 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const ONLINE_TITLE_GRACE: Duration = Duration::from_millis(1500);
 const FULL_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const PLAYER_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+fn migrate_window_layout(settings: &mut Settings) -> bool {
+    if settings.window_layout_version >= WINDOW_LAYOUT_VERSION {
+        return false;
+    }
+    if let Some(bounds) = settings.window.as_mut() {
+        bounds.width = bounds
+            .width
+            .clamp(MIN_WINDOW_SIZE[0] as u32, DEFAULT_WINDOW_SIZE[0] as u32);
+        bounds.height = bounds
+            .height
+            .clamp(MIN_WINDOW_SIZE[1] as u32, DEFAULT_WINDOW_SIZE[1] as u32);
+    }
+    settings.window_layout_version = WINDOW_LAYOUT_VERSION;
+    true
+}
 
 struct LoadedMap {
     key: String,
@@ -123,6 +140,14 @@ impl AppController {
             dirty = imported.is_some();
             imported.unwrap_or_default()
         };
+        if migrate_window_layout(&mut settings) {
+            dirty = true;
+            log::info!(
+                target: "heimowan_map::startup",
+                "[界面] 已应用紧凑主界面布局迁移 v{}",
+                WINDOW_LAYOUT_VERSION
+            );
+        }
         log::info!(
             target: "heimowan_map::startup",
             "[控制器] 读取设置：完成，已配置游戏目录={}，线索数={}，内存地图缩放记录数={}",
@@ -240,6 +265,15 @@ impl AppController {
 
     pub fn apply(&mut self, action: UiAction) {
         match action {
+            UiAction::RefreshWindows => {
+                if !self.tracker.is_running() {
+                    log::info!(
+                        target: "heimowan_map::runtime",
+                        "[操作] 重新查找游戏窗口"
+                    );
+                    self.refresh_windows();
+                }
+            }
             UiAction::SelectWindow(process_id) => {
                 if !self.tracker.is_running() {
                     self.selected_process_id = Some(process_id);
@@ -405,7 +439,7 @@ impl AppController {
             }
             UiAction::SetGameDirectory(directory) => {
                 let path = PathBuf::from(directory);
-                if path.is_dir() {
+                if path.is_dir() && path.join("bluecg.exe").is_file() && path.join("map").is_dir() {
                     log::info!(
                         target: "heimowan_map::runtime",
                         "[操作] 设置游戏目录：{}",
@@ -421,10 +455,13 @@ impl AppController {
                 } else {
                     log::warn!(
                         target: "heimowan_map::runtime",
-                        "[操作] 游戏目录不存在：{}",
+                        "[操作] 游戏目录无效：{}",
                         path.display()
                     );
-                    self.status_error = Some("游戏目录不存在".to_owned());
+                    self.status_error = Some(
+                        "所选文件夹不是有效的 BlueCG 根目录，需要包含 bluecg.exe 和 map 文件夹"
+                            .to_owned(),
+                    );
                 }
             }
             UiAction::OpenLibrary => {
@@ -654,6 +691,7 @@ impl AppController {
                 WindowChoice {
                     process_id: window.process_id,
                     display,
+                    native_title: self.game_text(&window.title),
                 }
             })
             .collect();
@@ -1891,6 +1929,87 @@ mod tests {
             &first,
             controller.route.as_ref().expect("recomputed route")
         ));
+    }
+
+    #[test]
+    fn compact_layout_migration_runs_once_and_then_preserves_user_resizing() {
+        let mut settings = Settings {
+            window: Some(WindowBounds {
+                x: 120,
+                y: 80,
+                width: 1280,
+                height: 800,
+            }),
+            ..Settings::default()
+        };
+
+        assert!(migrate_window_layout(&mut settings));
+        assert_eq!(
+            settings.window,
+            Some(WindowBounds {
+                x: 120,
+                y: 80,
+                width: DEFAULT_WINDOW_SIZE[0] as u32,
+                height: DEFAULT_WINDOW_SIZE[1] as u32,
+            })
+        );
+        assert_eq!(settings.window_layout_version, WINDOW_LAYOUT_VERSION);
+
+        let resized = WindowBounds {
+            width: 900,
+            height: 650,
+            ..settings.window.unwrap()
+        };
+        settings.window = Some(resized);
+        assert!(!migrate_window_layout(&mut settings));
+        assert_eq!(settings.window, Some(resized));
+    }
+
+    #[test]
+    fn compact_layout_migration_restores_the_new_minimum_size() {
+        let mut settings = Settings {
+            window: Some(WindowBounds {
+                x: 20,
+                y: 30,
+                width: 320,
+                height: 240,
+            }),
+            ..Settings::default()
+        };
+
+        assert!(migrate_window_layout(&mut settings));
+        let bounds = settings.window.unwrap();
+        assert_eq!(
+            (bounds.width, bounds.height),
+            (MIN_WINDOW_SIZE[0] as u32, MIN_WINDOW_SIZE[1] as u32)
+        );
+    }
+
+    #[test]
+    fn game_directory_changes_are_validated_and_saved_immediately() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        let invalid = temp.path().join("not-a-game");
+        std::fs::create_dir_all(&invalid).unwrap();
+
+        controller.apply(UiAction::SetGameDirectory(invalid.display().to_string()));
+
+        assert_eq!(controller.settings.cg_dir, None);
+        assert!(controller.status_error.is_some());
+
+        let valid = temp.path().join("BlueCG");
+        std::fs::create_dir_all(valid.join("map")).unwrap();
+        std::fs::write(valid.join("bluecg.exe"), b"stub").unwrap();
+        controller.apply(UiAction::SetGameDirectory(valid.display().to_string()));
+
+        assert_eq!(controller.settings.cg_dir.as_deref(), Some(valid.as_path()));
+        assert_eq!(controller.status_error, None);
+        let saved = SettingsStore::new(
+            temp.path().join("portable.json"),
+            temp.path().join("fallback.json"),
+        )
+        .load();
+        assert_eq!(saved.cg_dir.as_deref(), Some(valid.as_path()));
     }
 
     #[test]

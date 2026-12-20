@@ -22,6 +22,18 @@ use eframe::egui::{
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [640.0, 500.0];
+pub const MIN_WINDOW_SIZE: [f32; 2] = [520.0, 360.0];
+pub const WINDOW_LAYOUT_VERSION: u8 = 1;
+
+const COMPACT_BREAKPOINT: f32 = 1040.0;
+const COMPACT_DRAWER_MIN_WIDTH: f32 = 200.0;
+const COMPACT_DRAWER_MAX_WIDTH: f32 = 256.0;
+const WINDOW_PICKER_CHROME_HEIGHT: f32 = 104.0;
+const COMPACT_MAP_DOCK_HEIGHT: f32 = 33.0;
+const COMPACT_MAP_DOCK_WIDTH: f32 = 297.0;
+const COMPACT_MAP_LEGEND_WIDTH: f32 = 236.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Modal {
     Coordinate,
@@ -110,8 +122,8 @@ pub struct MapperUi {
     last_player: Option<Cell>,
     last_dark_mode: Option<bool>,
     blink_epoch: Instant,
-    show_left: bool,
     show_right: bool,
+    compact_legend_open: bool,
     hover_cell: Option<Cell>,
     guide_section: usize,
     script: ChineseScript,
@@ -140,8 +152,8 @@ impl Default for MapperUi {
             last_player: None,
             last_dark_mode: None,
             blink_epoch: Instant::now(),
-            show_left: true,
             show_right: true,
+            compact_legend_open: false,
             hover_cell: None,
             guide_section: 0,
             script: ChineseScript::Traditional,
@@ -197,19 +209,20 @@ impl MapperUi {
         let mut actions = Vec::new();
         self.synchronize_scene(view);
         self.handle_shortcuts(&ctx, view, &mut actions);
-        self.top_bar(root_ui, view, &theme, &mut actions);
-        self.bottom_bar(root_ui, view, &theme, &mut actions);
         let width = ctx.content_rect().width();
-        if width >= 1040.0 {
+        let compact = is_compact_layout(width);
+        if !compact {
+            self.compact_legend_open = false;
+        }
+        self.top_bar(root_ui, view, &theme, &mut actions, compact);
+        self.bottom_bar(root_ui, view, &theme, &mut actions, compact);
+        if !compact {
             self.right_side(root_ui, view, &theme, &mut actions);
-        }
-        if width >= 820.0 && self.show_left {
             self.left_side(root_ui, view, &theme, &mut actions);
+        } else if self.show_right {
+            self.compact_right_drawer(root_ui, view, &theme, &mut actions);
         }
-        self.central_map(root_ui, view, &theme, &mut actions);
-        if width < 1040.0 && self.show_right {
-            self.right_bottom(root_ui, view, &theme, &mut actions);
-        }
+        self.central_map(root_ui, view, &theme, &mut actions, compact);
         self.modals(&ctx, view, &mut actions);
         self.update_overlay(&ctx, view);
         self.show_window_picker(&ctx, view, &theme, &mut actions);
@@ -299,12 +312,13 @@ impl MapperUi {
         };
 
         let content = ctx.content_rect();
-        let available_height = (content.bottom() - anchor.bottom() - 12.0).max(180.0);
+        let max_popup_height = (content.bottom() - anchor.bottom() - 12.0).max(180.0);
+        let max_list_height = (max_popup_height - WINDOW_PICKER_CHROME_HEIGHT).max(31.0);
         let row_height = 31.0;
         let row_gap = ctx.style_of(ctx.theme()).spacing.item_spacing.y;
-        let max_rows = ((available_height - 16.0) / (row_height + row_gap))
+        let max_rows = ((max_list_height + row_gap) / (row_height + row_gap))
             .floor()
-            .max(6.0) as usize;
+            .max(1.0) as usize;
         let max_columns = ((content.width() - 24.0 + 8.0) / (260.0 + 8.0))
             .floor()
             .max(1.0) as usize;
@@ -316,8 +330,13 @@ impl MapperUi {
         let popup_x = anchor
             .left()
             .clamp(content.left() + 8.0, content.right() - popup_width - 8.0);
+        let desired_list_height = if view.windows.is_empty() {
+            100.0
+        } else {
+            (rows_per_column as f32 * (row_height + row_gap) - row_gap).min(max_list_height)
+        };
         let popup_height =
-            (rows_per_column as f32 * (row_height + row_gap) - row_gap).min(available_height);
+            (desired_list_height + WINDOW_PICKER_CHROME_HEIGHT).min(max_popup_height);
         let mut selected_process = None;
         let response = egui::Window::new(self.t("选择游戏窗口"))
             .id(Id::new("window-picker-popup"))
@@ -326,7 +345,7 @@ impl MapperUi {
             .resizable(false)
             .movable(false)
             .fixed_pos(pos2(popup_x, anchor.bottom() + 4.0))
-            .fixed_size(vec2(popup_width, popup_height + 34.0))
+            .fixed_size(vec2(popup_width, popup_height))
             .frame(
                 egui::Frame::new()
                     .fill(theme.panel)
@@ -336,13 +355,39 @@ impl MapperUi {
             )
             .show(ctx, |ui| {
                 ui.set_width(popup_width - 20.0);
+                ui.label(
+                    RichText::new(self.t("选择要读取的游戏窗口"))
+                        .strong()
+                        .size(16.0),
+                );
+                ui.label(
+                    RichText::new(self.t("程序会读取这个窗口所在角色的地图位置，不会操作角色。"))
+                        .small()
+                        .color(theme.muted),
+                );
+                ui.add_space(2.0);
+                ui.separator();
                 if view.windows.is_empty() {
-                    ui.label(self.t("未发现游戏窗口"));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(self.t("未发现游戏窗口")).strong());
+                    ui.label(
+                        RichText::new(self.t("请先启动 BlueCG，再重新查找正在运行的游戏窗口。"))
+                            .small()
+                            .color(theme.muted),
+                    );
+                    ui.add_space(4.0);
+                    if ui.button(self.t("重新查找")).clicked() {
+                        actions.push(UiAction::RefreshWindows);
+                    }
+                    debug_assert!(
+                        ui.min_rect().bottom() <= ui.max_rect().bottom() + 0.5,
+                        "empty window picker content exceeded its popup"
+                    );
                     return;
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("window-picker-scroll")
-                    .max_height(popup_height)
+                    .max_height((popup_height - WINDOW_PICKER_CHROME_HEIGHT).max(31.0))
                     .show(ui, |ui| {
                         ui.columns(columns, |column_uis| {
                             for (column_index, column_ui) in column_uis.iter_mut().enumerate() {
@@ -353,17 +398,31 @@ impl MapperUi {
                                     continue;
                                 }
                                 for window in &view.windows[start..end] {
-                                    let button = egui::Button::new(&window.display)
-                                        .selected(
-                                            view.selected_process_id == Some(window.process_id),
+                                    let selected =
+                                        view.selected_process_id == Some(window.process_id);
+                                    let label = if selected {
+                                        format!("✓  {}", window.display)
+                                    } else {
+                                        format!("　  {}", window.display)
+                                    };
+                                    let tooltip = if window.native_title == window.display {
+                                        window.display.clone()
+                                    } else {
+                                        format!(
+                                            "{}\n{}：{}",
+                                            window.display,
+                                            self.t("窗口标题"),
+                                            window.native_title
                                         )
-                                        .truncate();
+                                    };
+                                    let button =
+                                        egui::Button::new(label).selected(selected).truncate();
                                     let item = column_ui
                                         .add_sized(
                                             [column_ui.available_width(), row_height],
                                             button,
                                         )
-                                        .on_hover_text(&window.display);
+                                        .on_hover_text(tooltip);
                                     if item.clicked() {
                                         selected_process = Some(window.process_id);
                                     }
@@ -371,7 +430,18 @@ impl MapperUi {
                             }
                         });
                     });
+                debug_assert!(
+                    ui.min_rect().bottom() <= ui.max_rect().bottom() + 0.5,
+                    "window picker content exceeded its popup"
+                );
             });
+        if let Some(response) = &response {
+            debug_assert!(
+                content.contains_rect(response.response.rect),
+                "window picker must stay inside the viewport: picker={:?}, viewport={content:?}",
+                response.response.rect
+            );
+        }
 
         if let Some(process_id) = selected_process {
             actions.push(UiAction::SelectWindow(process_id));
@@ -444,6 +514,8 @@ impl MapperUi {
         if ctx.input(|input| input.key_pressed(Key::Escape)) {
             if self.modal.is_some() {
                 self.modal = None;
+            } else if self.compact_legend_open {
+                self.compact_legend_open = false;
             } else if view.selected_cell.is_some() {
                 actions.push(UiAction::CancelNavigation);
             }
@@ -456,11 +528,21 @@ impl MapperUi {
         view: &ViewModel,
         theme: &Theme,
         actions: &mut Vec<UiAction>,
+        compact: bool,
     ) {
-        egui::Panel::top("top-bar")
-            .exact_size(58.0)
-            .frame(egui::Frame::new().fill(theme.surface).inner_margin(10.0))
+        let root_rect = ui.max_rect();
+        let top_panel = egui::Panel::top("top-bar")
+            .exact_size(if compact { 84.0 } else { 58.0 })
+            .frame(
+                egui::Frame::new()
+                    .fill(theme.surface)
+                    .inner_margin(if compact { 8.0 } else { 10.0 }),
+            )
             .show(ui, |ui| {
+                if compact {
+                    self.compact_top_bar_content(ui, view, theme, actions);
+                    return;
+                }
                 ui.horizontal_centered(|ui| {
                     ui.label(
                         RichText::new(self.t("黑魔丸地图助手"))
@@ -470,28 +552,23 @@ impl MapperUi {
                     );
                     ui.separator();
 
-                    let selected_text = view
-                        .selected_process_id
-                        .and_then(|pid| {
-                            view.windows
-                                .iter()
-                                .find(|window| window.process_id == pid)
-                                .map(|window| window.display.clone())
-                        })
-                        .unwrap_or_else(|| self.t("选择游戏窗口"));
+                    let selected_text = self.selected_window_text(view);
+                    let selector_text = self.window_selector_text(view, &selected_text);
                     let window_button = ui.add_enabled(
                         !view.detection_running,
-                        egui::Button::new(format!("{selected_text} ▾"))
+                        egui::Button::new(selector_text)
                             .truncate()
-                            .min_size(vec2(240.0, 30.0)),
+                            .selected(self.window_picker_open)
+                            .min_size(vec2(260.0, 30.0)),
                     );
                     if window_button.clicked() {
                         self.window_picker_open = !self.window_picker_open;
                         self.window_picker_anchor = Some(window_button.rect);
                     }
+                    let window_button = window_button
+                        .on_hover_text(self.window_selector_hover(view, &selected_text));
                     if view.detection_running {
                         self.window_picker_open = false;
-                        window_button.on_hover_text(self.t("停止检测后才能切换游戏窗口"));
                     } else if self.window_picker_open {
                         self.window_picker_anchor = Some(window_button.rect);
                     }
@@ -543,13 +620,13 @@ impl MapperUi {
                         }
 
                         if view.detection_running {
-                            if ui.button(self.t("■ 停止")).clicked() {
+                            if ui.button(self.t("■ 停止读取")).clicked() {
                                 actions.push(UiAction::Stop);
                             }
                         } else {
                             let enabled = view.selected_process_id.is_some();
                             if ui
-                                .add_enabled(enabled, egui::Button::new(self.t("▶ 开始")))
+                                .add_enabled(enabled, egui::Button::new(self.t("▶ 开始读取")))
                                 .clicked()
                             {
                                 if let Some(pid) = view.selected_process_id {
@@ -560,6 +637,176 @@ impl MapperUi {
                     });
                 });
             });
+        debug_assert!(
+            top_panel.response.rect.top() >= root_rect.top() - 0.5
+                && top_panel.response.rect.bottom() <= root_rect.bottom() + 0.5,
+            "top bar must stay inside the root viewport: bar={:?}, root={root_rect:?}",
+            top_panel.response.rect
+        );
+    }
+
+    fn compact_top_bar_content(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &ViewModel,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+    ) {
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 28.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new(self.t("黑魔丸地图助手"))
+                        .strong()
+                        .size(17.0)
+                        .color(theme.accent),
+                );
+                let (dot, color) = match &view.connection {
+                    ConnectionStatus::Online => ("●", theme.clue),
+                    ConnectionStatus::WaitingForLogin => ("◌", theme.selection),
+                    ConnectionStatus::Stopped => ("○", theme.muted),
+                    ConnectionStatus::Error(_) => ("!", theme.route_unknown),
+                };
+                ui.label(RichText::new(dot).color(color).strong());
+                ui.label(view.status_text());
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("⚙").on_hover_text(self.t("设置")).clicked() {
+                        self.settings_dir = view.cg_dir.clone().unwrap_or_default();
+                        self.modal = Some(Modal::Settings);
+                    }
+                    let theme_toggle_hint = if view.dark_mode {
+                        self.t("当前为夜间模式，点击切换日间模式")
+                    } else {
+                        self.t("当前为日间模式，点击切换夜间模式")
+                    };
+                    if theme_toggle_button(ui, theme, view.dark_mode)
+                        .on_hover_text(theme_toggle_hint)
+                        .clicked()
+                    {
+                        actions.push(UiAction::SetDarkMode(!view.dark_mode));
+                    }
+                    if ui.selectable_label(view.top_most, self.t("置顶")).clicked() {
+                        actions.push(UiAction::SetTopMost(!view.top_most));
+                    }
+                    if view.detection_running {
+                        if ui.button(self.t("■ 停止读取")).clicked() {
+                            actions.push(UiAction::Stop);
+                        }
+                    } else if ui
+                        .add_enabled(
+                            view.selected_process_id.is_some(),
+                            egui::Button::new(self.t("▶ 开始读取")),
+                        )
+                        .clicked()
+                    {
+                        if let Some(pid) = view.selected_process_id {
+                            actions.push(UiAction::Start(pid));
+                        }
+                    }
+                });
+            },
+        );
+        ui.add_space(5.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .button(match view.chinese_script {
+                    ChineseScript::Traditional => "地圖庫",
+                    ChineseScript::Simplified => "地图库",
+                })
+                .on_hover_text(self.t("不需要开始游戏即可查看固定地图"))
+                .clicked()
+            {
+                actions.push(UiAction::OpenLibrary);
+            }
+            if ui
+                .selectable_label(view.gathering.open, self.t("采集"))
+                .on_hover_text(self.t("按技能和等级查找采集物"))
+                .clicked()
+            {
+                actions.push(UiAction::SetGatheringOpen(!view.gathering.open));
+                self.show_right = true;
+            }
+            let info_selected = self.show_right;
+            if ui
+                .selectable_label(info_selected, self.t("标记"))
+                .on_hover_text(self.t("楼梯、传送点、NPC 与玩家标注"))
+                .clicked()
+            {
+                self.show_right = !info_selected;
+            }
+
+            let selected_text = self.selected_window_text(view);
+            let selector_text = self.window_selector_text(view, &selected_text);
+            let chooser_width = ui.available_width().max(120.0);
+            let window_button = ui.add_enabled(
+                !view.detection_running,
+                egui::Button::new(selector_text)
+                    .truncate()
+                    .selected(self.window_picker_open)
+                    .min_size(vec2(chooser_width, 30.0)),
+            );
+            if window_button.clicked() {
+                self.window_picker_open = !self.window_picker_open;
+                self.window_picker_anchor = Some(window_button.rect);
+            }
+            let window_button =
+                window_button.on_hover_text(self.window_selector_hover(view, &selected_text));
+            if view.detection_running {
+                self.window_picker_open = false;
+            } else if self.window_picker_open {
+                self.window_picker_anchor = Some(window_button.rect);
+            }
+        });
+    }
+
+    fn selected_window_text(&self, view: &ViewModel) -> String {
+        view.selected_process_id
+            .and_then(|pid| {
+                view.windows
+                    .iter()
+                    .find(|window| window.process_id == pid)
+                    .map(|window| window.display.clone())
+            })
+            .unwrap_or_else(|| {
+                if view.windows.is_empty() {
+                    self.t("未发现游戏")
+                } else {
+                    self.t("请选择游戏窗口")
+                }
+            })
+    }
+
+    fn window_selector_text(&self, view: &ViewModel, selected_text: &str) -> String {
+        if view.detection_running {
+            format!(
+                "{}：{} · {selected_text}",
+                self.t("游戏窗口"),
+                self.t("停止后可切换")
+            )
+        } else {
+            format!("{}：{selected_text}  ▾", self.t("游戏窗口"))
+        }
+    }
+
+    fn window_selector_hover(&self, view: &ViewModel, selected_text: &str) -> String {
+        if view.detection_running {
+            return self.t("正在读取，停止读取后可切换游戏窗口");
+        }
+        let selected = view
+            .selected_process_id
+            .and_then(|pid| view.windows.iter().find(|window| window.process_id == pid));
+        match selected {
+            Some(window) if window.native_title != selected_text => format!(
+                "{}\n{}",
+                self.t("点击切换要读取的游戏窗口"),
+                window.native_title
+            ),
+            Some(_) => self.t("点击切换要读取的游戏窗口"),
+            None if view.windows.is_empty() => self.t("未发现 BlueCG 游戏窗口，点击可重新查找"),
+            None => self.t("点击选择要读取的游戏窗口"),
+        }
     }
 
     fn left_side(
@@ -640,32 +887,33 @@ impl MapperUi {
             });
     }
 
-    fn right_bottom(
+    fn compact_right_drawer(
         &mut self,
         root_ui: &mut egui::Ui,
         view: &ViewModel,
         theme: &Theme,
         actions: &mut Vec<UiAction>,
     ) {
-        egui::Panel::bottom("right-drawer")
-            .exact_size(180.0)
+        let drawer_width = compact_drawer_width(root_ui.ctx().content_rect().width());
+        let root_rect = root_ui.max_rect();
+        let drawer = egui::Panel::right("compact-right-drawer")
+            .exact_size(drawer_width)
+            .resizable(false)
             .frame(egui::Frame::new().fill(theme.panel).inner_margin(10.0))
             .show(root_ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(self.t("地图信息")).strong());
-                    if ui
-                        .button(self.t(if self.show_right { "收起" } else { "展开" }))
-                        .clicked()
-                    {
-                        self.show_right = !self.show_right;
-                    }
-                });
-                if self.show_right {
-                    egui::ScrollArea::both().show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("compact-drawer-scroll-info")
+                    .max_height(ui.available_height().max(1.0))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                         self.right_content(ui, view, theme, actions);
                     });
-                }
             });
+        debug_assert!(
+            root_rect.contains_rect(drawer.response.rect),
+            "compact drawer must stay inside the root viewport: drawer={:?}, root={root_rect:?}",
+            drawer.response.rect
+        );
     }
 
     fn right_content(
@@ -829,7 +1077,7 @@ impl MapperUi {
         entries.retain(|entry| matches_right_filter(entry, &self.right_filter));
         sort_right_entries(&mut entries, view.player);
 
-        let list_height = (ui.available_height() - 120.0).max(160.0);
+        let list_height = (ui.available_height() - 76.0).max(80.0);
         egui::ScrollArea::vertical()
             .max_height(list_height)
             .auto_shrink([false, false])
@@ -958,7 +1206,7 @@ impl MapperUi {
         });
         let has_entries = !entries.is_empty();
 
-        let list_height = (ui.available_height() - 70.0).max(180.0);
+        let list_height = (ui.available_height() - 70.0).max(80.0);
         egui::ScrollArea::vertical()
             .max_height(list_height)
             .auto_shrink([false, false])
@@ -1118,12 +1366,190 @@ impl MapperUi {
         }
     }
 
+    fn compact_map_tools_overlay(
+        &mut self,
+        ctx: &egui::Context,
+        canvas: Rect,
+        view: &ViewModel,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+        legend_obstacle: Rect,
+    ) -> (Rect, Option<Rect>) {
+        let dock_left = (canvas.center().x - COMPACT_MAP_DOCK_WIDTH * 0.5).max(canvas.left() + 8.0);
+        let dock_area = egui::Area::new(Id::new("compact-map-tools"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(
+                dock_left,
+                canvas.bottom() - 8.0 - COMPACT_MAP_DOCK_HEIGHT,
+            ))
+            .show(ctx, |ui| {
+                let dock = egui::Frame::new()
+                    .fill(theme.surface)
+                    .stroke(Stroke::new(1.0, theme.muted.gamma_multiply(0.45)))
+                    .corner_radius(11.0)
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 2],
+                        blur: 10,
+                        spread: 0,
+                        color: Color32::from_black_alpha(38),
+                    })
+                    .inner_margin(egui::Margin::symmetric(6, 4))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                        ui.spacing_mut().button_padding = vec2(7.0, 4.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button(self.t("坐标 Ctrl+Q"))
+                                .on_hover_text(self.t("按坐标定位并导航（Ctrl+Q）"))
+                                .clicked()
+                            {
+                                self.coordinate_input.clear();
+                                self.coordinate_error = None;
+                                self.modal = Some(Modal::Coordinate);
+                            }
+                            ui.separator();
+                            if ui
+                                .add(egui::Button::new(self.t("NPC")).selected(view.npc_visible))
+                                .on_hover_text(self.t("显示或隐藏附近 NPC"))
+                                .clicked()
+                            {
+                                actions.push(UiAction::SetNpcVisible(!view.npc_visible));
+                            }
+                            if ui
+                                .add(egui::Button::new(self.t("跟随")).selected(view.follow_player))
+                                .on_hover_text(self.t("地图自动跟随角色位置"))
+                                .clicked()
+                            {
+                                actions.push(UiAction::SetFollow(!view.follow_player));
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(self.t("楼梯")).selected(view.stair_guidance),
+                                )
+                                .on_hover_text(
+                                    self.t("靠近时显示楼梯、洞口和传送点的方向、距离与导航提示"),
+                                )
+                                .clicked()
+                            {
+                                actions.push(UiAction::SetStairGuidance(!view.stair_guidance));
+                            }
+                            ui.separator();
+                            if ui
+                                .add(
+                                    egui::Button::new(self.t("图例"))
+                                        .selected(self.compact_legend_open),
+                                )
+                                .on_hover_text(self.t("查看或隐藏地图图例"))
+                                .clicked()
+                            {
+                                self.compact_legend_open = !self.compact_legend_open;
+                            }
+                        });
+                    });
+                dock.inner
+            });
+        let dock_rect = ctx
+            .memory(|memory| memory.area_rect(Id::new("compact-map-tools")))
+            .unwrap_or(dock_area.response.rect);
+        if dock_rect.left() > canvas.left() {
+            debug_assert!(
+                canvas.contains_rect(dock_rect),
+                "compact map tools must stay inside the map: dock={dock_rect:?}, canvas={canvas:?}"
+            );
+        }
+
+        let mut legend_rect = None;
+        if self.compact_legend_open {
+            let popup_width = COMPACT_MAP_LEGEND_WIDTH.min(canvas.width() - 16.0);
+            let popup_left = (canvas.right() - 8.0 - popup_width).max(canvas.left() + 8.0);
+            let mut popup_top = canvas.top() + 8.0;
+            if legend_obstacle != Rect::NOTHING
+                && popup_left < legend_obstacle.right() + 8.0
+                && popup_top < legend_obstacle.bottom() + 8.0
+            {
+                popup_top = legend_obstacle.bottom() + 8.0;
+            }
+            let legend_area = egui::Area::new(Id::new("compact-map-legend"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(pos2(popup_left, popup_top))
+                .show(ctx, |ui| {
+                    let popup = egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(
+                            theme.panel.r(),
+                            theme.panel.g(),
+                            theme.panel.b(),
+                            210,
+                        ))
+                        .stroke(Stroke::new(
+                            1.0,
+                            Color32::from_rgba_unmultiplied(
+                                theme.muted.r(),
+                                theme.muted.g(),
+                                theme.muted.b(),
+                                110,
+                            ),
+                        ))
+                        .corner_radius(9.0)
+                        .shadow(egui::epaint::Shadow {
+                            offset: [0, 2],
+                            blur: 8,
+                            spread: 0,
+                            color: Color32::from_black_alpha(28),
+                        })
+                        .inner_margin(8.0)
+                        .show(ui, |ui| {
+                            ui.set_width(popup_width - 16.0);
+                            let entries = [
+                                (self.t("可通行"), theme.walkable),
+                                (self.t("不可通行"), theme.wall),
+                                (self.t("墙体内部"), theme.wall_interior),
+                                (self.t("未探索"), theme.unexplored),
+                                (self.t("楼梯 / 出口"), theme.selection),
+                                (self.t("传送点"), theme.teleport),
+                                (self.t("NPC"), theme.npc),
+                                (self.t("道具坐标"), theme.clue),
+                            ];
+                            ui.columns(3, |columns| {
+                                for (index, (label, color)) in entries.into_iter().enumerate() {
+                                    compact_legend_row(&mut columns[index % 3], &label, color);
+                                }
+                            });
+                        });
+                    popup.inner
+                });
+            let popup_rect = ctx
+                .memory(|memory| memory.area_rect(Id::new("compact-map-legend")))
+                .unwrap_or(legend_area.response.rect);
+            legend_rect = Some(popup_rect);
+            if popup_rect.left() > canvas.left() {
+                debug_assert!(
+                    canvas.contains_rect(popup_rect),
+                    "map legend must stay inside the map: legend={popup_rect:?}, canvas={canvas:?}"
+                );
+            }
+            let pointer = ctx.input(|input| {
+                input
+                    .pointer
+                    .any_click()
+                    .then(|| input.pointer.interact_pos())
+                    .flatten()
+            });
+            if pointer.is_some_and(|pointer| {
+                !popup_rect.contains(pointer) && !dock_rect.contains(pointer)
+            }) {
+                self.compact_legend_open = false;
+            }
+        }
+        (dock_rect, legend_rect)
+    }
+
     fn central_map(
         &mut self,
         root_ui: &mut egui::Ui,
         view: &ViewModel,
         theme: &Theme,
         actions: &mut Vec<UiAction>,
+        compact: bool,
     ) {
         let ctx = root_ui.ctx().clone();
         egui::CentralPanel::default()
@@ -1162,17 +1588,29 @@ impl MapperUi {
                 }
                 let available = ui.available_size();
                 let (canvas, response) = ui.allocate_exact_size(
-                    available.max(vec2(320.0, 240.0)),
+                    available.max(vec2(240.0, 160.0)),
                     Sense::click_and_drag(),
                 );
                 let painter = ui.painter_at(canvas);
                 let Some(scene) = view.scene.as_ref() else {
+                    if compact {
+                        let _ = self.compact_map_tools_overlay(
+                            &ctx,
+                            canvas,
+                            view,
+                            theme,
+                            actions,
+                            Rect::NOTHING,
+                        );
+                    }
                     painter.rect_filled(canvas, 10.0, theme.panel);
                     painter.text(
                         canvas.center(),
                         Align2::CENTER_CENTER,
                         match &view.connection {
-                            ConnectionStatus::Stopped => self.t("选择游戏窗口并点击“开始”"),
+                            ConnectionStatus::Stopped => {
+                                self.t("选择要读取的游戏窗口，再点击“开始读取”")
+                            }
                             ConnectionStatus::WaitingForLogin => self.t("等待角色登入…"),
                             ConnectionStatus::Error(message) => message.clone(),
                             ConnectionStatus::Online => self.t("正在读取地图…"),
@@ -1197,6 +1635,11 @@ impl MapperUi {
                     &badge_label,
                     badge_name,
                 );
+                let (dock_rect, legend_rect) = if compact {
+                    self.compact_map_tools_overlay(&ctx, canvas, view, theme, actions, badge_rect)
+                } else {
+                    (Rect::NOTHING, None)
+                };
                 self.ensure_texture(&ctx, scene);
                 let nearby_guidance = if view.stair_guidance {
                     nearby_exit_guidance(view.player, &scene.stairs, &scene.teleports).filter(
@@ -1223,20 +1666,39 @@ impl MapperUi {
                     nearby_guidance.map_or(0, |guidance| guidance.distance)
                 };
                 let guidance_rect = nearby_guidance.map(|_| {
-                    let width = (canvas.width() - 24.0).clamp(260.0, 460.0);
-                    let default_top = canvas.top() + 8.0;
-                    let badge_overlaps = canvas.center().x - width * 0.5 < badge_rect.right() + 8.0
-                        && default_top < badge_rect.bottom() + 8.0;
-                    let top = if badge_overlaps {
-                        badge_rect.bottom() + 8.0
+                    let width = guidance_banner_width(canvas.width());
+                    let top = if compact {
+                        (canvas.bottom()
+                            - 8.0
+                            - COMPACT_MAP_DOCK_HEIGHT
+                            - 8.0
+                            - 40.0)
+                            .max(canvas.top() + 8.0)
                     } else {
-                        default_top
+                        let default_top = canvas.top() + 8.0;
+                        let badge_overlaps =
+                            canvas.center().x - width * 0.5 < badge_rect.right() + 8.0
+                                && default_top < badge_rect.bottom() + 8.0;
+                        if badge_overlaps {
+                            badge_rect.bottom() + 8.0
+                        } else {
+                            default_top
+                        }
                     };
                     Rect::from_min_size(
                         pos2(canvas.center().x - width * 0.5, top),
                         vec2(width, 40.0),
                     )
                 });
+                if compact {
+                    if let Some(rect) = guidance_rect {
+                        let dock_top = canvas.bottom() - 8.0 - COMPACT_MAP_DOCK_HEIGHT;
+                        debug_assert!(
+                            rect.bottom() <= dock_top - 8.0 + 0.5,
+                            "compact guidance must sit above the tools dock: guidance={rect:?}, dock_top={dock_top}"
+                        );
+                    }
+                }
                 let pointer_on_guidance = guidance_rect.is_some_and(|rect| {
                     response
                         .hover_pos()
@@ -1245,7 +1707,12 @@ impl MapperUi {
                 let pointer_on_map_name = response
                     .hover_pos()
                     .is_some_and(|pointer| badge_rect.contains(pointer));
-                let pointer_on_map_chrome = pointer_on_guidance || pointer_on_map_name;
+                let pointer_on_map_chrome = pointer_on_guidance
+                    || pointer_on_map_name
+                    || response.hover_pos().is_some_and(|pointer| {
+                        dock_rect.contains(pointer)
+                            || legend_rect.is_some_and(|rect| rect.contains(pointer))
+                    });
                 if pointer_on_guidance && !guidance_is_route {
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -1650,11 +2117,54 @@ impl MapperUi {
         view: &ViewModel,
         theme: &Theme,
         actions: &mut Vec<UiAction>,
+        compact: bool,
     ) {
-        egui::Panel::bottom("bottom-status")
+        let root_rect = root_ui.max_rect();
+        let bottom_panel = egui::Panel::bottom("bottom-status")
             .exact_size(42.0)
-            .frame(egui::Frame::new().fill(theme.surface).inner_margin(9.0))
+            .frame(egui::Frame::new().fill(theme.surface).inner_margin(6.0))
             .show(root_ui, |ui| {
+                if compact {
+                    ui.horizontal_centered(|ui| {
+                        if let Some(error) = &view.status_error {
+                            let reserved = if view.route.is_some() { 360.0 } else { 248.0 };
+                            let error_width = (ui.available_width() - reserved).max(80.0);
+                            ui.add_sized(
+                                [error_width, 20.0],
+                                egui::Label::new(
+                                    RichText::new(error).small().color(theme.route_unknown),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(error);
+                        } else {
+                            let position = if let Some(player) = view.player {
+                                ui.label(self.t(&format!("角色位置 {}", format_cell(player))))
+                            } else {
+                                ui.label(RichText::new(self.t("角色位置 --")).color(theme.muted))
+                            };
+                            if let Some(path) = &view.map_path {
+                                position.on_hover_text(path);
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(self.t("关于")).clicked() {
+                                self.modal = Some(Modal::About);
+                            }
+                            if ui.button(self.t("支持作者")).clicked() {
+                                self.modal = Some(Modal::Support);
+                            }
+                            if ui.button(self.t("使用说明")).clicked() {
+                                self.modal = Some(Modal::Guide);
+                            }
+                            if view.route.is_some() && ui.button(self.t("取消导航 Esc")).clicked()
+                            {
+                                actions.push(UiAction::CancelNavigation);
+                            }
+                        });
+                    });
+                    return;
+                }
                 ui.horizontal(|ui| {
                     if let Some(player) = view.player {
                         ui.label(self.t(&format!("角色位置 {}", format_cell(player))));
@@ -1684,12 +2194,22 @@ impl MapperUi {
                     ui.label(RichText::new(error).small().color(theme.route_unknown));
                 }
             });
+        debug_assert!(
+            bottom_panel.response.rect.top() >= root_rect.top() - 0.5
+                && bottom_panel.response.rect.bottom() <= root_rect.bottom() + 0.5,
+            "bottom bar must stay inside the root viewport: bar={:?}, root={root_rect:?}",
+            bottom_panel.response.rect
+        );
     }
 
     fn modals(&mut self, ctx: &egui::Context, view: &ViewModel, actions: &mut Vec<UiAction>) {
         let Some(modal) = self.modal else {
             return;
         };
+        if modal == Modal::Coordinate {
+            self.coordinate_popup(ctx, view, actions);
+            return;
+        }
         let mut open = true;
         let title = self.t(match modal {
             Modal::Coordinate => "坐标定位",
@@ -1698,19 +2218,33 @@ impl MapperUi {
             Modal::Support => "支持作者",
             Modal::Settings => "设置",
         });
+        let content_rect = ctx.content_rect();
+        let preferred_width: f32 = if modal == Modal::Guide { 560.0 } else { 430.0 };
+        let modal_width = preferred_width.min((content_rect.width() - 40.0).max(280.0));
+        let scroll_height = (content_rect.height() - 104.0).max(140.0);
         egui::Window::new(title)
             .id(Id::new("heimowan-modal"))
             .collapsible(false)
             .resizable(modal == Modal::Guide)
-            .default_width(if modal == Modal::Guide { 560.0 } else { 430.0 })
+            .default_width(modal_width)
+            .min_width(modal_width)
+            .max_width(modal_width)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
-            .show(ctx, |ui| match modal {
-                Modal::Coordinate => self.coordinate_modal(ui, view, actions),
-                Modal::Guide => self.guide_modal(ui),
-                Modal::About => self.about_modal(ui),
-                Modal::Support => self.support_modal(ui),
-                Modal::Settings => self.settings_modal(ui, view, actions),
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("heimowan-modal-scroll")
+                    .max_height(scroll_height)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| match modal {
+                        Modal::Coordinate => {
+                            unreachable!("coordinate uses its dedicated compact popup")
+                        }
+                        Modal::Guide => self.guide_modal(ui),
+                        Modal::About => self.about_modal(ui),
+                        Modal::Support => self.support_modal(ui),
+                        Modal::Settings => self.settings_modal(ui, view, actions),
+                    });
             });
         if !open {
             self.modal = None;
@@ -1720,36 +2254,89 @@ impl MapperUi {
         }
     }
 
-    fn coordinate_modal(
+    fn coordinate_popup(
         &mut self,
-        ui: &mut egui::Ui,
+        ctx: &egui::Context,
         view: &ViewModel,
         actions: &mut Vec<UiAction>,
     ) {
-        ui.label(
-            self.t("输入坐标，或直接粘贴一段攻略。支持“123 123”“123,123”“123，123”及全角数字。"),
-        );
-        let coordinate_hint = self.t("例如：与谷口守卫(561,387)说话");
-        let response = ui.add(
-            egui::TextEdit::singleline(&mut self.coordinate_input)
-                .hint_text(coordinate_hint)
-                .desired_width(f32::INFINITY),
-        );
-        response.request_focus();
-        if let Some(error) = &self.coordinate_error {
-            ui.colored_label(ui.visuals().error_fg_color, self.t(error));
+        let content_rect = ctx.content_rect();
+        let popup_width = 400.0_f32.min((content_rect.width() - 40.0).max(300.0));
+        let accent = ctx.style_of(ctx.theme()).visuals.selection.stroke.color;
+        let mut close = false;
+        let coordinate_hint = self.t("输入坐标或粘贴攻略，如 561,387");
+        let supported_formats = self.t("支持 561 387、561,387、561，387 及全角数字");
+        egui::Window::new(self.t("坐标定位"))
+            .id(Id::new("heimowan-coordinate-popup"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(popup_width)
+            .min_width(popup_width)
+            .max_width(popup_width)
+            .frame(
+                egui::Frame::new()
+                    .fill(ctx.style_of(ctx.theme()).visuals.window_fill)
+                    .stroke(Stroke::new(1.0, accent.gamma_multiply(0.55)))
+                    .corner_radius(12.0)
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 3],
+                        blur: 14,
+                        spread: 0,
+                        color: Color32::from_black_alpha(48),
+                    })
+                    .inner_margin(14.0),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(self.t("坐标定位")).strong().size(16.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button("✕")
+                            .on_hover_text(self.t("关闭 Esc"))
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                let submit = ui
+                    .horizontal(|ui| {
+                        let button_width = 58.0;
+                        let input_width =
+                            (ui.available_width() - button_width - ui.spacing().item_spacing.x)
+                                .max(180.0);
+                        let response = ui.add_sized(
+                            [input_width, 30.0],
+                            egui::TextEdit::singleline(&mut self.coordinate_input)
+                                .hint_text(coordinate_hint)
+                                .vertical_align(egui::Align::Center),
+                        );
+                        response.on_hover_text(supported_formats).request_focus();
+                        ui.add_sized(
+                            [button_width, 30.0],
+                            egui::Button::new(
+                                RichText::new(self.t("前往")).strong().color(Color32::WHITE),
+                            )
+                            .fill(accent),
+                        )
+                        .clicked()
+                    })
+                    .inner;
+                if let Some(error) = &self.coordinate_error {
+                    ui.add_space(4.0);
+                    ui.colored_label(ui.visuals().error_fg_color, self.t(error));
+                }
+                if submit || ui.input(|input| input.key_pressed(Key::Enter)) {
+                    self.confirm_coordinate(view, actions);
+                }
+            });
+        if close {
+            self.modal = None;
         }
-        ui.add_space(8.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button(self.t("取消")).clicked() {
-                self.modal = None;
-            }
-            if ui.button(self.t("确定")).clicked()
-                || ui.input(|input| input.key_pressed(Key::Enter))
-            {
-                self.confirm_coordinate(view, actions);
-            }
-        });
     }
 
     fn confirm_coordinate(&mut self, view: &ViewModel, actions: &mut Vec<UiAction>) {
@@ -1793,7 +2380,7 @@ impl MapperUi {
         });
         ui.separator();
         let text = match self.guide_section {
-            0 => "1. 打开右上角“设置”，点击“选择文件夹…”，手动选择包含 bluecg.exe 和 map 文件夹的 BlueCG 根目录。\n2. 在顶部选择游戏窗口，点击“开始”。\n3. 程序只读运行中的地图与实体数据，不会操作角色。\n4. 首次进入地图时直接显示角色周围区域，走过后会补全已探明区域。",
+            0 => "1. 打开右上角“设置”，点击“选择文件夹…”，手动选择包含 bluecg.exe 和 map 文件夹的 BlueCG 根目录。\n2. 在顶部“游戏窗口”下拉框中选择要读取的角色，再点击“开始读取”。\n3. 程序只读运行中的地图与实体数据，不会操作角色。\n4. 首次进入地图时直接显示角色周围区域，走过后会补全已探明区域。",
             1 => "• 双击地图任意格，或点击“坐标定位”（Ctrl+Q）。\n• 坐标框也能直接粘贴“NPC(561,387)说话”这类攻略片段。\n• 优先在已探明通路中选择实际距离最近的路线；只有无已探明通路时才穿越未知区域，并整条显示为红色虚线。\n• 勾选左侧“楼梯方向提示”后，靠近楼梯、洞口、传送石或传送点时会显示粗方向箭头、剩余格数和高亮圈；点击提示条可直接导航。关闭它不会影响出口、楼梯标记和原有寻路。\n• 按 Esc 取消当前导航。",
             2 => "• “地图库”会在独立窗口打开，不需要开始检测，也不会停止实时地图。可按名称、别名、编号或采集物搜索固定地图。\n• 顶部“采集”会把右侧列表切到采集资料。选择技能、等级和物品后可查看各位置；当前地图的精确坐标可以双击导航。\n• 跨地图或“附近”“全域”等模糊位置只作说明。设置中的“显示采集坐标”控制地图上的图标。",
             3 => "• 勾选“显示 NPC”后，运行时 map_unit 实体表中的 NPC 会以青色圆点显示。\n• 楼梯、传送点和道具坐标使用不同颜色与形状。\n• 右侧“全部”聚合所有坐标并按距角色从近到远排序，可搜索名称或坐标；再次选择同一项即可停止闪烁。",
@@ -1850,15 +2437,21 @@ impl MapperUi {
     fn settings_modal(&mut self, ui: &mut egui::Ui, view: &ViewModel, actions: &mut Vec<UiAction>) {
         ui.label(RichText::new(self.t("BlueCG 游戏目录")).strong());
         let directory_hint = self.t("请点击右侧按钮选择 BlueCG 文件夹");
+        let mut selected_directory = None;
         ui.horizontal(|ui| {
             let button_width = 128.0;
             let edit_width =
                 (ui.available_width() - button_width - ui.spacing().item_spacing.x).max(180.0);
-            ui.add(
+            let directory_response = ui.add(
                 egui::TextEdit::singleline(&mut self.settings_dir)
                     .hint_text(directory_hint)
                     .desired_width(edit_width),
             );
+            if directory_response.changed() && is_valid_game_directory(self.settings_dir.trim()) {
+                actions.push(UiAction::SetGameDirectory(
+                    self.settings_dir.trim().to_owned(),
+                ));
+            }
             if ui
                 .add_sized(
                     [button_width, ui.spacing().interact_size.y],
@@ -1873,15 +2466,40 @@ impl MapperUi {
                 }
                 if let Some(path) = dialog.pick_folder() {
                     self.settings_dir = path.display().to_string();
+                    selected_directory = Some(self.settings_dir.trim().to_owned());
                 }
             }
         });
+        if let Some(directory) = selected_directory {
+            actions.push(UiAction::SetGameDirectory(directory));
+        }
         ui.label(
             RichText::new(self.t(
                 "请选择包含 bluecg.exe 和 map 文件夹的 BlueCG 根目录；游戏目录需要在这里手动选择。",
             ))
             .small(),
         );
+        if self.settings_dir.trim().is_empty() {
+            ui.label(
+                RichText::new(self.t("尚未设置游戏目录。"))
+                    .small()
+                    .color(ui.visuals().weak_text_color()),
+            );
+        } else if is_valid_game_directory(self.settings_dir.trim()) {
+            ui.label(
+                RichText::new(self.t("目录有效，已立即应用并自动保存。"))
+                    .small()
+                    .color(ui.visuals().widgets.inactive.fg_stroke.color),
+            );
+        } else {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                RichText::new(self.t(
+                    "目录尚不完整：需要包含 bluecg.exe 和 map 文件夹。路径有效后会自动应用并保存；在此之前保留上次已保存的目录。",
+                ))
+                .small(),
+            );
+        }
         ui.label(
             RichText::new(self.t(
                 "设置优先保存在程序旁边，并镜像到 %APPDATA%\\HeimowanMap，便于不同版本目录继承偏好。",
@@ -1962,18 +2580,13 @@ impl MapperUi {
         ui.label(
             RichText::new(self.t("更新只替换程序，不会删除设置、标注或本机地图资料。")).small(),
         );
-        ui.add_space(8.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button(self.t("取消")).clicked() {
-                self.modal = None;
-            }
-            if ui.button(self.t("保存")).clicked() {
-                actions.push(UiAction::SetGameDirectory(
-                    self.settings_dir.trim().to_owned(),
-                ));
-                self.modal = None;
-            }
-        });
+        ui.add_space(4.0);
+        ui.separator();
+        ui.label(
+            RichText::new(self.t("所有设置都会在修改时立即生效并自动保存，关闭此窗口即可。"))
+                .small()
+                .color(ui.visuals().weak_text_color()),
+        );
     }
 }
 
@@ -1982,6 +2595,15 @@ fn legend_row(ui: &mut egui::Ui, label: &str, color: Color32) {
         let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
         ui.painter().rect_filled(rect, 3.0, color);
         ui.label(label);
+    });
+}
+
+fn compact_legend_row(ui: &mut egui::Ui, label: &str, color: Color32) {
+    ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+        ui.painter().rect_filled(rect, 2.0, color);
+        ui.label(RichText::new(label).small());
     });
 }
 
@@ -2327,6 +2949,26 @@ fn format_cell(cell: Cell) -> String {
     format!("({}, {})", cell.east, cell.south)
 }
 
+fn is_valid_game_directory(directory: &str) -> bool {
+    let path = std::path::Path::new(directory.trim());
+    !directory.trim().is_empty()
+        && path.is_dir()
+        && path.join("bluecg.exe").is_file()
+        && path.join("map").is_dir()
+}
+
+fn is_compact_layout(width: f32) -> bool {
+    width < COMPACT_BREAKPOINT
+}
+
+fn compact_drawer_width(width: f32) -> f32 {
+    (width * 0.36).clamp(COMPACT_DRAWER_MIN_WIDTH, COMPACT_DRAWER_MAX_WIDTH)
+}
+
+fn guidance_banner_width(canvas_width: f32) -> f32 {
+    (canvas_width - 16.0).clamp(80.0, 460.0)
+}
+
 fn window_picker_layout(
     window_count: usize,
     max_rows: usize,
@@ -2496,6 +3138,7 @@ fn point_label(view: &ViewModel, cell: Cell, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::view_model::{RouteView, WindowChoice};
 
     #[test]
     fn current_map_badge_wraps_within_a_narrow_canvas() {
@@ -2505,6 +3148,197 @@ mod tests {
         let size = current_map_badge_size(vec2(46.0, 13.0), vec2(134.0, 40.0), 320.0);
         assert_eq!(size, vec2(184.0, 75.0));
         assert!(12.0 + size.x <= 320.0 - 12.0);
+    }
+
+    #[test]
+    fn compact_layout_keeps_a_usable_map_and_bounded_drawer() {
+        assert!(is_compact_layout(DEFAULT_WINDOW_SIZE[0]));
+        assert!(is_compact_layout(900.0));
+        assert!(!is_compact_layout(COMPACT_BREAKPOINT));
+
+        let drawer = compact_drawer_width(DEFAULT_WINDOW_SIZE[0]);
+        let map_width = DEFAULT_WINDOW_SIZE[0] - drawer;
+        assert!((200.0..=256.0).contains(&drawer));
+        assert!(map_width >= 384.0);
+        assert_eq!(compact_drawer_width(520.0), COMPACT_DRAWER_MIN_WIDTH);
+        assert_eq!(compact_drawer_width(1000.0), COMPACT_DRAWER_MAX_WIDTH);
+    }
+
+    #[test]
+    fn window_selector_keeps_its_field_name_and_explains_locked_state() {
+        let mapper = MapperUi::default();
+        let mut view = ViewModel {
+            windows: vec![WindowChoice {
+                process_id: 42,
+                display: "露比 I · 小黑-A".to_owned(),
+                native_title: "BlueCG [露比 I] 小黑-A".to_owned(),
+            }],
+            selected_process_id: Some(42),
+            ..ViewModel::default()
+        };
+
+        let selected = mapper.selected_window_text(&view);
+        let normal = mapper.window_selector_text(&view, &selected);
+        assert_eq!(selected, "露比 I · 小黑-A");
+        assert!(normal.contains(&mapper.t("游戏窗口")));
+        assert!(normal.contains(&selected));
+        assert!(normal.contains('▾'));
+
+        view.detection_running = true;
+        let locked = mapper.window_selector_text(&view, &selected);
+        assert!(locked.contains(&mapper.t("游戏窗口")));
+        assert!(locked.contains(&mapper.t("停止后可切换")));
+        assert!(!locked.contains('▾'));
+        assert!(mapper
+            .window_selector_hover(&view, &selected)
+            .contains(&mapper.t("停止读取后可切换")));
+
+        view.detection_running = false;
+        view.windows.clear();
+        view.selected_process_id = None;
+        assert_eq!(mapper.selected_window_text(&view), mapper.t("未发现游戏"));
+        assert!(mapper
+            .window_selector_hover(&view, &mapper.selected_window_text(&view))
+            .contains(&mapper.t("重新查找")));
+    }
+
+    #[test]
+    fn compact_panels_stay_anchored_after_repeated_layout_frames() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                vec2(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1]),
+            )),
+            ..Default::default()
+        };
+        let mut view = ViewModel::default();
+        let mut mapper = MapperUi::default();
+
+        for _ in 0..4 {
+            let _ = ctx.run_ui(input.clone(), |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+        }
+        mapper.modal = Some(Modal::Coordinate);
+        for _ in 0..2 {
+            let _ = ctx.run_ui(input.clone(), |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+        }
+        mapper.modal = None;
+        mapper.compact_legend_open = true;
+        for _ in 0..4 {
+            let _ = ctx.run_ui(input.clone(), |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+        }
+        mapper.compact_legend_open = false;
+        view.status_error = Some("连接失败：请检查游戏窗口权限".to_owned());
+        for _ in 0..4 {
+            let _ = ctx.run_ui(input.clone(), |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+        }
+
+        let wide_input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 760.0))),
+            ..Default::default()
+        };
+        view.status_error = None;
+        for _ in 0..4 {
+            let _ = ctx.run_ui(wide_input.clone(), |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+        }
+
+        let map = cg_map::MapData {
+            width: 8,
+            height: 8,
+            ground: vec![0; 64],
+            objects: vec![0; 64],
+            flags: vec![0; 64],
+        };
+        let route = RouteView {
+            path: vec![Cell::new(1, 1), Cell::new(4, 4), Cell::new(5, 5)],
+            target: Cell::new(5, 5),
+            uses_unknown: false,
+            approximate: false,
+        };
+        view.scene = Some(Arc::new(MapScene {
+            revision: 1,
+            key: "map/0/test.dat".to_owned(),
+            pixels: Arc::new(cg_map::MapPixels {
+                width: 8,
+                height: 8,
+                rgba: vec![220; 8 * 8 * 4],
+            }),
+            terrain: Arc::new(cg_map::TerrainMap::classify(
+                &map,
+                &cg_map::GraphicCatalog::new(),
+            )),
+            stairs: (0..20)
+                .map(|index| StairPoint {
+                    cell: Cell::new(index % 8, index / 8),
+                    kind: MarkerKind::StairUp,
+                })
+                .collect(),
+            teleports: vec![Cell::new(2, 2)],
+            npcs: vec![],
+            clues: vec![],
+            gathering: vec![],
+        }));
+        view.player = Some(Cell::new(1, 1));
+        view.route = Some(route);
+        view.map_name = "测试地图".to_owned();
+        view.connection = ConnectionStatus::Online;
+        view.stair_guidance = true;
+        mapper.compact_legend_open = false;
+        for _ in 0..4 {
+            let _ = ctx.run_ui(input.clone(), |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+        }
+        mapper.compact_legend_open = true;
+        for _ in 0..4 {
+            let _ = ctx.run_ui(input.clone(), |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+        }
+        mapper.compact_legend_open = false;
+
+        view.windows = (1..=8)
+            .map(|index| WindowChoice {
+                process_id: index,
+                display: format!("露比 {index} · 测试角色{index}"),
+                native_title: format!("BlueCG [露比 {index}] 测试角色{index}"),
+            })
+            .collect();
+        view.selected_process_id = Some(2);
+        mapper.window_picker_open = true;
+        mapper.window_picker_anchor = Some(Rect::from_min_size(pos2(8.0, 52.0), vec2(250.0, 30.0)));
+        for _ in 0..3 {
+            let _ = ctx.run_ui(input.clone(), |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+        }
+        mapper.window_picker_open = false;
+        view.windows.clear();
+        mapper.window_picker_open = true;
+        for _ in 0..3 {
+            let _ = ctx.run_ui(input.clone(), |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+        }
+        mapper.window_picker_open = false;
+    }
+
+    #[test]
+    fn guidance_banner_never_wider_than_a_narrow_map_canvas() {
+        assert_eq!(guidance_banner_width(816.0), 460.0);
+        assert_eq!(guidance_banner_width(400.0), 384.0);
+        assert_eq!(guidance_banner_width(240.0), 224.0);
+        assert!(guidance_banner_width(240.0) < 240.0);
     }
 
     #[test]

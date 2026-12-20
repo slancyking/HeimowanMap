@@ -8,6 +8,7 @@ mod map_source;
 mod runtime_log;
 mod update;
 
+use cg_ui::app::{DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE};
 use controller::AppController;
 use eframe::egui::{self, pos2, ViewportBuilder, ViewportCommand, WindowLevel};
 use eframe::{App, Renderer};
@@ -271,7 +272,7 @@ fn run_desktop(renderer: DesktopRenderer) -> DesktopRunOutcome {
     let initial_title = controller.window_title();
     let mut viewport = ViewportBuilder::default()
         .with_title(initial_title.clone())
-        .with_min_inner_size([920.0, 620.0]);
+        .with_min_inner_size(MIN_WINDOW_SIZE);
     log::info!(
         target: "heimowan_map::startup",
         "[启动] 解码内嵌窗口图标，标题={initial_title}"
@@ -284,7 +285,7 @@ fn run_desktop(renderer: DesktopRenderer) -> DesktopRunOutcome {
             .with_inner_size([bounds.width as f32, bounds.height as f32])
             .with_position(pos2(bounds.x as f32, bounds.y as f32));
     } else {
-        viewport = viewport.with_inner_size([1180.0, 760.0]);
+        viewport = viewport.with_inner_size(DEFAULT_WINDOW_SIZE);
     }
     log::info!(
         target: "heimowan_map::startup",

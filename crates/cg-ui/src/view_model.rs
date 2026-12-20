@@ -18,6 +18,7 @@ pub enum ConnectionStatus {
 pub struct WindowChoice {
     pub process_id: u32,
     pub display: String,
+    pub native_title: String,
 }
 
 #[derive(Clone, Debug)]
@@ -232,6 +233,7 @@ impl ViewModel {
 
 #[derive(Clone, Debug)]
 pub enum UiAction {
+    RefreshWindows,
     SelectWindow(u32),
     Start(u32),
     Stop,
