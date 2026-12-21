@@ -1258,6 +1258,7 @@ impl AppController {
         );
         let library = MapLibraryView {
             open: self.guide.library_open(),
+            reveal_request: self.guide.library_reveal_request(),
             query: self.guide.library_query().to_owned(),
             results: if self.guide.library_open() {
                 self.guide.library_results(

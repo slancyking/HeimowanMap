@@ -92,6 +92,7 @@ struct LibraryRoute {
 
 pub struct MapLibraryUi {
     query: String,
+    handled_library_reveal_request: Option<u64>,
     zoom: f32,
     center: Pos2,
     scene_key: Option<String>,
@@ -120,6 +121,7 @@ impl Default for MapLibraryUi {
     fn default() -> Self {
         Self {
             query: String::new(),
+            handled_library_reveal_request: None,
             zoom: 1.0,
             center: Pos2::ZERO,
             scene_key: None,
@@ -165,6 +167,14 @@ impl MapLibraryUi {
                 if ui.input(|input| input.viewport().close_requested()) {
                     actions.push(UiAction::CloseLibrary);
                     return;
+                }
+                if let Some(commands) = pending_library_reveal(
+                    &mut self.handled_library_reveal_request,
+                    view.library.reveal_request,
+                ) {
+                    for command in commands {
+                        ui.ctx().send_viewport_cmd(command);
+                    }
                 }
                 // This is the immediate child viewport's real inner rectangle. Do not use
                 // `ctx.content_rect()` here: during an immediate viewport it can describe
@@ -444,9 +454,17 @@ impl MapLibraryUi {
                                 active: loaded,
                             });
                         }
-                        if ui
-                            .small_button(if expanded { "▾" } else { "▸" })
-                            .on_hover_text(self.t("展开方案包含的地图", view.chinese_script))
+                        let expand_id =
+                            ui.make_persistent_id(("scheme-expand-chevron", scheme.id.as_str()));
+                        if scheme_expand_button(ui, theme, expanded, expand_id)
+                            .on_hover_text(self.t(
+                                if expanded {
+                                    "收起方案包含的地图"
+                                } else {
+                                    "展开方案包含的地图"
+                                },
+                                view.chinese_script,
+                            ))
                             .clicked()
                         {
                             self.expanded_scheme = (!expanded).then(|| scheme.id.clone());
@@ -2614,6 +2632,84 @@ fn truncate_for_shelf(text: &str, max_chars: usize) -> String {
     }
 }
 
+fn pending_library_reveal(
+    handled_request: &mut Option<u64>,
+    requested: u64,
+) -> Option<[egui::ViewportCommand; 3]> {
+    if *handled_request == Some(requested) {
+        return None;
+    }
+    *handled_request = Some(requested);
+    Some([
+        egui::ViewportCommand::Visible(true),
+        egui::ViewportCommand::Minimized(false),
+        egui::ViewportCommand::Focus,
+    ])
+}
+
+fn scheme_expand_button(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    expanded: bool,
+    id: Id,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let progress = ui.ctx().animate_bool_with_time_and_easing(
+        id,
+        expanded,
+        0.16,
+        egui::emath::easing::cubic_out,
+    );
+    let background = if response.is_pointer_button_down_on() {
+        theme.accent.gamma_multiply(0.24)
+    } else if response.hovered() {
+        theme.accent.gamma_multiply(0.16)
+    } else if expanded {
+        theme.accent.gamma_multiply(0.10)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 8.0, background);
+
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.shrink(1.0),
+            7.0,
+            Stroke::new(1.0, theme.accent.gamma_multiply(0.8)),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let icon_color = if response.hovered() || response.is_pointer_button_down_on() || expanded {
+        theme.accent
+    } else {
+        theme.muted
+    };
+    let [start, tip, end] = expand_chevron_points(rect.center(), progress);
+    let stroke_width = 2.0;
+    let stroke = Stroke::new(stroke_width, icon_color);
+    painter.line_segment([start, tip], stroke);
+    painter.line_segment([tip, end], stroke);
+    for point in [start, tip, end] {
+        painter.circle_filled(point, stroke_width / 2.0, icon_color);
+    }
+    response
+}
+
+fn expand_chevron_points(center: Pos2, progress: f32) -> [Pos2; 3] {
+    let angle = progress.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
+    let (sin, cos) = angle.sin_cos();
+    [vec2(-2.0, -4.0), vec2(2.0, 0.0), vec2(-2.0, 4.0)].map(|offset| {
+        center
+            + vec2(
+                offset.x * cos - offset.y * sin,
+                offset.x * sin + offset.y * cos,
+            )
+    })
+}
+
 pub(crate) fn paint_text_block(
     ui: &mut egui::Ui,
     text: &str,
@@ -2892,6 +2988,47 @@ mod tests {
         assert!(expanded > collapsed + 100.0);
         // Very short windows still leave space for map search instead of hiding the list.
         assert_eq!(scheme_shelf_height(1, Some(20), 300.0), 150.0);
+    }
+
+    #[test]
+    fn scheme_chevron_rotates_clockwise_from_collapsed_to_expanded() {
+        let center = pos2(40.0, 30.0);
+        assert_eq!(
+            expand_chevron_points(center, 0.0),
+            [pos2(38.0, 26.0), pos2(42.0, 30.0), pos2(38.0, 34.0)]
+        );
+
+        let expanded = expand_chevron_points(center, 1.0);
+        let expected = [pos2(44.0, 28.0), pos2(40.0, 32.0), pos2(36.0, 28.0)];
+        for (actual, expected) in expanded.into_iter().zip(expected) {
+            assert!((actual.x - expected.x).abs() < 0.001);
+            assert!((actual.y - expected.y).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn library_reveal_restores_focus_once_per_open_request() {
+        let mut handled = None;
+        assert_eq!(
+            pending_library_reveal(&mut handled, 1),
+            Some([
+                egui::ViewportCommand::Visible(true),
+                egui::ViewportCommand::Minimized(false),
+                egui::ViewportCommand::Focus,
+            ])
+        );
+        assert_eq!(pending_library_reveal(&mut handled, 1), None);
+
+        // A second click on the main window creates a new request even if the ID
+        // currently has no viewport, so the existing minimized window is restored.
+        assert_eq!(
+            pending_library_reveal(&mut handled, 2),
+            Some([
+                egui::ViewportCommand::Visible(true),
+                egui::ViewportCommand::Minimized(false),
+                egui::ViewportCommand::Focus,
+            ])
+        );
     }
 
     #[test]

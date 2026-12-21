@@ -337,6 +337,7 @@ impl AnnotationVisibility {
 #[derive(Clone, Default)]
 pub struct MapLibraryView {
     pub open: bool,
+    pub reveal_request: u64,
     pub query: String,
     pub results: Arc<Vec<LibraryMapView>>,
     pub selected: Option<OfflineMapView>,

@@ -247,10 +247,12 @@ impl MapperUi {
         {
             ctx.request_repaint_after(Duration::from_millis(40));
         }
-        if actions
-            .iter()
-            .any(|action| matches!(action, UiAction::SetChineseScript(_)))
-        {
+        if actions.iter().any(|action| {
+            matches!(
+                action,
+                UiAction::SetChineseScript(_) | UiAction::OpenLibrary
+            )
+        }) {
             ctx.request_repaint();
         }
         actions
@@ -617,7 +619,7 @@ impl MapperUi {
                             ChineseScript::Traditional => "地圖庫",
                             ChineseScript::Simplified => "地图库",
                         })
-                        .on_hover_text(self.t("不需要开始游戏即可查看固定地图"))
+                        .on_hover_text(self.t("打开地图库；已打开时会恢复并切换到该窗口"))
                         .clicked()
                     {
                         actions.push(UiAction::OpenLibrary);
@@ -739,7 +741,7 @@ impl MapperUi {
                     ChineseScript::Traditional => "地圖庫",
                     ChineseScript::Simplified => "地图库",
                 })
-                .on_hover_text(self.t("不需要开始游戏即可查看固定地图"))
+                .on_hover_text(self.t("打开地图库；已打开时会恢复并切换到该窗口"))
                 .clicked()
             {
                 actions.push(UiAction::OpenLibrary);

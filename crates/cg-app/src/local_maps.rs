@@ -107,6 +107,7 @@ pub(crate) struct GuideState {
     learned_store: LearnedMapStore,
     library: GatheringLibrary,
     library_open: bool,
+    library_reveal_request: u64,
     library_query: String,
     library_gathering_filter: Option<GatheringSkill>,
     offline: Option<OfflineLoaded>,
@@ -143,6 +144,7 @@ impl GuideState {
             learned_store,
             library,
             library_open: false,
+            library_reveal_request: 0,
             library_query: String::new(),
             library_gathering_filter: None,
             offline: None,
@@ -175,6 +177,10 @@ impl GuideState {
         self.library_open
     }
 
+    pub fn library_reveal_request(&self) -> u64 {
+        self.library_reveal_request
+    }
+
     pub fn library_query(&self) -> &str {
         &self.library_query
     }
@@ -185,6 +191,7 @@ impl GuideState {
 
     pub fn open_library(&mut self) {
         self.library_open = true;
+        self.library_reveal_request = self.library_reveal_request.wrapping_add(1);
         self.library_message = None;
     }
 
@@ -1722,6 +1729,27 @@ mod tests {
             .iter()
             .any(|entry| entry.name == "国营第24坑道 地下1楼"));
         assert!(results.iter().any(|entry| entry.name == "盖雷布伦森林"));
+    }
+
+    #[test]
+    fn every_library_open_click_requests_a_fresh_window_reveal() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut guide = GuideState::load(temp.path().join("guide"));
+
+        assert_eq!(guide.library_reveal_request(), 0);
+        assert!(!guide.library_open());
+
+        guide.open_library();
+        assert!(guide.library_open());
+        assert_eq!(guide.library_reveal_request(), 1);
+
+        // Clicking the entry while the library already exists must still request focus.
+        guide.open_library();
+        assert_eq!(guide.library_reveal_request(), 2);
+
+        guide.close_library();
+        guide.open_library();
+        assert_eq!(guide.library_reveal_request(), 3);
     }
 
     #[test]
