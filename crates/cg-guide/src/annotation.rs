@@ -191,7 +191,7 @@ impl AnnotationStore {
             };
             let mut store = Self {
                 path,
-                schemes: file.schemes.drain(..).collect(),
+                schemes: std::mem::take(&mut file.schemes),
             };
             store.ensure_personal_scheme();
             store.rebind_annotation_owners();
