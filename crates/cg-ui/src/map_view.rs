@@ -1227,15 +1227,35 @@ impl MapLibraryUi {
                         theme,
                         self.t("设置中的“显示采集坐标”已关闭。", view.chinese_script),
                     ));
+                } else if selected.gathering_records.is_empty() {
+                    ui.label(secondary_text(
+                        theme,
+                        self.t("这张地图当前没有匹配的采集物。", view.chinese_script),
+                    ));
                 } else if selected.scene.gathering.is_empty() {
                     ui.label(secondary_text(
                         theme,
-                        self.t("这张地图当前没有匹配的采集图标。", view.chinese_script),
+                        self.t(
+                            "这张地图只有范围资料，位置和备注仅供查阅，不会高亮具体格子。",
+                            view.chinese_script,
+                        ),
+                    ));
+                } else if selected
+                    .gathering_records
+                    .iter()
+                    .any(|record| record.cell.is_none())
+                {
+                    ui.label(secondary_text(
+                        theme,
+                        self.t(
+                            "带坐标的采集物可点击高亮；范围资料只供查阅。",
+                            view.chinese_script,
+                        ),
                     ));
                 } else {
                     ui.label(secondary_text(
                         theme,
-                        self.t("点击采集物，在地图上高亮对应坐标", view.chinese_script),
+                        self.t("点击采集物，在地图上高亮对应坐标。", view.chinese_script),
                     ));
                 }
                 ui.add_space(3.0);
@@ -1243,24 +1263,31 @@ impl MapLibraryUi {
                     .id_salt("map-library-gathering-scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for point in &selected.scene.gathering {
-                            let precision = match point.precision {
-                                CoordinatePrecision::Exact => String::new(),
-                                CoordinatePrecision::Nearby => self.t("附近", view.chinese_script),
-                                CoordinatePrecision::Area => self.t("范围", view.chinese_script),
-                            };
+                        for record in &selected.gathering_records {
                             let is_selected =
-                                self.selected_marker.as_deref() == Some(point.key.as_str());
+                                self.selected_marker.as_deref() == Some(record.key.as_str());
                             let color =
-                                Color32::from_rgb(point.color[0], point.color[1], point.color[2]);
-                            let label = format!(
-                                "◆ {}  {} ({},{}) {}",
-                                point.name,
-                                self.t(&format!("Lv.{}", point.level), view.chinese_script),
-                                point.cell.east,
-                                point.cell.south,
-                                precision
+                                Color32::from_rgb(record.color[0], record.color[1], record.color[2]);
+                            let mut label = format!(
+                                "◆ {}  {}",
+                                record.name,
+                                self.t(&format!("Lv.{}", record.level), view.chinese_script),
                             );
+                            match record.cell {
+                                Some(cell) => {
+                                    label.push_str(&format!(" ({},{})", cell.east, cell.south));
+                                    if record.precision == CoordinatePrecision::Nearby {
+                                        label.push_str(&format!(
+                                            " · {}",
+                                            self.t("附近", view.chinese_script)
+                                        ));
+                                    }
+                                }
+                                None => label.push_str(&format!(
+                                    " · {}",
+                                    self.t("范围", view.chinese_script)
+                                )),
+                            }
                             let response = styled_list_button(
                                 ui,
                                 &label,
@@ -1269,19 +1296,49 @@ impl MapLibraryUi {
                                 is_selected,
                                 false,
                                 theme,
-                            )
-                            .on_hover_text(self.t("点击在地图上高亮这个坐标", view.chinese_script));
+                            );
+                            let response = match record.cell {
+                                Some(_) => response.on_hover_text(
+                                    self.t("点击在地图上高亮这个坐标", view.chinese_script),
+                                ),
+                                None => response.on_hover_text(self.t(
+                                    "范围资料没有单一坐标，只供查阅，不会在地图上高亮",
+                                    view.chinese_script,
+                                )),
+                            };
                             if response.clicked() {
-                                self.select_marker(
-                                    &point.key,
-                                    pos2(
-                                        point.cell.east as f32 + 0.5,
-                                        point.cell.south as f32 + 0.5,
-                                    ),
-                                );
+                                if let Some(cell) = record.cell {
+                                    self.select_marker(
+                                        &record.key,
+                                        pos2(cell.east as f32 + 0.5, cell.south as f32 + 0.5),
+                                    );
+                                }
                             }
-                            if !point.note.is_empty() {
-                                ui.label(secondary_text(theme, format!("  {}", point.note)));
+                            // Keep the authored range visible under points derived
+                            // from its passable center, as well as under range-only rows.
+                            let show_place = !record.place.is_empty()
+                                && (record.cell.is_none()
+                                    || record.place.contains('~')
+                                    || record.place.contains('～'));
+                            if show_place {
+                                ui.label(secondary_text(
+                                    theme,
+                                    format!(
+                                        "  {}：{}",
+                                        self.t("位置", view.chinese_script),
+                                        record.place
+                                    ),
+                                ));
+                            }
+                            if !record.note.is_empty() {
+                                ui.label(secondary_text(
+                                    theme,
+                                    format!(
+                                        "  {}：{}",
+                                        self.t("备注", view.chinese_script),
+                                        record.note
+                                    ),
+                                ));
                             }
                             ui.add_space(2.0);
                         }

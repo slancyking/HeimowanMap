@@ -196,11 +196,44 @@
       ]
     },
     {
+      "id": "bluecg:map/0/4456.dat",
+      "name": "地底湖 地下1楼",
+      "aliases": [
+        "地底湖 地下1樓"
+      ],
+      "category": "洞窟",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\4456.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/4457.dat",
+      "name": "地底湖 地下2楼",
+      "aliases": [
+        "地底湖 地下2樓"
+      ],
+      "category": "洞窟",
+      "region": "莎莲娜岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\4457.dat"
+        }
+      ]
+    },
+    {
       "id": "bluecg:map/0/13001.dat",
       "name": "洪恩大风穴",
       "aliases": [
         "角笛大風穴",
-        "洪恩大風穴"
+        "洪恩大風穴",
+        "角笛大風穴山頂",
+        "洪恩大風穴山頂",
+        "大風穴山頂"
       ],
       "category": "洞窟",
       "region": "索奇亚岛",
@@ -380,6 +413,53 @@
         {
           "profile": "bluecg",
           "relative_path": "map\\0\\15594.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/30001.dat",
+      "name": "德威特岛",
+      "aliases": [
+        "德威特島"
+      ],
+      "category": "野外",
+      "region": "德威特岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\30001.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/30002.dat",
+      "name": "哈那可半岛",
+      "aliases": [
+        "哈那可半島",
+        "哈拿可半島",
+        "哈拿可半岛"
+      ],
+      "category": "野外",
+      "region": "哈那可半岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\30002.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/32505.dat",
+      "name": "通往摩顿村的通道",
+      "aliases": [
+        "通往摩頓村的通道"
+      ],
+      "category": "洞窟",
+      "region": "德威特岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\32505.dat"
         }
       ]
     },
@@ -620,6 +700,21 @@
         {
           "profile": "bluecg",
           "relative_path": "map\\0\\59698.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/65200.dat",
+      "name": "普雷德岛",
+      "aliases": [
+        "普雷德島"
+      ],
+      "category": "野外",
+      "region": "普雷德岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\65200.dat"
         }
       ]
     },

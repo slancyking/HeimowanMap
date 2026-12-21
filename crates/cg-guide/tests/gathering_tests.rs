@@ -1,204 +1,543 @@
 use cg_core::Cell;
 use cg_guide::gathering::{
-    GatheringLibrary, GatheringLocation, GatheringPack, GatheringSkill, MarkerOrigin,
-    NavigationRejection,
+    CoordinatePrecision, GatheringLibrary, GatheringLocation, GatheringPack, GatheringSkill,
+    MarkerOrigin, NavigationRejection,
 };
+use std::collections::BTreeSet;
 
-#[test]
-fn bundled_pack_contains_all_four_skills_sorted_by_level() {
-    let pack = GatheringPack::bundled().unwrap();
-    for skill in GatheringSkill::ALL {
-        let items = pack.items_by_skill(skill);
-        assert!(!items.is_empty());
-        assert!(items
-            .windows(2)
-            .all(|pair| { (pair[0].level, &pair[0].name) <= (pair[1].level, &pair[1].name) }));
-    }
+fn locations<'a>(pack: &'a GatheringPack, item_id: &str) -> Vec<&'a GatheringLocation> {
+    pack.locations_for_item(item_id)
 }
 
-#[test]
-fn special_quest_items_are_restored_without_marking_the_kitchen_exterior_as_bat() {
-    let pack = GatheringPack::bundled().unwrap();
-    let bat = pack.item("hunting:bat").unwrap();
-    assert!(bat.special);
-    assert!(!pack.item("hunting:tomato").unwrap().special);
-    let locations = pack.locations_for_item(&bat.id);
-    assert_eq!(locations.len(), 1);
-    assert_eq!(locations[0].place, "法蘭城畢夫魯家(206,37)的廚房");
-    assert_eq!(locations[0].map_id, "reference:wiki");
-    assert!(locations[0].cell().is_none());
-    assert_eq!(pack.items().len(), 119);
-    assert!(!pack.locations().iter().any(|location| {
-        location.map_id == "bluecg:map/0/1000.dat"
-            && location.east == Some(206)
-            && location.south == Some(37)
-    }));
-}
-
-#[test]
-fn every_bundled_item_keeps_its_wiki_locations_including_unbound_references() {
-    let pack = GatheringPack::bundled().unwrap();
-    for item in pack.items() {
-        assert!(
-            !pack.locations_for_item(&item.id).is_empty(),
-            "{} has no bundled Wiki location",
-            item.name
-        );
-    }
-    let exact = pack
-        .locations()
-        .iter()
-        .filter(|location| location.precision == cg_guide::CoordinatePrecision::Exact)
-        .count();
-    let references = pack
-        .locations()
-        .iter()
-        .filter(|location| location.map_id.starts_with("reference:"))
-        .count();
-    assert!(exact >= 250, "expected the reviewed Wiki pins, got {exact}");
-    assert!(references > 0, "unbound Wiki rows must remain visible");
-}
-
-#[test]
-fn exact_current_map_location_is_navigation_ready() {
-    let pack = GatheringPack::bundled().unwrap();
-    let item = pack.item("mining:iron").unwrap();
-    assert_eq!(item.skill, GatheringSkill::Mining);
-    let location = pack
-        .locations_for_item(&item.id)
+fn only_location<'a>(
+    pack: &'a GatheringPack,
+    item_id: &str,
+    map_id: &str,
+) -> &'a GatheringLocation {
+    let matches: Vec<_> = locations(pack, item_id)
         .into_iter()
-        .find(|location| location.id == "mining:iron:11013:16:12")
-        .unwrap();
-    assert_eq!(
-        pack.navigation_target(&location.id, "bluecg:map/0/11013.dat")
-            .unwrap(),
-        Cell::new(16, 12)
-    );
-    assert_eq!(location.origin, MarkerOrigin::BuiltIn);
-}
-
-#[test]
-fn vague_or_cross_map_locations_never_become_navigation_targets() {
-    let pack = GatheringPack::bundled().unwrap();
-    let nearby = GatheringLocation {
-        id: "test-nearby".into(),
-        item_id: "mining:iron".into(),
-        map_id: "bluecg:map/0/11013.dat".into(),
-        place: "测试".into(),
-        east: Some(16),
-        south: Some(12),
-        precision: cg_guide::gathering::CoordinatePrecision::Nearby,
-        note: "附近".into(),
-        source_id: "test".into(),
-        origin: MarkerOrigin::BuiltIn,
-    };
-    let mut library = GatheringLibrary::from_pack(pack);
-    library.add_personal_location(nearby.clone()).unwrap();
-    assert_eq!(
-        library.navigation_target(&nearby.id, "bluecg:map/0/11013.dat"),
-        Err(NavigationRejection::Imprecise)
-    );
-    assert_eq!(
-        library.navigation_target("mining:iron:11013:16:12", "bluecg:map/0/59500.dat"),
-        Err(NavigationRejection::DifferentMap)
-    );
-}
-
-#[test]
-fn approach_side_labels_do_not_override_the_real_dungeon_map() {
-    let pack = GatheringPack::bundled().unwrap();
-    let west_cave = pack
-        .locations()
-        .iter()
-        .find(|location| location.place == "莎蓮娜西邊洞窟地下1樓(21.27)(阿巴尼斯村側)")
-        .unwrap();
-    assert_eq!(west_cave.map_id, "bluecg:map/0/14000.dat");
-    assert_eq!((west_cave.east, west_cave.south), (Some(21), Some(27)));
-    assert_eq!(west_cave.precision, cg_guide::CoordinatePrecision::Exact);
-
-    let strait = pack
-        .locations()
-        .iter()
-        .find(|location| location.place == "海峽通道地下一樓(34,38)附近(坎那貝拉村側)")
-        .unwrap();
-    assert_eq!(strait.map_id, "bluecg:map/0/34013.dat");
-    assert_eq!((strait.east, strait.south), (Some(34), Some(38)));
-    assert_eq!(strait.precision, cg_guide::CoordinatePrecision::Nearby);
-}
-
-#[test]
-fn light_road_coordinates_belong_to_the_learned_bluecg_map() {
-    let pack = GatheringPack::bundled().unwrap();
-    let light_road: Vec<_> = pack
-        .locations()
-        .iter()
-        .filter(|location| location.place.contains("光之路"))
+        .filter(|location| location.map_id == map_id)
         .collect();
-    assert_eq!(light_road.len(), 10);
-    for location in light_road {
-        assert_eq!(location.map_id, "bluecg:map/0/59505.dat");
-        assert_eq!(
-            location.precision,
-            cg_guide::CoordinatePrecision::Exact,
-            "{} should be an exact coordinate",
-            location.place
-        );
-        assert!(location.cell().is_some());
-    }
-    let ginger = pack
-        .locations()
-        .iter()
-        .find(|location| location.place == "光之路(239,90)")
-        .unwrap();
-    assert_eq!((ginger.east, ginger.south), (Some(239), Some(90)));
+    assert_eq!(matches.len(), 1, "{item_id} on {map_id}");
+    matches[0]
 }
 
 #[test]
-fn weaving_isle_feng_exit_and_collapse_bind_to_verified_maps() {
+fn bundled_guides_replace_the_wiki_pack_and_keep_the_four_skills() {
     let pack = GatheringPack::bundled().unwrap();
-    let weaving: Vec<_> = pack
-        .locations()
-        .iter()
-        .filter(|location| location.place.contains("織之島"))
-        .collect();
-    assert_eq!(weaving.len(), 9);
-    assert_eq!(
-        weaving
-            .iter()
-            .filter(|location| location.cell().is_some())
-            .count(),
-        8
-    );
-    for location in &weaving {
-        assert_eq!(location.map_id, "bluecg:map/0/65448.dat");
-    }
-    let wool = weaving
-        .iter()
-        .find(|location| location.place == "織之島(34,34)")
-        .unwrap();
-    assert_eq!((wool.east, wool.south), (Some(34), Some(34)));
+    assert_eq!(pack.schema_version(), 1);
+    assert_eq!(pack.items().len(), 93);
+    assert_eq!(pack.locations().len(), 161);
 
-    let exit = pack
-        .locations()
-        .iter()
-        .find(|location| location.place == "索奇亞島加納域洪恩大風穴出口附近(415.298)")
-        .unwrap();
-    assert_eq!(exit.map_id, "bluecg:map/0/300.dat");
-    assert_eq!(exit.precision, cg_guide::CoordinatePrecision::Nearby);
-
-    for (floor, expected) in [
-        ("崩壞的入口地下1樓全域", "bluecg:map/0/59697.dat"),
-        ("崩壞的入口地下2樓全域", "bluecg:map/0/59698.dat"),
+    for (skill, item_count, location_count) in [
+        (GatheringSkill::Mining, 19, 34),
+        (GatheringSkill::Hunting, 37, 59),
+        (GatheringSkill::Logging, 26, 44),
+        (GatheringSkill::Cutting, 11, 24),
     ] {
-        let location = pack
+        let items = pack.items_by_skill(skill);
+        assert_eq!(items.len(), item_count, "{skill:?} item count");
+        assert!(items.windows(2).all(|pair| {
+            (pair[0].level, pair[0].order, &pair[0].name, &pair[0].id)
+                <= (pair[1].level, pair[1].order, &pair[1].name, &pair[1].id)
+        }));
+        let ids: BTreeSet<_> = items.iter().map(|item| item.id.as_str()).collect();
+        let count = pack
             .locations()
             .iter()
-            .find(|location| location.place == floor)
-            .unwrap();
-        assert_eq!(location.map_id, expected);
-        assert_eq!(location.precision, cg_guide::CoordinatePrecision::Area);
-        assert!(location.cell().is_none());
+            .filter(|location| ids.contains(location.item_id.as_str()))
+            .count();
+        assert_eq!(count, location_count, "{skill:?} location count");
     }
+
+    let source_ids: Vec<_> = pack
+        .sources()
+        .iter()
+        .map(|source| source.id.as_str())
+        .collect();
+    assert_eq!(
+        source_ids,
+        [
+            "guide-mining",
+            "guide-flowers",
+            "guide-wood",
+            "guide-hunting",
+            "guide-cutting"
+        ]
+    );
+    assert!(pack.items().iter().all(|item| !item.special));
+    for removed in [
+        "冰凍愛麗絲",
+        "孟宗竹",
+        "竹子",
+        "鋼騎之礦",
+        "蝙蝠",
+        "太古的道具",
+    ] {
+        assert!(
+            pack.items().iter().all(|item| item.name != removed),
+            "old Wiki-only item {removed} leaked into the replacement pack"
+        );
+    }
+}
+
+#[test]
+fn flowers_and_wood_are_both_logging_items_in_guide_order() {
+    let pack = GatheringPack::bundled().unwrap();
+    let logging = pack.items_by_skill(GatheringSkill::Logging);
+    let names: Vec<_> = logging.iter().map(|item| item.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "蘋果薄荷",
+            "印度輕木",
+            "檸檬草",
+            "樅",
+            "蝴蝶花",
+            "黃月木",
+            "茱萸木",
+            "果梨",
+            "鐵杉",
+            "桃木",
+            "琵琶木",
+            "番紅花",
+            "赤松",
+            "百里香",
+            "朴",
+            "瞿麥",
+            "香草",
+            "魔法紅蘿蔔",
+            "杉",
+            "單木",
+            "茴香",
+            "絲柏",
+            "七葉樹",
+            "幻想花",
+            "梣",
+            "曼德拉草",
+        ]
+    );
+    assert_eq!(
+        logging
+            .iter()
+            .filter(|item| item.source_id == "guide-flowers")
+            .count(),
+        14
+    );
+    assert_eq!(
+        logging
+            .iter()
+            .filter(|item| item.source_id == "guide-wood")
+            .count(),
+        12
+    );
+    for flower_or_wood in ["蘋果薄荷", "幻想花", "曼德拉草", "印度輕木", "鐵杉", "梣"]
+    {
+        assert_eq!(
+            pack.items()
+                .iter()
+                .find(|item| item.name == flower_or_wood)
+                .unwrap()
+                .skill,
+            GatheringSkill::Logging
+        );
+    }
+}
+
+#[test]
+fn guide_level_labels_and_cloth_aliases_are_preserved() {
+    let pack = GatheringPack::bundled().unwrap();
+    let mining_labels: Vec<_> = pack
+        .items_by_skill(GatheringSkill::Mining)
+        .into_iter()
+        .map(|item| item.level_label.as_str())
+        .collect();
+    assert_eq!(
+        mining_labels,
+        [
+            "1A", "1B", "2", "3A", "3B", "3C", "4", "5A", "5B", "6", "7", "8A", "8B", "8C", "9A",
+            "9B", "10A", "10B", "11"
+        ]
+    );
+    let cutting = pack.items_by_skill(GatheringSkill::Cutting);
+    assert_eq!(
+        cutting
+            .iter()
+            .map(|item| item.level_label.as_str())
+            .collect::<Vec<_>>(),
+        ["1", "2", "3", "4", "5", "6", "7", "8A", "8B", "9", "10"]
+    );
+    assert!(cutting.iter().all(|item| item.aliases.len() >= 2));
+    assert_eq!(
+        pack.item("cutting:hemp").unwrap().aliases,
+        ["麻布", "亞麻布"]
+    );
+    assert_eq!(
+        pack.item("cutting:abanis-cotton").unwrap().aliases,
+        ["阿巴尼斯製的線", "阿巴尼斯製的布", "阿巴尼斯棉線"]
+    );
+    let carrot = pack.item("logging:magic-carrot").unwrap();
+    assert_eq!(
+        (carrot.skill, carrot.level, carrot.level_label.as_str()),
+        (GatheringSkill::Logging, 8, "8C")
+    );
+}
+
+#[test]
+fn guide_notes_cover_independent_and_vertically_shared_cells() {
+    let pack = GatheringPack::bundled().unwrap();
+    let apple_mint = locations(&pack, "logging:apple-mint");
+    assert_eq!(apple_mint.len(), 2);
+    assert_eq!(apple_mint[0].note, "");
+    assert_eq!(apple_mint[1].note, "由玩家提供 可回補");
+
+    let hemlock = locations(&pack, "logging:hemlock");
+    assert_eq!(hemlock.len(), 3);
+    assert_eq!(hemlock[0].note, "兩者距離、量產相近");
+    assert_eq!(hemlock[1].note, "兩者距離、量產相近");
+    assert_eq!(hemlock[2].note, "由玩家推薦 產量高");
+
+    let eel = locations(&pack, "hunting:conger-eel");
+    assert_eq!(eel.len(), 2);
+    assert!(eel
+        .iter()
+        .all(|location| location.note == "兩個採點均為約800MP 一箱\n數據由玩家提供"));
+
+    let potato_notes: Vec<_> = locations(&pack, "hunting:potato")
+        .into_iter()
+        .map(|location| location.note.as_str())
+        .collect();
+    assert_eq!(
+        potato_notes,
+        [
+            "兩個採點均為約800MP 一箱\n數據由玩家提供",
+            "兩個採點均為約800MP 一箱\n數據由玩家提供",
+            "兩個採點均為約800MP 一箱\n數據由玩家提供",
+            "產量最高\n約572mp 一箱\n數據由玩家提供",
+            "產量最高\n約572mp 一箱\n數據由玩家提供",
+            "比較近 而產量中性\n約728mp 一箱\n數據由玩家提供",
+        ]
+    );
+
+    let fox = only_location(&pack, "hunting:fox-pelt", "bluecg:map/0/13001.dat");
+    assert_eq!(fox.note.lines().count(), 8);
+    assert!(fox.note.starts_with("混合腐欄的樹枝\n需持有米摩沙的弦樂器"));
+    assert_eq!(
+        pack.locations()
+            .iter()
+            .filter(|location| !location.note.is_empty())
+            .count(),
+        111
+    );
+}
+
+#[test]
+fn exact_positions_can_navigate_only_on_their_bound_map() {
+    let pack = GatheringPack::bundled().unwrap();
+    let star_sand = only_location(&pack, "mining:star-sand", "bluecg:map/0/30002.dat");
+    assert_eq!(star_sand.precision, CoordinatePrecision::Exact);
+    assert_eq!(star_sand.cell(), Some(Cell::new(92, 246)));
+    assert_eq!(star_sand.origin, MarkerOrigin::BuiltIn);
+    assert_eq!(
+        pack.navigation_target(&star_sand.id, "bluecg:map/0/30002.dat"),
+        Ok(Cell::new(92, 246))
+    );
+    assert_eq!(
+        pack.navigation_target(&star_sand.id, "bluecg:map/0/100.dat"),
+        Err(NavigationRejection::DifferentMap)
+    );
+
+    let ice = only_location(&pack, "mining:eternal-ice-stone", "bluecg:map/0/4405.dat");
+    assert_eq!((ice.east, ice.south), (Some(22), Some(24)));
+    assert_eq!(ice.note, "任意鑰匙到達的位置");
+    assert_eq!(
+        pack.navigation_target(&ice.id, "bluecg:map/0/4405.dat"),
+        Ok(Cell::new(22, 24))
+    );
+
+    let melon = only_location(&pack, "hunting:abanis-melon", "bluecg:map/0/4400.dat");
+    assert_eq!(
+        (melon.east, melon.south, melon.precision),
+        (Some(88), Some(76), CoordinatePrecision::Exact)
+    );
+    assert_eq!(
+        pack.navigation_target(&melon.id, "bluecg:map/0/4400.dat"),
+        Ok(Cell::new(88, 76))
+    );
+
+    let viper = only_location(&pack, "hunting:wetland-viper", "bluecg:map/0/4457.dat");
+    assert_eq!(
+        (viper.east, viper.south, viper.precision),
+        (Some(37), Some(49), CoordinatePrecision::Exact)
+    );
+    assert_eq!(
+        pack.navigation_target(&viper.id, "bluecg:map/0/4457.dat"),
+        Ok(Cell::new(37, 49))
+    );
+}
+
+#[test]
+fn reviewed_range_points_are_navigation_ready() {
+    let pack = GatheringPack::bundled().unwrap();
+    let cases = [
+        (
+            "mining:crimson-ore",
+            "bluecg:map/0/46014.dat",
+            vec![Cell::new(145, 135)],
+        ),
+        (
+            "logging:fantasy-flower",
+            "bluecg:map/0/43000.dat",
+            vec![Cell::new(308, 877)],
+        ),
+        (
+            "logging:mandrake",
+            "bluecg:map/0/43000.dat",
+            vec![Cell::new(585, 500), Cell::new(665, 573)],
+        ),
+        (
+            "logging:hemlock",
+            "bluecg:map/0/30001.dat",
+            vec![Cell::new(433, 109)],
+        ),
+        (
+            "hunting:bamboo-shoot",
+            "bluecg:map/0/30001.dat",
+            vec![Cell::new(421, 91)],
+        ),
+        (
+            "hunting:parchment",
+            "bluecg:map/0/300.dat",
+            vec![Cell::new(511, 231), Cell::new(580, 422)],
+        ),
+        (
+            "hunting:onion-special",
+            "bluecg:map/0/43000.dat",
+            vec![Cell::new(745, 560)],
+        ),
+    ];
+    for (item_id, map_id, expected_cells) in cases {
+        let mut found: Vec<_> = locations(&pack, item_id)
+            .into_iter()
+            .filter(|location| location.map_id == map_id)
+            .collect();
+        if expected_cells.len() == 1 {
+            // Hemlock and bamboo also have other locations on different maps.
+            found.retain(|location| location.precision == CoordinatePrecision::Exact);
+            if item_id == "hunting:onion-special" {
+                found.truncate(1);
+            }
+        }
+        let actual: Vec<_> = found
+            .iter()
+            .map(|location| location.cell().unwrap())
+            .collect();
+        assert_eq!(actual, expected_cells, "{item_id} range centers");
+        for location in found {
+            assert_eq!(location.precision, CoordinatePrecision::Exact);
+            assert!(location.place.contains('~'), "authored range stays visible");
+            assert_eq!(
+                pack.navigation_target(&location.id, map_id),
+                Ok(location.cell().unwrap())
+            );
+        }
+    }
+
+    assert_eq!(
+        pack.locations()
+            .iter()
+            .filter(|location| location.precision == CoordinatePrecision::Exact)
+            .count(),
+        148
+    );
+    assert_eq!(
+        pack.locations()
+            .iter()
+            .filter(|location| location.precision == CoordinatePrecision::Area)
+            .count(),
+        5
+    );
+}
+
+#[test]
+fn nearby_routes_and_unbounded_ranges_never_become_navigation_targets() {
+    let pack = GatheringPack::bundled().unwrap();
+    let nearby = only_location(&pack, "mining:iron", "bluecg:map/0/11501.dat");
+    assert_eq!(nearby.precision, CoordinatePrecision::Nearby);
+    assert_eq!(nearby.cell(), Some(Cell::new(33, 31)));
+    assert!(!nearby.can_navigate());
+    assert_eq!(
+        pack.navigation_target(&nearby.id, "bluecg:map/0/11501.dat"),
+        Err(NavigationRejection::Imprecise)
+    );
+
+    let stairs = only_location(&pack, "mining:iron", "bluecg:map/0/11000.dat");
+    assert_eq!(stairs.precision, CoordinatePrecision::Area);
+    assert_eq!(stairs.cell(), None);
+    assert_eq!(stairs.note, "非礦工限定");
+
+    // An entrance description with no numeric cell remains read-only.
+    let copper = only_location(&pack, "mining:copper", "bluecg:map/0/11013.dat");
+    assert_eq!(copper.precision, CoordinatePrecision::Area);
+    assert_eq!(copper.cell(), None);
+    assert_eq!(
+        pack.navigation_target(&copper.id, "bluecg:map/0/11013.dat"),
+        Err(NavigationRejection::Imprecise)
+    );
+}
+
+#[test]
+fn reviewed_place_names_bind_to_the_correct_map_files() {
+    let pack = GatheringPack::bundled().unwrap();
+
+    let tomato = locations(&pack, "hunting:tomato");
+    assert_eq!(
+        tomato
+            .iter()
+            .map(|location| location.map_id.as_str())
+            .collect::<Vec<_>>(),
+        ["bluecg:map/0/100.dat", "bluecg:map/0/30001.dat"]
+    );
+    assert!(tomato.iter().all(|location| location.cell().is_none()));
+
+    let sand = only_location(&pack, "mining:star-sand", "bluecg:map/0/30002.dat");
+    assert_eq!((sand.east, sand.south), (Some(92), Some(246)));
+    assert!(sand.note.contains("3000MP 200粒"));
+
+    let powder = only_location(&pack, "mining:light-powder", "bluecg:map/0/65200.dat");
+    assert_eq!(
+        (powder.east, powder.south, powder.precision),
+        (Some(493), Some(605), CoordinatePrecision::Exact)
+    );
+    assert!(powder.note.contains("能量手套"));
+
+    let aluminum = only_location(&pack, "mining:aluminum", "bluecg:map/0/32505.dat");
+    assert_eq!((aluminum.east, aluminum.south), (Some(24), Some(7)));
+    assert!(aluminum.note.contains("可回補 產量理想 推薦"));
+
+    let curry = only_location(&pack, "hunting:curry-roux", "bluecg:map/0/30001.dat");
+    assert_eq!((curry.east, curry.south), (Some(430), Some(49)));
+    assert_eq!(curry.note, "由玩家推薦");
+
+    let egg = only_location(&pack, "hunting:egg", "bluecg:map/0/59502.dat");
+    assert_eq!((egg.east, egg.south), (Some(173), Some(134)));
+    assert_eq!(egg.note, "法術系建議採點 不受傷");
+
+    let fox = only_location(&pack, "hunting:fox-pelt", "bluecg:map/0/13001.dat");
+    assert_eq!((fox.east, fox.south), (Some(65), Some(21)));
+
+    let melon = only_location(&pack, "hunting:abanis-melon", "bluecg:map/0/4400.dat");
+    assert_eq!((melon.east, melon.south), (Some(88), Some(76)));
+    assert_eq!(melon.place, "魔法大學(88,76)");
+
+    let viper = only_location(&pack, "hunting:wetland-viper", "bluecg:map/0/4457.dat");
+    assert_eq!((viper.east, viper.south), (Some(37), Some(49)));
+    assert!(viper.place.contains("地底湖地下2樓"));
+    assert!(pack
+        .locations_for_item("hunting:wetland-viper")
+        .iter()
+        .all(|location| location.map_id == "bluecg:map/0/4457.dat"));
+
+    let onion = only_location(&pack, "hunting:onion-special", "bluecg:map/0/43000.dat");
+    assert_eq!(onion.place, "庫魯克斯島 (740,555 ~ 750,565)");
+
+    let crimson = only_location(&pack, "mining:crimson-ore", "bluecg:map/0/46014.dat");
+    assert_eq!(
+        crimson.place,
+        "伊利斯礦山入口大坑道(145.135 ~ 155.140) 一帶"
+    );
+    assert_eq!((crimson.east, crimson.south), (Some(145), Some(135)));
+    assert_eq!(crimson.precision, CoordinatePrecision::Exact);
+
+    let fantasy = only_location(&pack, "logging:fantasy-flower", "bluecg:map/0/43000.dat");
+    assert_eq!(fantasy.place, "庫魯克斯島 (307,875 ~ 310,880)");
+    assert!(fantasy.note.contains("魯米那斯村的門口"));
+
+    let mandrake_places: Vec<_> = locations(&pack, "logging:mandrake")
+        .into_iter()
+        .map(|location| location.place.as_str())
+        .collect();
+    assert_eq!(
+        mandrake_places,
+        [
+            "庫魯克斯島 (582,498 ~ 588,503)",
+            "庫魯克斯島 (660,571 ~ 670,576)",
+        ]
+    );
+    assert!(locations(&pack, "logging:mandrake")
+        .iter()
+        .all(|location| location.map_id == "bluecg:map/0/43000.dat"));
+
+    let bamboo = only_location(&pack, "hunting:bamboo-shoot", "bluecg:map/0/30001.dat");
+    assert_eq!(bamboo.place, "德威特島(414-428.88~94)");
+    assert_eq!(bamboo.note, "由玩家推薦");
+
+    let parchment_places: Vec<_> = locations(&pack, "hunting:parchment")
+        .into_iter()
+        .map(|location| location.place.as_str())
+        .collect();
+    assert_eq!(
+        parchment_places,
+        ["索奇亞 (508,228 ~ 515,235)", "索奇亞 (578,420 ~ 583,425)",]
+    );
+    assert!(locations(&pack, "hunting:parchment")
+        .iter()
+        .all(|location| location.map_id == "bluecg:map/0/300.dat"
+            && location.precision == CoordinatePrecision::Exact));
+
+    let pork = only_location(&pack, "hunting:pork", "bluecg:map/0/100.dat");
+    assert_eq!(
+        (pork.east, pork.south, pork.precision),
+        (Some(300), Some(440), CoordinatePrecision::Nearby)
+    );
+    assert_eq!(pork.note, "採集率提升");
+}
+
+#[test]
+fn alternative_cells_expand_while_sparse_or_shared_locations_survive() {
+    let pack = GatheringPack::bundled().unwrap();
+    let satin = locations(&pack, "cutting:satin-silk");
+    let cells: Vec<_> = satin
+        .iter()
+        .filter(|location| location.map_id == "bluecg:map/0/400.dat")
+        .map(|location| (location.east.unwrap(), location.south.unwrap()))
+        .collect();
+    assert_eq!(cells, [(365, 439), (360, 460)]);
+    let island_cells: Vec<_> = satin
+        .iter()
+        .filter(|location| location.map_id == "bluecg:map/0/65448.dat")
+        .map(|location| (location.east.unwrap(), location.south.unwrap()))
+        .collect();
+    assert_eq!(island_cells, [(78, 88), (94, 92)]);
+
+    let silver = locations(&pack, "mining:pure-silver");
+    assert_eq!(
+        silver
+            .iter()
+            .filter(|location| location.map_id == "bluecg:map/0/59503.dat"
+                || location.map_id == "bluecg:map/0/59504.dat")
+            .count(),
+        2,
+        "both highland terrain variants retain the reviewed pin"
+    );
+
+    assert!(pack
+        .locations()
+        .iter()
+        .all(|location| match location.precision {
+            CoordinatePrecision::Exact | CoordinatePrecision::Nearby => location.cell().is_some(),
+            CoordinatePrecision::Area => location.cell().is_none(),
+        }));
+    let ids: BTreeSet<_> = pack
+        .locations()
+        .iter()
+        .map(|location| location.id.as_str())
+        .collect();
+    assert_eq!(ids.len(), pack.locations().len());
+    assert!(pack
+        .locations()
+        .iter()
+        .all(|location| pack.item(&location.item_id).is_some()));
 }
 
 #[test]
@@ -208,20 +547,20 @@ fn builtin_and_personal_locations_on_one_cell_remain_distinct() {
     let personal = GatheringLocation {
         id: "personal:iron:1".into(),
         item_id: "mining:iron".into(),
-        map_id: "bluecg:map/0/11013.dat".into(),
+        map_id: "bluecg:map/0/11501.dat".into(),
         place: "个人备注".into(),
-        east: Some(16),
-        south: Some(12),
-        precision: cg_guide::gathering::CoordinatePrecision::Exact,
+        east: Some(33),
+        south: Some(31),
+        precision: CoordinatePrecision::Nearby,
         note: "效率更高".into(),
         source_id: "personal".into(),
         origin: MarkerOrigin::Personal,
     };
     library.add_personal_location(personal).unwrap();
     let at_cell: Vec<_> = library
-        .markers_for_map("bluecg:map/0/11013.dat", None, Some("mining:iron"))
+        .markers_for_map("bluecg:map/0/11501.dat", None, Some("mining:iron"))
         .into_iter()
-        .filter(|marker| marker.location.east == Some(16) && marker.location.south == Some(12))
+        .filter(|marker| marker.location.east == Some(33) && marker.location.south == Some(31))
         .collect();
     assert_eq!(at_cell.len(), 2);
     assert!(at_cell

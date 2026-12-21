@@ -1243,26 +1243,26 @@ impl MapperUi {
         }
 
         let filter = normalize_filter_text(&self.gathering_filter);
-        let mut entries: Vec<&GatheringItemView> =
-            view.gathering
-                .items
-                .iter()
-                .filter(|item| {
-                    filter.is_empty()
-                        || normalize_filter_text(&item.name).contains(&filter)
-                        || item.level.to_string() == filter
-                        || item.locations.iter().any(|location| {
-                            normalize_filter_text(&location.map_name).contains(&filter)
-                        })
-                })
-                .collect();
-        entries.sort_by(|left, right| {
-            (left.level, left.name.as_str(), left.id.as_str()).cmp(&(
-                right.level,
-                right.name.as_str(),
-                right.id.as_str(),
-            ))
-        });
+        let entries: Vec<&GatheringItemView> = view
+            .gathering
+            .items
+            .iter()
+            .filter(|item| {
+                filter.is_empty()
+                    || normalize_filter_text(&item.name).contains(&filter)
+                    || item.level.to_string() == filter
+                    || normalize_filter_text(&item.level_label) == filter
+                    || item
+                        .aliases
+                        .iter()
+                        .any(|alias| normalize_filter_text(alias).contains(&filter))
+                    || item.locations.iter().any(|location| {
+                        normalize_filter_text(&location.map_name).contains(&filter)
+                            || normalize_filter_text(&location.place).contains(&filter)
+                            || normalize_filter_text(&location.note).contains(&filter)
+                    })
+            })
+            .collect();
         let has_entries = !entries.is_empty();
 
         let list_height = (ui.available_height() - 70.0).max(80.0);
@@ -1270,13 +1270,13 @@ impl MapperUi {
             .max_height(list_height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let mut previous_level = None;
+                let mut previous_level: Option<&str> = None;
                 for item in entries {
-                    if previous_level != Some(item.level) {
-                        previous_level = Some(item.level);
+                    if previous_level != Some(item.level_label.as_str()) {
+                        previous_level = Some(item.level_label.as_str());
                         ui.add_space(5.0);
                         ui.label(
-                            RichText::new(self.t(&format!("等级 {}", item.level)))
+                            RichText::new(self.t(&format!("等级 {}", item.level_label)))
                                 .strong()
                                 .color(theme.muted),
                         );
@@ -1346,6 +1346,17 @@ impl MapperUi {
         actions: &mut Vec<UiAction>,
     ) {
         ui.indent(format!("gather-{}", item.id), |ui| {
+            if !item.aliases.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "  {}：{}",
+                        self.t("相关名称"),
+                        item.aliases.join("、")
+                    ))
+                    .small()
+                    .color(theme.muted),
+                );
+            }
             if item.locations.is_empty() {
                 ui.label(
                     RichText::new(self.t("这张资料包还没有可核对的位置，暂不绘制地图标记。"))
@@ -1356,13 +1367,13 @@ impl MapperUi {
             for location in &item.locations {
                 let current = location.is_current_map;
                 let coordinate = match (location.east, location.south) {
-                    (Some(east), Some(south)) => format!("({east},{south})"),
-                    _ => self.t("无精确格子"),
+                    (Some(east), Some(south)) => format!("({east},{south}) "),
+                    _ => String::new(),
                 };
                 let precision = match location.precision {
                     CoordinatePrecision::Exact => String::new(),
                     CoordinatePrecision::Nearby => self.t("附近 · "),
-                    CoordinatePrecision::Area => self.t("范围资料 · "),
+                    CoordinatePrecision::Area => self.t("范围 · "),
                 };
                 let current_label = if current {
                     format!("{} · ", self.t("当前地图"))
@@ -1375,7 +1386,7 @@ impl MapperUi {
                     self.t("内置")
                 };
                 let text = format!(
-                    "{current_label}{} {precision}{coordinate} [{origin}]",
+                    "{current_label}{} {precision}{coordinate}[{origin}]",
                     location.map_name
                 );
                 let mut label = RichText::new(text).small();
@@ -1418,9 +1429,9 @@ impl MapperUi {
         }
         if !location.note.is_empty() {
             ui.label(
-                RichText::new(format!("  {}", location.note))
+                RichText::new(format!("  备注：{}", location.note))
                     .small()
-                    .color(theme.muted),
+                    .color(theme.text.gamma_multiply(0.78)),
             );
         }
     }

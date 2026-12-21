@@ -61,6 +61,25 @@ pub struct GatheringPointView {
     pub icon_path: Option<PathBuf>,
 }
 
+/// One gathering row listed for an offline/library map.  Range rows have no
+/// single cell: they remain visible with their location text and notes, but
+/// are never painted or highlighted as point markers.
+#[derive(Clone, Debug)]
+pub struct GatheringRecordView {
+    pub key: String,
+    pub item_id: String,
+    pub name: String,
+    pub level: u8,
+    pub cell: Option<Cell>,
+    pub precision: CoordinatePrecision,
+    pub origin: MarkerOrigin,
+    pub place: String,
+    pub note: String,
+    pub color: [u8; 3],
+    pub icon_key: Option<String>,
+    pub icon_path: Option<PathBuf>,
+}
+
 #[derive(Clone)]
 pub struct MapScene {
     pub revision: u64,
@@ -95,6 +114,8 @@ pub struct GatheringItemView {
     pub id: String,
     pub name: String,
     pub level: u8,
+    pub level_label: String,
+    pub aliases: Vec<String>,
     pub color: [u8; 3],
     pub icon_key: Option<String>,
     pub icon_path: Option<PathBuf>,
@@ -132,6 +153,9 @@ pub struct OfflineMapView {
     pub name: String,
     pub category: String,
     pub scene: Arc<MapScene>,
+    /// Every selected gathering row for this map, including range-only entries
+    /// that cannot appear in `scene.gathering` because they have no cell.
+    pub gathering_records: Vec<GatheringRecordView>,
     /// Active overlays drawn on the map.
     pub annotations: Vec<AnnotationView>,
     pub routes: Vec<MapRouteView>,

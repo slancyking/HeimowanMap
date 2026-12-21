@@ -16,8 +16,8 @@ use cg_guide::{
 use cg_map::{GraphicCatalogCache, MapPixels};
 use cg_ui::view_model::{
     AnnotationSchemeMapView, AnnotationSchemeView, AnnotationView, GatheringItemView,
-    GatheringLocationView, GatheringPointView, GatheringView, LibraryMapView, MapRouteView,
-    MapScene, OfflineMapView, StairPoint,
+    GatheringLocationView, GatheringPointView, GatheringRecordView, GatheringView, LibraryMapView,
+    MapRouteView, MapScene, OfflineMapView, StairPoint,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1335,8 +1335,8 @@ impl GuideState {
         script: ChineseScript,
     ) -> Option<OfflineMapView> {
         let loaded = self.offline.as_ref()?;
-        let gathering = if visible {
-            gathering_points(
+        let gathering_records = if visible {
+            gathering_records(
                 &self.library,
                 &self.data_dir,
                 &loaded.id,
@@ -1347,6 +1347,10 @@ impl GuideState {
         } else {
             Vec::new()
         };
+        let gathering = gathering_records
+            .iter()
+            .filter_map(gathering_point_from_record)
+            .collect();
         let scene = MapScene {
             revision: loaded.revision,
             key: format!("library:{}", loaded.id),
@@ -1375,6 +1379,7 @@ impl GuideState {
             name: ui_text(&loaded.name, script),
             category: ui_text(&loaded.category, script),
             scene: Arc::new(scene),
+            gathering_records,
             annotations,
             all_annotations,
             routes,
@@ -1418,7 +1423,7 @@ impl GuideState {
                             .catalog
                             .entry(&location.map_id)
                             .map(|entry| entry.display_name(script))
-                            .unwrap_or_else(|| ui_text(&location.place, script));
+                            .unwrap_or_else(|| game_text(&location.place, script));
                         let source = self
                             .library
                             .pack()
@@ -1435,11 +1440,13 @@ impl GuideState {
                             id: location.id.clone(),
                             map_id: location.map_id.clone(),
                             map_name,
-                            place: ui_text(&location.place, script),
+                            // Guide content is authored in Traditional Chinese;
+                            // convert it through game_text just like item names.
+                            place: game_text(&location.place, script),
                             east: location.east,
                             south: location.south,
                             precision: location.precision,
-                            note: ui_text(&location.note, script),
+                            note: game_text(&location.note, script),
                             source,
                             origin: location.origin,
                             is_current_map,
@@ -1447,24 +1454,24 @@ impl GuideState {
                         }
                     })
                     .collect();
-                locations.sort_by(|left, right| {
-                    (
-                        !left.is_current_map,
-                        left.map_name.clone(),
-                        left.east,
-                        left.south,
-                    )
-                        .cmp(&(
-                            !right.is_current_map,
-                            right.map_name.clone(),
-                            right.east,
-                            right.south,
-                        ))
-                });
+                // The pack already stores rows in the guide's authored order.
+                // A stable partition keeps that order while still bringing the
+                // player's current map to the top.
+                locations.sort_by_key(|location| !location.is_current_map);
                 GatheringItemView {
                     id: item.id.clone(),
                     name: item.display_name(script),
                     level: item.level,
+                    level_label: if item.level_label.is_empty() {
+                        item.level.to_string()
+                    } else {
+                        item.level_label.clone()
+                    },
+                    aliases: item
+                        .aliases
+                        .iter()
+                        .map(|alias| game_text(alias, script))
+                        .collect(),
                     color: item.color,
                     icon_key: item.icon_key.clone(),
                     icon_path: local_icon_path(&self.data_dir, item),
@@ -1567,26 +1574,54 @@ pub(crate) fn gathering_points(
     selected_item: Option<&str>,
     script: ChineseScript,
 ) -> Vec<GatheringPointView> {
+    gathering_records(library, data_dir, map_id, skill, selected_item, script)
+        .iter()
+        .filter_map(gathering_point_from_record)
+        .collect()
+}
+
+pub(crate) fn gathering_records(
+    library: &GatheringLibrary,
+    data_dir: &Path,
+    map_id: &str,
+    skill: Option<GatheringSkill>,
+    selected_item: Option<&str>,
+    script: ChineseScript,
+) -> Vec<GatheringRecordView> {
     library
         .markers_for_map(map_id, skill, selected_item)
         .into_iter()
-        .filter_map(|marker| {
-            let cell = marker.location.cell()?;
-            Some(GatheringPointView {
-                key: marker.location.id.clone(),
-                item_id: marker.item.id.clone(),
-                name: marker.item.display_name(script),
-                level: marker.item.level,
-                cell,
-                precision: marker.location.precision,
-                origin: marker.location.origin,
-                note: ui_text(&marker.location.note, script),
-                color: marker.item.color,
-                icon_key: marker.item.icon_key.clone(),
-                icon_path: local_icon_path(data_dir, marker.item),
-            })
+        .map(|marker| GatheringRecordView {
+            key: marker.location.id.clone(),
+            item_id: marker.item.id.clone(),
+            name: marker.item.display_name(script),
+            level: marker.item.level,
+            cell: marker.location.cell(),
+            precision: marker.location.precision,
+            origin: marker.location.origin,
+            place: game_text(&marker.location.place, script),
+            note: game_text(&marker.location.note, script),
+            color: marker.item.color,
+            icon_key: marker.item.icon_key.clone(),
+            icon_path: local_icon_path(data_dir, marker.item),
         })
         .collect()
+}
+
+fn gathering_point_from_record(record: &GatheringRecordView) -> Option<GatheringPointView> {
+    Some(GatheringPointView {
+        key: record.key.clone(),
+        item_id: record.item_id.clone(),
+        name: record.name.clone(),
+        level: record.level,
+        cell: record.cell?,
+        precision: record.precision,
+        origin: record.origin,
+        note: record.note.clone(),
+        color: record.color,
+        icon_key: record.icon_key.clone(),
+        icon_path: record.icon_path.clone(),
+    })
 }
 
 fn local_icon_path(data_dir: &Path, item: &cg_guide::GatheringItem) -> Option<PathBuf> {
@@ -1678,7 +1713,14 @@ mod tests {
             .iter()
             .find(|entry| entry.name == "盖雷布伦森林")
             .unwrap();
-        assert!(forest.gathering_count >= 5);
+        assert_eq!(
+            (
+                forest.gathering_count,
+                forest.gathering_pins,
+                forest.gathering_ranges
+            ),
+            (4, 4, 0)
+        );
         write_map(&temp.path().join("map/0/59500.dat"), 399, 399);
         guide
             .open_library_map(&forest.id, Some(temp.path()), false)
@@ -1694,27 +1736,22 @@ mod tests {
     fn gathering_navigation_requires_exact_location_on_the_current_map() {
         let temp = tempfile::tempdir().unwrap();
         let guide = GuideState::load(temp.path().join("guide"));
+        let star_sand = "mining:star-sand:r005:1:30002:92:246";
         assert_eq!(
             guide
-                .gathering_navigation_target(
-                    "mining:iron:11013:16:12",
-                    Some("bluecg:map/0/11013.dat")
-                )
+                .gathering_navigation_target(star_sand, Some("bluecg:map/0/30002.dat"))
                 .unwrap(),
-            Cell::new(16, 12)
+            Cell::new(92, 246)
         );
         assert!(matches!(
-            guide.gathering_navigation_target(
-                "mining:iron:11013:16:12",
-                Some("bluecg:map/0/59500.dat")
-            ),
+            guide.gathering_navigation_target(star_sand, Some("bluecg:map/0/59500.dat")),
             Err(GatheringNavError::Rejected {
                 reason: NavigationRejection::DifferentMap,
                 ..
             })
         ));
         assert!(matches!(
-            guide.gathering_navigation_target("mining:iron:11013:16:12", None),
+            guide.gathering_navigation_target(star_sand, None),
             Err(GatheringNavError::NoCurrentMap)
         ));
     }
@@ -1727,8 +1764,62 @@ mod tests {
         let results = guide.library_results(Some(temp.path()), ChineseScript::Simplified);
         assert!(results
             .iter()
-            .any(|entry| entry.name == "国营第24坑道 地下1楼"));
-        assert!(results.iter().any(|entry| entry.name == "盖雷布伦森林"));
+            .any(|entry| entry.name == "国营第24坑道 地下4楼"));
+        assert!(results
+            .iter()
+            .any(|entry| entry.name == "维诺亚洞穴 地下1楼"));
+        assert!(!results.iter().any(|entry| entry.name == "盖雷布伦森林"));
+    }
+
+    #[test]
+    fn gathering_view_keeps_guide_order_labels_aliases_and_script_conversion() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut guide = GuideState::load(temp.path().join("guide"));
+        guide.set_gathering_skill(GatheringSkill::Logging);
+
+        let traditional = guide.gathering_view(None, ChineseScript::Traditional);
+        let first_two: Vec<_> = traditional
+            .items
+            .iter()
+            .take(2)
+            .map(|item| item.name.as_str())
+            .collect();
+        assert_eq!(first_two, ["蘋果薄荷", "印度輕木"]);
+        let carrot = traditional
+            .items
+            .iter()
+            .find(|item| item.id == "logging:magic-carrot")
+            .unwrap();
+        assert_eq!(carrot.level_label, "8C");
+        let hemlock = traditional
+            .items
+            .iter()
+            .find(|item| item.id == "logging:hemlock")
+            .unwrap();
+        assert_eq!(hemlock.locations[0].note, "兩者距離、量產相近");
+        assert_eq!(hemlock.locations[1].note, "兩者距離、量產相近");
+
+        let simplified = guide.gathering_view(None, ChineseScript::Simplified);
+        assert_eq!(simplified.items[0].name, "苹果薄荷");
+        let hemlock = simplified
+            .items
+            .iter()
+            .find(|item| item.id == "logging:hemlock")
+            .unwrap();
+        assert_eq!(hemlock.locations[0].note, "两者距离、量产相近");
+
+        guide.set_gathering_skill(GatheringSkill::Cutting);
+        let cutting = guide.gathering_view(None, ChineseScript::Simplified);
+        let cotton = cutting
+            .items
+            .iter()
+            .find(|item| item.id == "cutting:abanis-cotton")
+            .unwrap();
+        assert_eq!(cotton.level_label, "8B");
+        assert_eq!(
+            cotton.aliases,
+            ["阿巴尼斯制的线", "阿巴尼斯制的布", "阿巴尼斯棉线"]
+        );
     }
 
     #[test]
@@ -1774,12 +1865,29 @@ mod tests {
                 kur.gathering_pins,
                 kur.gathering_ranges
             ),
-            (25, 18, 7)
+            (22, 22, 0)
         );
         let all_scene = guide
             .offline_view(true, None, ChineseScript::Traditional)
             .unwrap();
-        assert_eq!(all_scene.scene.gathering.len(), 18);
+        assert_eq!(all_scene.scene.gathering.len(), 22);
+        assert_eq!(all_scene.gathering_records.len(), 22);
+        let fantasy = all_scene
+            .gathering_records
+            .iter()
+            .find(|record| record.item_id == "logging:fantasy-flower")
+            .unwrap();
+        assert_eq!(fantasy.cell, Some(Cell::new(308, 877)));
+        assert_eq!(fantasy.precision, CoordinatePrecision::Exact);
+        assert_eq!(fantasy.place, "庫魯克斯島 (307,875 ~ 310,880)");
+        assert!(fantasy.note.contains("魯米那斯村的門口"));
+        let mandrake: Vec<_> = all_scene
+            .gathering_records
+            .iter()
+            .filter(|record| record.item_id == "logging:mandrake")
+            .map(|record| record.cell.unwrap())
+            .collect();
+        assert_eq!(mandrake, [Cell::new(585, 500), Cell::new(665, 573)]);
 
         guide.set_library_gathering_filter(Some(GatheringSkill::Hunting));
         let hunting = guide
@@ -1794,7 +1902,7 @@ mod tests {
                 hunting.gathering_pins,
                 hunting.gathering_ranges
             ),
-            (15, 12, 3)
+            (13, 13, 0)
         );
         let hunting_scene = guide
             .offline_view(
@@ -1803,7 +1911,103 @@ mod tests {
                 ChineseScript::Traditional,
             )
             .unwrap();
-        assert_eq!(hunting_scene.scene.gathering.len(), 12);
+        assert_eq!(hunting_scene.scene.gathering.len(), 13);
+        assert_eq!(hunting_scene.gathering_records.len(), 13);
+        assert!(hunting_scene
+            .gathering_records
+            .iter()
+            .all(|record| record.cell.is_some()));
+        let onion = hunting_scene
+            .gathering_records
+            .iter()
+            .find(|record| record.item_id == "hunting:onion-special")
+            .unwrap();
+        assert_eq!(onion.cell, Some(Cell::new(745, 560)));
+        assert_eq!(onion.precision, CoordinatePrecision::Exact);
+        assert_eq!(onion.place, "庫魯克斯島 (740,555 ~ 750,565)");
+    }
+
+    #[test]
+    fn map_library_records_include_corrected_range_and_point_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let guide = GuideState::load(temp.path().join("guide"));
+
+        let bamboo = gathering_records(
+            guide.gathering(),
+            temp.path(),
+            "bluecg:map/0/30001.dat",
+            Some(GatheringSkill::Hunting),
+            None,
+            ChineseScript::Traditional,
+        );
+        let bamboo: Vec<_> = bamboo
+            .iter()
+            .filter(|record| record.item_id == "hunting:bamboo-shoot")
+            .collect();
+        assert_eq!(bamboo.len(), 1);
+        assert_eq!(bamboo[0].cell, Some(Cell::new(421, 91)));
+        assert_eq!(bamboo[0].precision, CoordinatePrecision::Exact);
+        assert_eq!(bamboo[0].place, "德威特島(414-428.88~94)");
+        assert_eq!(bamboo[0].note, "由玩家推薦");
+
+        let magic = gathering_records(
+            guide.gathering(),
+            temp.path(),
+            "bluecg:map/0/4400.dat",
+            Some(GatheringSkill::Hunting),
+            Some("hunting:abanis-melon"),
+            ChineseScript::Traditional,
+        );
+        assert_eq!(magic.len(), 1);
+        assert_eq!(magic[0].cell, Some(Cell::new(88, 76)));
+        assert_eq!(magic[0].place, "魔法大學(88,76)");
+
+        let lake = gathering_records(
+            guide.gathering(),
+            temp.path(),
+            "bluecg:map/0/4457.dat",
+            Some(GatheringSkill::Hunting),
+            None,
+            ChineseScript::Traditional,
+        );
+        assert_eq!(lake.len(), 1);
+        assert_eq!(lake[0].item_id, "hunting:wetland-viper");
+        assert_eq!(lake[0].cell, Some(Cell::new(37, 49)));
+
+        let parchment = gathering_records(
+            guide.gathering(),
+            temp.path(),
+            "bluecg:map/0/300.dat",
+            Some(GatheringSkill::Hunting),
+            Some("hunting:parchment"),
+            ChineseScript::Traditional,
+        );
+        assert_eq!(parchment.len(), 2);
+        assert_eq!(
+            parchment
+                .iter()
+                .map(|record| record.cell.unwrap())
+                .collect::<Vec<_>>(),
+            [Cell::new(511, 231), Cell::new(580, 422)]
+        );
+        assert!(parchment.iter().all(|record| {
+            record.precision == CoordinatePrecision::Exact
+                && record.place.starts_with("索奇亞 ")
+                && record.note.contains("約100MP")
+        }));
+
+        let crimson = gathering_records(
+            guide.gathering(),
+            temp.path(),
+            "bluecg:map/0/46014.dat",
+            Some(GatheringSkill::Mining),
+            Some("mining:crimson-ore"),
+            ChineseScript::Traditional,
+        );
+        assert_eq!(crimson.len(), 1);
+        assert_eq!(crimson[0].cell, Some(Cell::new(145, 135)));
+        assert_eq!(crimson[0].precision, CoordinatePrecision::Exact);
+        assert!(crimson[0].place.contains("145.135 ~ 155.140"));
     }
 
     #[test]
@@ -1818,10 +2022,13 @@ mod tests {
             .offline_view(false, None, ChineseScript::Traditional)
             .unwrap();
         assert!(hidden.scene.gathering.is_empty());
+        assert!(hidden.gathering_records.is_empty());
         let shown = guide
             .offline_view(true, None, ChineseScript::Traditional)
             .unwrap();
         assert!(!shown.scene.gathering.is_empty());
+        assert_eq!(shown.scene.gathering.len(), 22);
+        assert_eq!(shown.gathering_records.len(), 22);
     }
 
     #[test]

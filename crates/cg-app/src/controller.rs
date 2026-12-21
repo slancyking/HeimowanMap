@@ -2706,23 +2706,23 @@ mod tests {
             MapColors::default(),
         ));
         let loaded = controller.loaded.as_mut().unwrap();
-        loaded.key = r"map\0\11013.dat".to_owned();
+        loaded.key = r"map\0\11000.dat".to_owned();
         loaded.terrain = terrain;
         loaded.pixels = pixels;
         controller.tracker.observe(PollInput {
             process_id: 42,
-            title: "BlueCG [露比 I] Map:國營第24坑道 Name:角色 Hp:100",
+            title: "BlueCG [露比 I] Map:維諾亞洞穴 Name:角色 Hp:100",
             memory_identity: Some(&MemoryIdentity::default()),
-            map_path: Some(r"map\0\11013.dat"),
+            map_path: Some(r"map\0\11000.dat"),
         });
 
         controller.apply(UiAction::NavigateGathering {
-            location_id: "mining:iron:11013:16:12".to_owned(),
+            location_id: "mining:gold:r021:1:11000:53:9".to_owned(),
         });
 
-        assert_eq!(controller.tracker.target(), Some(Cell::new(16, 12)));
+        assert_eq!(controller.tracker.target(), Some(Cell::new(53, 9)));
         assert!(controller.route.is_some());
-        assert_eq!(controller.selected_cell, Some(Cell::new(16, 12)));
+        assert_eq!(controller.selected_cell, Some(Cell::new(53, 9)));
         assert_eq!(controller.view_model().gathering.message, None);
     }
 
@@ -2830,7 +2830,7 @@ mod tests {
         controller.tracker.set_target(Some(Cell::new(2, 2)));
 
         controller.apply(UiAction::NavigateGathering {
-            location_id: "mining:copper:59500:199:211".to_owned(),
+            location_id: "mining:gold:r022:2:15000:14:41".to_owned(),
         });
 
         assert_eq!(controller.tracker.target(), Some(Cell::new(2, 2)));

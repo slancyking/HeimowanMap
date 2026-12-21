@@ -11,6 +11,29 @@ fn name_search_normalizes_scripts_and_aliases() {
 }
 
 #[test]
+fn gathering_guides_resolve_their_reviewed_map_names_and_variants() {
+    let catalog = MapCatalog::bundled().unwrap();
+    for (query, expected) in [
+        ("德威特島", "bluecg:map/0/30001.dat"),
+        ("哈拿可半島", "bluecg:map/0/30002.dat"),
+        ("哈那可半島", "bluecg:map/0/30002.dat"),
+        ("普雷德島", "bluecg:map/0/65200.dat"),
+        ("大風穴山頂", "bluecg:map/0/13001.dat"),
+        ("通往摩頓村的通道", "bluecg:map/0/32505.dat"),
+        ("地底湖 地下2樓", "bluecg:map/0/4457.dat"),
+        ("地底湖 地下1樓", "bluecg:map/0/4456.dat"),
+    ] {
+        assert!(
+            catalog
+                .search(query)
+                .iter()
+                .any(|entry| entry.id == expected),
+            "{query} should resolve to {expected}"
+        );
+    }
+}
+
+#[test]
 fn runtime_path_resolves_to_the_same_stable_map_id() {
     let catalog = MapCatalog::bundled().unwrap();
     let entry = catalog.search("国营第24坑道 地下1楼")[0];

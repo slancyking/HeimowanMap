@@ -55,6 +55,14 @@ pub struct GatheringItem {
     pub name: String,
     pub skill: GatheringSkill,
     pub level: u8,
+    /// Original branch label from the guide (for example `8A`, `8B`).
+    /// `level` remains numeric for sorting and filtering.
+    #[serde(default)]
+    pub level_label: String,
+    /// Guide row order within one skill, used to keep same-level alternatives
+    /// in their authored order.
+    #[serde(default = "default_item_order")]
+    pub order: u16,
     #[serde(default)]
     pub aliases: Vec<String>,
     #[serde(default)]
@@ -75,6 +83,10 @@ impl GatheringItem {
 
 fn default_color() -> [u8; 3] {
     [90, 132, 168]
+}
+
+fn default_item_order() -> u16 {
+    u16::MAX
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,16 +138,6 @@ struct GatheringPackFile {
     locations: Vec<GatheringLocation>,
 }
 
-#[derive(Deserialize)]
-struct GatheringItemsFile {
-    items: Vec<GatheringItem>,
-}
-
-#[derive(Deserialize)]
-struct GatheringLocationsFile {
-    locations: Vec<GatheringLocation>,
-}
-
 #[derive(Debug, Error)]
 pub enum PackError {
     #[error("unable to decode gathering pack: {0}")]
@@ -146,14 +148,7 @@ pub enum PackError {
 
 impl GatheringPack {
     pub fn bundled() -> Result<Self, PackError> {
-        let mut pack = Self::from_json(include_str!("../data/gathering.json"))?;
-        let extra: GatheringItemsFile =
-            serde_json::from_str(include_str!("../data/gathering_items.json"))?;
-        pack.items.extend(extra.items);
-        let wiki_locations: GatheringLocationsFile =
-            serde_json::from_str(include_str!("../data/gathering_locations_wiki.json"))?;
-        pack.locations.extend(wiki_locations.locations);
-        Ok(pack)
+        Self::from_json(include_str!("../data/gathering.json"))
     }
 
     pub fn from_json(text: &str) -> Result<Self, PackError> {
@@ -196,7 +191,12 @@ impl GatheringPack {
             .filter(|item| item.skill == skill)
             .collect();
         result.sort_by(|left, right| {
-            (left.level, &left.name, &left.id).cmp(&(right.level, &right.name, &right.id))
+            (left.level, left.order, &left.name, &left.id).cmp(&(
+                right.level,
+                right.order,
+                &right.name,
+                &right.id,
+            ))
         });
         result
     }
