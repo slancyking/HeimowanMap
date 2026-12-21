@@ -1,5 +1,6 @@
 use crate::game_text::{display_text, display_ui_text};
-use crate::local_maps::{gathering_points, GatheringNavError, GuideState};
+use crate::local_maps::{gathering_points, migrate_legacy_data, GatheringNavError, GuideState};
+use crate::tasks::{ResolvedTaskMap, TaskState};
 use crate::update::UpdateManager;
 use cg_clues::chat_log::ChatLogReader;
 use cg_clues::{find_farthest_excluding_arrival, ClueCache};
@@ -14,7 +15,10 @@ use cg_map::{
     MapColors, MapData, MapPixels, MarkerKind, TeleportGroup, TerrainMap,
 };
 use cg_route::{RoutePlan, RoutePlanner};
-use cg_settings::{import_legacy_cg_stair_finder, Settings, SettingsStore, WindowBounds};
+use cg_settings::{
+    import_legacy_cg_stair_finder, read_settings_without_writing, Settings, SettingsStore,
+    WindowBounds,
+};
 use cg_ui::app::{DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE, WINDOW_LAYOUT_VERSION};
 use cg_ui::view_model::{
     AnnotationVisibility, ConnectionStatus, MapLibraryView, MapScene, NamedPoint, RouteView,
@@ -94,6 +98,7 @@ pub struct AppController {
     title_drop_started: Option<Instant>,
     scene_revision: u64,
     guide: GuideState,
+    tasks: TaskState,
     update: UpdateManager,
 }
 
@@ -109,7 +114,7 @@ impl AppController {
         let app_data = std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| exe_dir.clone());
-        let fallback = app_data.join("HeimowanMap").join("settings.json");
+        let fallback = portable.clone();
         let legacy_paths = [
             exe_dir.join("CgStairFinder.json"),
             app_data.join("CgStairFinder").join("CgStairFinder.json"),
@@ -117,13 +122,13 @@ impl AppController {
         let settings_store = SettingsStore::new(portable.clone(), fallback.clone());
         log::info!(
             target: "heimowan_map::startup",
-            "[控制器] 便携设置={}，回退设置={}，便携文件存在={}",
+            "[控制器] 设置={}，便携文件存在={}",
             portable.display(),
-            fallback.display(),
             settings_store.exists()
         );
         let mut dirty = false;
         let previous_fallbacks = [
+            app_data.join("HeimowanMap").join("settings.json"),
             app_data.join("DamowanMap").join("settings.json"),
             app_data.join("WanwanMap").join("settings.json"),
         ];
@@ -132,7 +137,7 @@ impl AppController {
             settings_store.load()
         } else if let Some(previous) = previous_fallbacks.iter().find(|path| path.is_file()) {
             dirty = true;
-            SettingsStore::new(previous, previous).load()
+            read_settings_without_writing(previous).unwrap_or_default()
         } else {
             let imported = legacy_paths
                 .iter()
@@ -173,9 +178,6 @@ impl AppController {
             if let Err(error) = settings_store.save(&settings) {
                 log::warn!(target: "heimowan_map::startup", "[控制器] 写入便携设置失败：{error}");
             }
-            if let Err(error) = settings_store.save_fallback(&settings) {
-                log::warn!(target: "heimowan_map::startup", "[控制器] 写入回退设置失败：{error}");
-            }
         }
         log::info!(target: "heimowan_map::startup", "[控制器] 枚举游戏窗口：开始");
         let windows = list_game_windows();
@@ -186,7 +188,15 @@ impl AppController {
         );
         let selected_process_id = windows.first().map(|window| window.process_id);
         log::info!(target: "heimowan_map::startup", "[控制器] 载入指南与采集资料：开始");
-        let guide = GuideState::load(app_data.join("HeimowanMap"));
+        let legacy_data = app_data.join("HeimowanMap");
+        if let Err(error) = migrate_legacy_data(&legacy_data, &exe_dir) {
+            log::warn!(
+                target: "heimowan_map::startup",
+                "[控制器] 旧版地图与标记数据未能复制到程序目录：{error}"
+            );
+        }
+        let guide = GuideState::load(exe_dir.clone());
+        let tasks = TaskState::load_portable(&exe_dir, &legacy_data);
         log::info!(target: "heimowan_map::startup", "[控制器] 载入指南与采集资料：完成");
         let mut update = UpdateManager::new(env!("CARGO_PKG_VERSION"));
         log::info!(target: "heimowan_map::startup", "[控制器] 启动后台更新检查");
@@ -222,6 +232,7 @@ impl AppController {
             title_drop_started: None,
             scene_revision: 0,
             guide,
+            tasks,
             update,
         }
     }
@@ -230,6 +241,7 @@ impl AppController {
         self.update.poll();
         self.guide.poll_package_export();
         self.guide.poll_package_import();
+        self.poll_wiki_tasks();
         let now = Instant::now();
         if !self.tracker.is_running() {
             let refresh_due = self
@@ -257,6 +269,19 @@ impl AppController {
             || self.update.is_installing()
             || self.guide.package_export_in_progress()
             || self.guide.package_import_in_progress()
+            || self.tasks.wiki_loading()
+    }
+
+    fn poll_wiki_tasks(&mut self) {
+        let guide = &self.guide;
+        self.tasks.poll_wiki(
+            |name| {
+                guide
+                    .resolve_map_name(name)
+                    .map(|(id, path, name)| ResolvedTaskMap { id, path, name })
+            },
+            unix_now(),
+        );
     }
 
     pub fn exit_requested(&self) -> bool {
@@ -369,6 +394,7 @@ impl AppController {
                     AnnotationKind::SpecialEvent => {
                         self.settings.annotation_event_visible = visible
                     }
+                    AnnotationKind::Location => self.settings.annotation_location_visible = visible,
                 }
                 self.save_settings();
             }
@@ -409,6 +435,21 @@ impl AppController {
                 self.rebuild_route();
             }
             UiAction::NavigateMarker { key, cell } => {
+                if key.starts_with("task:") {
+                    let current_map_id = self
+                        .tracker
+                        .visible_map_path()
+                        .and_then(|path| self.guide.map_id_for_path(path));
+                    let current_bounds = self.visible_task_map_bounds();
+                    let valid = self
+                        .tasks
+                        .task_annotations_in_bounds(current_map_id, current_bounds)
+                        .iter()
+                        .any(|target| target.id == key && target.cell == cell);
+                    if !valid {
+                        return;
+                    }
+                }
                 log::info!(
                     target: "heimowan_map::runtime",
                     "[操作] 单击地图标记导航：key={key}，cell=({}, {})",
@@ -420,6 +461,37 @@ impl AppController {
                 self.selected_cell = Some(cell);
                 self.tracker.set_target(Some(cell));
                 self.rebuild_route();
+            }
+            UiAction::NavigateTaskCoordinate {
+                guide_id,
+                step_id,
+                target_id,
+                cell,
+            } => {
+                let current_map_id = self
+                    .tracker
+                    .visible_map_path()
+                    .and_then(|path| self.guide.map_id_for_path(path));
+                let bounds = self.visible_task_map_bounds();
+                let valid_map = bounds.is_some_and(|(width, height)| {
+                    cell.east >= 0 && cell.south >= 0 && cell.east < width && cell.south < height
+                });
+                let valid_target = self
+                    .tasks
+                    .target(&guide_id, &step_id, &target_id)
+                    .is_some_and(|target| {
+                        target.cell == Some(cell)
+                            && (target.map.map_id.is_none()
+                                || target.map.map_id.as_deref() == current_map_id)
+                    });
+                if valid_map && valid_target {
+                    let key = format!("task:{guide_id}:{step_id}:{target_id}");
+                    self.automatic_target = false;
+                    self.tracker.select_item(Some(key));
+                    self.selected_cell = Some(cell);
+                    self.tracker.set_target(Some(cell));
+                    self.rebuild_route();
+                }
             }
             UiAction::SelectItem { key, cell } => {
                 if self.tracker.selected_item() == Some(key.as_str()) {
@@ -509,17 +581,130 @@ impl AppController {
             UiAction::ImportMapPackage(path) => {
                 self.guide.import_package(Path::new(&path), unix_now());
             }
+            UiAction::ImportMarkerScheme(path) => {
+                self.guide
+                    .import_marker_scheme(Path::new(&path), unix_now());
+            }
+            UiAction::ImportMarkerSchemeText(text) => {
+                self.guide.import_marker_scheme_text(&text, unix_now());
+            }
+            UiAction::ExportMarkerScheme {
+                path,
+                scheme_id,
+                current_map_only,
+                package_name,
+            } => {
+                self.guide.export_marker_scheme(
+                    Path::new(&path),
+                    &scheme_id,
+                    current_map_only,
+                    &package_name,
+                );
+            }
+            UiAction::SelectAnnotationScheme(id) => {
+                if let Err(error) = self.guide.select_annotation_scheme(&id) {
+                    self.guide.set_package_status(error);
+                }
+            }
+            UiAction::CreateAnnotationScheme { name } => {
+                match self.guide.create_annotation_scheme(&name, unix_now()) {
+                    Ok(_) => self
+                        .guide
+                        .set_package_status("已新建标记方案，可向其中添加标记"),
+                    Err(error) => self
+                        .guide
+                        .set_package_status(format!("新建标记方案失败：{error}")),
+                }
+            }
+            UiAction::RenameAnnotationScheme { id, name } => {
+                match self.guide.rename_annotation_scheme(&id, &name) {
+                    Ok(()) => self.guide.set_package_status("已重命名标记方案"),
+                    Err(error) => self
+                        .guide
+                        .set_package_status(format!("重命名标记方案失败：{error}")),
+                }
+            }
+            UiAction::DeleteAnnotationScheme(id) => {
+                match self.guide.delete_annotation_scheme(&id) {
+                    Ok(()) => self.guide.set_package_status("已删除标记方案"),
+                    Err(error) => self
+                        .guide
+                        .set_package_status(format!("删除标记方案失败：{error}")),
+                }
+            }
+            UiAction::SetAnnotationSchemeActive { scheme_id, active } => {
+                if let Err(error) = self.guide.set_annotation_scheme_active(&scheme_id, active) {
+                    self.guide.set_package_status(error);
+                }
+            }
+            UiAction::SetAnnotationMapActive {
+                scheme_id,
+                map_key,
+                active,
+            } => {
+                if let Err(error) = self
+                    .guide
+                    .set_annotation_map_active(&scheme_id, &map_key, active)
+                {
+                    self.guide.set_package_status(error);
+                }
+            }
+            UiAction::SaveMapRoute {
+                id,
+                scheme_id,
+                map_key,
+                name,
+                note,
+                waypoints,
+                direction,
+                style,
+            } => {
+                match self.guide.save_annotation_route(
+                    id.as_deref(),
+                    &scheme_id,
+                    &map_key,
+                    &name,
+                    &note,
+                    waypoints,
+                    direction,
+                    style,
+                    unix_now(),
+                ) {
+                    Ok(_) => self.guide.set_package_status("已保存路线"),
+                    Err(error) => self
+                        .guide
+                        .set_package_status(format!("保存路线失败：{error}")),
+                }
+            }
+            UiAction::SetMapRouteVisible { id, visible } => {
+                if let Err(error) = self.guide.set_route_visible(&id, visible) {
+                    self.guide.set_package_status(error);
+                }
+            }
+            UiAction::DeleteMapRoute(id) => {
+                if let Err(error) = self.guide.delete_route(&id) {
+                    self.guide.set_package_status(error);
+                } else {
+                    self.guide.set_package_status("已删除路线");
+                }
+            }
             UiAction::AddAnnotation {
+                scheme_id,
                 map_key,
                 kind,
                 cell,
                 name,
                 note,
             } => {
-                if let Err(error) =
-                    self.guide
-                        .add_annotation(&map_key, kind, cell, &name, &note, unix_now())
-                {
+                if let Err(error) = self.guide.add_annotation(
+                    &scheme_id,
+                    &map_key,
+                    kind,
+                    cell,
+                    &name,
+                    &note,
+                    unix_now(),
+                ) {
                     self.guide
                         .set_package_status(format!("添加标注失败：{error}"));
                 } else {
@@ -550,6 +735,143 @@ impl AppController {
                     self.guide.set_package_status("已删除标注");
                 }
             }
+            UiAction::SetTasksOpen(open) => {
+                self.tasks.set_open(open);
+            }
+            UiAction::OpenTaskLibraryFolder => match self.tasks.ensure_library_dir() {
+                Ok(path) => {
+                    if let Err(error) = std::process::Command::new("explorer.exe")
+                        .arg(&path)
+                        .spawn()
+                    {
+                        self.tasks
+                            .note(format!("无法打开任务文件夹：{error}（{}）", path.display()));
+                    }
+                }
+                Err(error) => self.tasks.note(format!("无法创建任务文件夹：{error}")),
+            },
+            UiAction::NewTask => {
+                self.tasks.set_open(true);
+                self.tasks.new_task();
+            }
+            UiAction::EditTask(id) => {
+                self.tasks.edit_task(&id);
+            }
+            UiAction::DeleteTask(id) => {
+                self.tasks.delete_task(&id, unix_now());
+            }
+            UiAction::CancelTaskEditor => {
+                self.tasks.cancel_edit();
+            }
+            UiAction::SaveTaskDraft(draft) => {
+                self.tasks.save_draft(draft, unix_now());
+            }
+            UiAction::ImportTaskText(text) => {
+                self.tasks.set_open(true);
+                self.tasks.import_text(&text);
+            }
+            UiAction::ImportWikiUrl(url) => {
+                self.tasks.set_open(true);
+                self.tasks.start_wiki_import(&url, unix_now());
+            }
+            UiAction::ResolveTaskImport { update_existing } => {
+                self.tasks.resolve_import(update_existing, unix_now());
+            }
+            UiAction::PinTask(id) => {
+                self.tasks.pin_task(&id);
+                self.clear_selected_task_navigation(&id);
+            }
+            UiAction::ExpandTask(id) => {
+                self.tasks.expand_task(&id);
+            }
+            UiAction::CompleteTaskStep { guide_id, step_id } => {
+                self.tasks.complete(&guide_id, &step_id, unix_now());
+                if self
+                    .tracker
+                    .selected_item()
+                    .is_some_and(|key| key.starts_with(&format!("task:{guide_id}:{step_id}:")))
+                {
+                    self.clear_task_navigation();
+                }
+            }
+            UiAction::SkipTaskStep { guide_id, step_id } => {
+                self.tasks.skip(&guide_id, &step_id, unix_now());
+                if self
+                    .tracker
+                    .selected_item()
+                    .is_some_and(|key| key.starts_with(&format!("task:{guide_id}:{step_id}:")))
+                {
+                    self.clear_task_navigation();
+                }
+            }
+            UiAction::UndoTaskStep { guide_id, step_id } => {
+                self.tasks.undo(&guide_id, &step_id, unix_now());
+            }
+            UiAction::RestartTask(id) => {
+                self.tasks.restart(&id, unix_now());
+                self.clear_selected_task_navigation(&id);
+            }
+            UiAction::SelectTaskStep { guide_id, step_id } => {
+                self.tasks.select_step(&guide_id, &step_id, unix_now());
+                self.clear_selected_task_navigation(&guide_id);
+            }
+            UiAction::OpenTaskTargetMap {
+                guide_id,
+                step_id,
+                target_id,
+            } => {
+                if let Some(target) = self.tasks.target(&guide_id, &step_id, &target_id) {
+                    if let (Some(map_id), Some(cell)) = (target.map.map_id, target.cell) {
+                        self.tasks
+                            .set_pending(cg_tasks::progress::PendingTaskTarget {
+                                guide_id,
+                                step_id,
+                                target_id,
+                                map_id: map_id.clone(),
+                                east: cell.east,
+                                south: cell.south,
+                            });
+                        if let Err(error) = self.guide.open_library_map(
+                            &map_id,
+                            self.settings.cg_dir.as_deref(),
+                            self.settings.dark_mode,
+                        ) {
+                            self.guide
+                                .set_package_status(format!("目标地图暂时无法离线打开：{error}"));
+                        }
+                    }
+                }
+            }
+            UiAction::ConfirmPendingTaskTarget => {
+                if let Some(pending) = self.tasks.take_pending() {
+                    let current_map_id = self
+                        .tracker
+                        .visible_map_path()
+                        .and_then(|path| self.guide.map_id_for_path(path));
+                    if current_map_id == Some(pending.map_id.as_str()) {
+                        let cell = Cell::new(pending.east, pending.south);
+                        let in_bounds = self.loaded.as_ref().is_some_and(|loaded| {
+                            cell.east >= 0
+                                && cell.south >= 0
+                                && cell.east < loaded.terrain.width()
+                                && cell.south < loaded.terrain.height()
+                        });
+                        if !in_bounds {
+                            self.tasks.note("待处理坐标超出当前地图范围，未开始寻路");
+                            return;
+                        }
+                        let key = format!(
+                            "task:{}:{}:{}",
+                            pending.guide_id, pending.step_id, pending.target_id
+                        );
+                        self.automatic_target = false;
+                        self.tracker.select_item(Some(key));
+                        self.selected_cell = Some(cell);
+                        self.tracker.set_target(Some(cell));
+                        self.rebuild_route();
+                    }
+                }
+            }
             UiAction::SetGatheringOpen(open) => {
                 self.guide.set_gathering_open(open);
             }
@@ -562,6 +884,33 @@ impl AppController {
             UiAction::NavigateGathering { location_id } => {
                 self.apply_gathering_navigation(&location_id);
             }
+        }
+    }
+
+    fn visible_task_map_bounds(&self) -> Option<(i32, i32)> {
+        let path = self.tracker.visible_map_path()?;
+        let loaded = self.loaded.as_ref()?;
+        (self.tracker.connection() == ConnectionState::Online
+            && loaded.key.eq_ignore_ascii_case(path))
+        .then(|| (loaded.terrain.width(), loaded.terrain.height()))
+    }
+
+    fn clear_task_navigation(&mut self) {
+        self.automatic_target = false;
+        self.tracker.select_item(None);
+        self.tracker.set_target(None);
+        self.selected_cell = None;
+        self.route = None;
+        self.route_key = None;
+    }
+
+    fn clear_selected_task_navigation(&mut self, guide_id: &str) {
+        if self
+            .tracker
+            .selected_item()
+            .is_some_and(|key| key.starts_with(&format!("task:{guide_id}:")))
+        {
+            self.clear_task_navigation();
         }
     }
 
@@ -835,6 +1184,7 @@ impl AppController {
             gathering: self.settings.annotation_gathering_visible,
             level_one_monster: self.settings.annotation_monster_visible,
             special_event: self.settings.annotation_event_visible,
+            location: self.settings.annotation_location_visible,
         };
         let map_annotations = if visible_scene.is_some() {
             visible_path
@@ -843,11 +1193,46 @@ impl AppController {
         } else {
             Vec::new()
         };
-        let live_annotations = map_annotations
+        let mut live_annotations: Vec<_> = map_annotations
             .iter()
             .filter(|annotation| annotation_visibility.is_visible(annotation.kind))
             .cloned()
             .collect();
+        let live_routes = if visible_scene.is_some() {
+            visible_path
+                .map(|path| self.guide.route_views(path))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let task_bounds = visible_scene.as_ref().and(self.visible_task_map_bounds());
+        let task_annotations = self
+            .tasks
+            .task_annotations_in_bounds(current_map_id.as_deref(), task_bounds);
+        live_annotations.extend(task_annotations.iter().cloned());
+        let mut tasks = self
+            .tasks
+            .view_with_bounds(current_map_id.as_deref(), task_bounds);
+        tasks.map_choices = self
+            .guide
+            .known_map_choices()
+            .into_iter()
+            .map(|(id, name)| cg_ui::view_model::TaskMapChoiceView { id, name })
+            .collect();
+        let library_selected = if self.guide.library_open() {
+            self.guide.offline_view(
+                self.settings.gathering_visible,
+                self.guide.library_gathering_filter(),
+                self.settings.game_text_script,
+            )
+        } else {
+            None
+        };
+        let annotation_schemes = self.guide.annotation_scheme_views(
+            library_selected
+                .as_ref()
+                .map(|selected| selected.map_key.as_str()),
+        );
         let library = MapLibraryView {
             open: self.guide.library_open(),
             query: self.guide.library_query().to_owned(),
@@ -859,15 +1244,7 @@ impl AppController {
             } else {
                 Vec::new()
             },
-            selected: if self.guide.library_open() {
-                self.guide.offline_view(
-                    self.settings.gathering_visible,
-                    self.guide.library_gathering_filter(),
-                    self.settings.game_text_script,
-                )
-            } else {
-                None
-            },
+            selected: library_selected,
             message: self
                 .guide
                 .library_message()
@@ -877,6 +1254,11 @@ impl AppController {
                 .guide
                 .package_status()
                 .map(|status| self.ui_text(status)),
+            annotation_schemes,
+            selected_annotation_scheme: self.guide.selected_annotation_scheme().to_owned(),
+            marker_export_plaintext: self
+                .guide
+                .marker_export_plaintext(self.guide.selected_annotation_scheme()),
         };
         ViewModel {
             version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -916,9 +1298,12 @@ impl AppController {
                 .map(|error| self.ui_text(error)),
             gathering,
             library,
+            tasks,
+            task_annotations,
             annotation_visibility,
             map_annotations,
             live_annotations,
+            live_routes,
             update_status: self.ui_text(&self.update.status_text()),
             update_progress: self.update.progress(),
             update_progress_text: self.update.progress_text(),
@@ -1499,12 +1884,6 @@ impl AppController {
                 "[设置] 保存设置失败：{error}"
             );
         }
-        if let Err(error) = self.settings_store.save_fallback(&self.settings) {
-            log::warn!(
-                target: "heimowan_map::runtime",
-                "[设置] 保存回退设置失败：{error}"
-            );
-        }
     }
 
     fn game_text(&self, text: &str) -> String {
@@ -1666,6 +2045,7 @@ mod tests {
             title_drop_started: None,
             scene_revision: 0,
             guide: GuideState::load(temp.path().join("guide")),
+            tasks: TaskState::load(temp.path()),
             update: UpdateManager::new("test"),
         };
         let map = MapData {
@@ -1860,10 +2240,9 @@ mod tests {
     fn checkbox_preferences_are_saved_and_reloaded() {
         let temp = TempDir::new().unwrap();
         let mut controller = controller_with_map(&temp);
-        controller.settings_store = SettingsStore::new(
-            temp.path().join("portable.json"),
-            temp.path().join("fallback.json"),
-        );
+        let settings_path = temp.path().join("settings.json");
+        controller.settings_store =
+            SettingsStore::new(settings_path.clone(), settings_path.clone());
 
         controller.apply(UiAction::SetNpcVisible(false));
         controller.apply(UiAction::SetFollow(false));
@@ -1873,23 +2252,11 @@ mod tests {
         assert!(!view.npc_visible);
         assert!(!view.follow_player);
         assert!(!view.stair_guidance);
-        let reloaded = SettingsStore::new(
-            temp.path().join("portable.json"),
-            temp.path().join("fallback.json"),
-        )
-        .load();
+        let reloaded = SettingsStore::new(settings_path.clone(), settings_path).load();
         assert!(!reloaded.npc_visible);
         assert!(!reloaded.follow_player);
         assert!(!reloaded.stair_guidance);
-        std::fs::remove_file(temp.path().join("portable.json")).unwrap();
-        let mirrored = SettingsStore::new(
-            temp.path().join("portable.json"),
-            temp.path().join("fallback.json"),
-        )
-        .load();
-        assert!(!mirrored.npc_visible);
-        assert!(!mirrored.follow_player);
-        assert!(!mirrored.stair_guidance);
+        assert!(!temp.path().join("fallback.json").exists());
     }
 
     #[test]
@@ -2341,6 +2708,7 @@ mod tests {
         controller
             .guide
             .add_annotation(
+                "personal",
                 r"map\0\1.dat",
                 AnnotationKind::Npc,
                 Cell::new(1, 1),
@@ -2352,6 +2720,7 @@ mod tests {
         controller
             .guide
             .add_annotation(
+                "personal",
                 r"map\0\1.dat",
                 AnnotationKind::LevelOneMonster,
                 Cell::new(2, 2),
@@ -2372,6 +2741,61 @@ mod tests {
         );
         assert!(!controller.settings.annotation_npc_visible);
         assert!(controller.settings.annotation_monster_visible);
+    }
+
+    #[test]
+    fn task_step_coordinate_navigates_when_current_loaded_map_contains_the_cell() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller
+            .guide
+            .learn_runtime_map(None, r"map\0\1.dat", "测试地图", 1);
+        let guide = cg_tasks::TaskGuide {
+            schema_version: 1,
+            id: "task:nav:one".into(),
+            title: "导航测试".into(),
+            summary: String::new(),
+            source: Default::default(),
+            created_at: 1,
+            updated_at: 1,
+            steps: vec![cg_tasks::TaskStep {
+                id: "step:nav".into(),
+                title: "点击坐标".into(),
+                instruction: String::new(),
+                optional: false,
+                targets: vec![cg_tasks::TaskTarget {
+                    id: "target:nav".into(),
+                    label: "目标".into(),
+                    kind: cg_tasks::TaskTargetKind::Location,
+                    map: cg_tasks::TaskMapRef {
+                        map_id: None,
+                        fallback_path: None,
+                        map_name: "测试地图".into(),
+                    },
+                    cell: Some(Cell::new(2, 1)),
+                    note: String::new(),
+                }],
+                branches: Vec::new(),
+            }],
+        };
+        controller
+            .tasks
+            .import_text(&cg_tasks::render_share_markdown(&guide).unwrap());
+        let draft = controller.tasks.view(None).editor.unwrap().draft;
+        controller.tasks.save_draft(draft, 2);
+
+        controller.apply(UiAction::NavigateTaskCoordinate {
+            guide_id: guide.id.clone(),
+            step_id: "step:nav".into(),
+            target_id: "target:nav".into(),
+            cell: Cell::new(2, 1),
+        });
+
+        assert_eq!(controller.tracker.target(), Some(Cell::new(2, 1)));
+        assert_eq!(
+            controller.tracker.selected_item(),
+            Some("task:task:nav:one:step:nav:target:nav")
+        );
     }
 
     #[test]

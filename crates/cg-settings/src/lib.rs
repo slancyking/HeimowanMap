@@ -33,6 +33,7 @@ pub struct Settings {
     pub annotation_gathering_visible: bool,
     pub annotation_monster_visible: bool,
     pub annotation_event_visible: bool,
+    pub annotation_location_visible: bool,
     pub top_most: bool,
     pub game_text_script: GameTextScript,
     pub map_zooms: BTreeMap<String, f32>,
@@ -54,6 +55,7 @@ impl Default for Settings {
             annotation_gathering_visible: true,
             annotation_monster_visible: true,
             annotation_event_visible: true,
+            annotation_location_visible: true,
             top_most: false,
             game_text_script: GameTextScript::default(),
             map_zooms: BTreeMap::new(),
@@ -172,6 +174,14 @@ pub fn import_legacy_cg_stair_finder(path: &Path) -> Option<Settings> {
         })
         .collect();
     Some(settings)
+}
+
+/// Read a settings file from an old location without creating backups or any other file
+/// beside it. Used only while copying legacy data into the portable program directory.
+pub fn read_settings_without_writing(path: &Path) -> Option<Settings> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
 }
 
 const UNIX_EPOCH_DOTNET_TICKS: i64 = 621_355_968_000_000_000;

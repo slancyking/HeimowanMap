@@ -1,7 +1,11 @@
 use cg_core::chinese::{ui_text, ChineseScript};
 use cg_core::Cell;
-use cg_guide::{AnnotationKind, CoordinatePrecision, GatheringSkill, MarkerOrigin};
+use cg_guide::{
+    AnnotationKind, AnnotationSchemeOrigin, CoordinatePrecision, GatheringSkill, MarkerOrigin,
+    RouteDirection, RouteStyle,
+};
 use cg_map::{MapPixels, MarkerKind, TeleportGroup, TerrainMap};
+use cg_tasks::{TaskDraft, TaskGuide};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -128,16 +132,173 @@ pub struct OfflineMapView {
     pub name: String,
     pub category: String,
     pub scene: Arc<MapScene>,
+    /// Active overlays drawn on the map.
     pub annotations: Vec<AnnotationView>,
+    pub routes: Vec<MapRouteView>,
+    /// Every scheme, including hidden ones, so a hidden layer remains editable.
+    pub all_annotations: Vec<AnnotationView>,
 }
 
 #[derive(Clone, Debug)]
 pub struct AnnotationView {
     pub id: String,
+    pub scheme_id: String,
+    pub scheme_name: String,
+    pub scheme_color: [u8; 3],
     pub kind: AnnotationKind,
     pub cell: Cell,
     pub name: String,
     pub note: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct MapRouteView {
+    pub id: String,
+    pub scheme_id: String,
+    pub scheme_name: String,
+    pub name: String,
+    pub note: String,
+    pub waypoints: Vec<Cell>,
+    pub direction: RouteDirection,
+    pub style: RouteStyle,
+    pub visible: bool,
+    pub accent: [u8; 3],
+    pub editing: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct AnnotationSchemeView {
+    pub id: String,
+    pub name: String,
+    pub origin: AnnotationSchemeOrigin,
+    /// Top-level package switch. Disabling it unloads every map in the scheme.
+    pub active: bool,
+    pub total_count: usize,
+    pub total_routes: usize,
+    /// Number of maps owned by this scheme.
+    pub map_count: usize,
+    /// Markers this scheme projects onto the map currently open in the library.
+    pub current_map_count: usize,
+    pub current_map_routes: usize,
+    pub maps: Vec<AnnotationSchemeMapView>,
+    pub color: [u8; 3],
+}
+
+#[derive(Clone, Debug)]
+pub struct AnnotationSchemeMapView {
+    pub map_key: String,
+    pub map_id: Option<String>,
+    pub name: String,
+    pub marker_count: usize,
+    pub route_count: usize,
+    /// Child visibility retained while the parent scheme is unloaded.
+    pub active: bool,
+    pub is_current_map: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct MarkerExportPlaintext {
+    pub scheme_id: String,
+    pub all_text: String,
+    pub current_text: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TaskView {
+    pub open: bool,
+    pub items: Vec<TaskListItemView>,
+    pub expanded: Option<TaskDetailView>,
+    pub editor: Option<TaskEditorView>,
+    pub import_conflict: Option<TaskImportConflictView>,
+    pub message: Option<String>,
+    pub loading_issues: Vec<String>,
+    pub pending_notice: Option<String>,
+    pub library_dir: String,
+    pub wiki_loading: bool,
+    pub map_choices: Vec<TaskMapChoiceView>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TaskMapChoiceView {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct TaskListItemView {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub pinned: bool,
+    pub completed: usize,
+    pub total: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct TaskDetailView {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub source_url: Option<String>,
+    pub share_text: String,
+    pub steps: Vec<TaskStepView>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TaskStepView {
+    pub id: String,
+    pub number: usize,
+    pub title: String,
+    pub instruction: String,
+    pub optional: bool,
+    pub state: TaskStepState,
+    pub current: bool,
+    pub targets: Vec<TaskTargetView>,
+    pub branches: Vec<TaskBranchView>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TaskBranchView {
+    pub id: String,
+    pub label: String,
+    pub instruction: String,
+    pub targets: Vec<TaskTargetView>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskStepState {
+    Pending,
+    Done,
+    Skipped,
+}
+
+#[derive(Clone, Debug)]
+pub struct TaskTargetView {
+    pub id: String,
+    pub label: String,
+    pub map_name: String,
+    pub coordinate: Option<(i32, i32)>,
+    pub note: String,
+    pub map_id: Option<String>,
+    pub is_current_map: bool,
+    /// Exact coordinate is on the current map and inside its loaded dimensions.
+    pub can_navigate: bool,
+    pub pending_on_this_map: bool,
+    pub key: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct TaskEditorView {
+    pub base_id: Option<String>,
+    pub draft: TaskDraft,
+    pub heading: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct TaskImportConflictView {
+    pub incoming: TaskGuide,
+    pub existing_title: String,
+    pub same_content: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -146,6 +307,7 @@ pub struct AnnotationVisibility {
     pub gathering: bool,
     pub level_one_monster: bool,
     pub special_event: bool,
+    pub location: bool,
 }
 
 impl Default for AnnotationVisibility {
@@ -155,6 +317,7 @@ impl Default for AnnotationVisibility {
             gathering: true,
             level_one_monster: true,
             special_event: true,
+            location: true,
         }
     }
 }
@@ -166,6 +329,7 @@ impl AnnotationVisibility {
             AnnotationKind::Gathering => self.gathering,
             AnnotationKind::LevelOneMonster => self.level_one_monster,
             AnnotationKind::SpecialEvent => self.special_event,
+            AnnotationKind::Location => self.location,
         }
     }
 }
@@ -179,6 +343,9 @@ pub struct MapLibraryView {
     pub message: Option<String>,
     pub gathering_filter: Option<GatheringSkill>,
     pub package_status: Option<String>,
+    pub annotation_schemes: Vec<AnnotationSchemeView>,
+    pub selected_annotation_scheme: String,
+    pub marker_export_plaintext: Option<MarkerExportPlaintext>,
 }
 
 #[derive(Clone, Default)]
@@ -209,9 +376,12 @@ pub struct ViewModel {
     pub gathering_visible: bool,
     pub gathering: GatheringView,
     pub library: MapLibraryView,
+    pub tasks: TaskView,
+    pub task_annotations: Vec<AnnotationView>,
     pub annotation_visibility: AnnotationVisibility,
     pub map_annotations: Vec<AnnotationView>,
     pub live_annotations: Vec<AnnotationView>,
+    pub live_routes: Vec<MapRouteView>,
     pub update_status: String,
     pub update_progress: Option<f32>,
     pub update_progress_text: Option<String>,
@@ -255,6 +425,12 @@ pub enum UiAction {
         key: String,
         cell: Cell,
     },
+    NavigateTaskCoordinate {
+        guide_id: String,
+        step_id: String,
+        target_id: String,
+        cell: Cell,
+    },
     SetGameDirectory(String),
     SaveZoom {
         key: String,
@@ -267,7 +443,86 @@ pub enum UiAction {
     SetLibraryGatheringFilter(Option<GatheringSkill>),
     ExportMapPackage(String),
     ImportMapPackage(String),
+    ImportMarkerScheme(String),
+    ImportMarkerSchemeText(String),
+    ExportMarkerScheme {
+        path: String,
+        scheme_id: String,
+        current_map_only: bool,
+        package_name: String,
+    },
+    SelectAnnotationScheme(String),
+    CreateAnnotationScheme {
+        name: String,
+    },
+    RenameAnnotationScheme {
+        id: String,
+        name: String,
+    },
+    DeleteAnnotationScheme(String),
+    SetAnnotationSchemeActive {
+        scheme_id: String,
+        active: bool,
+    },
+    SetAnnotationMapActive {
+        scheme_id: String,
+        map_key: String,
+        active: bool,
+    },
+    SaveMapRoute {
+        id: Option<String>,
+        scheme_id: String,
+        map_key: String,
+        name: String,
+        note: String,
+        waypoints: Vec<Cell>,
+        direction: RouteDirection,
+        style: RouteStyle,
+    },
+    SetMapRouteVisible {
+        id: String,
+        visible: bool,
+    },
+    DeleteMapRoute(String),
+    SetTasksOpen(bool),
+    OpenTaskLibraryFolder,
+    NewTask,
+    EditTask(String),
+    DeleteTask(String),
+    CancelTaskEditor,
+    SaveTaskDraft(TaskDraft),
+    ImportTaskText(String),
+    ImportWikiUrl(String),
+    ResolveTaskImport {
+        update_existing: bool,
+    },
+    PinTask(String),
+    ExpandTask(String),
+    CompleteTaskStep {
+        guide_id: String,
+        step_id: String,
+    },
+    SkipTaskStep {
+        guide_id: String,
+        step_id: String,
+    },
+    UndoTaskStep {
+        guide_id: String,
+        step_id: String,
+    },
+    RestartTask(String),
+    SelectTaskStep {
+        guide_id: String,
+        step_id: String,
+    },
+    OpenTaskTargetMap {
+        guide_id: String,
+        step_id: String,
+        target_id: String,
+    },
+    ConfirmPendingTaskTarget,
     AddAnnotation {
+        scheme_id: String,
         map_key: String,
         kind: AnnotationKind,
         cell: Cell,

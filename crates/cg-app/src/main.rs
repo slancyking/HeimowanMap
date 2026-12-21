@@ -6,7 +6,9 @@ mod local_maps;
 mod map_package;
 mod map_source;
 mod runtime_log;
+mod tasks;
 mod update;
+mod wiki_fetch;
 
 use cg_ui::app::{DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE};
 use controller::AppController;

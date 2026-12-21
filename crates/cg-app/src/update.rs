@@ -561,11 +561,12 @@ fn hash_file(path: &Path) -> Result<String, String> {
 }
 
 fn update_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(std::env::temp_dir)
-        .join("HeimowanMap")
-        .join("update")
+        .join(".heimowan-update")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

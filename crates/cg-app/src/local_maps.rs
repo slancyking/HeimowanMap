@@ -6,14 +6,18 @@ use crate::map_source::{load_map_base, load_map_base_from_path, map_colors, Load
 use cg_core::chinese::{game_text, ui_text, ChineseScript};
 use cg_core::Cell;
 use cg_guide::{
-    AnnotationKind, AnnotationStore, CoordinatePrecision, GatheringLibrary, GatheringPack,
-    GatheringSkill, LearnedMapStore, MapAnnotation, MapCatalog, MapEntry, MarkerOrigin,
-    NavigationRejection, PersonalLocationStore,
+    normalize_annotation_map_key, AnnotationKind, AnnotationSchemeOrigin, AnnotationStore,
+    CoordinatePrecision, GatheringLibrary, GatheringPack, GatheringSkill, LearnedMapStore,
+    MapAnnotation, MapCatalog, MapEntry, MapRoute, MarkerOrigin, MarkerPackage, MarkerPackageMap,
+    MarkerPackageMarker, MarkerPackageRoute, NavigationRejection, PersonalLocationStore,
+    RouteDirection, RouteStyle, MARKER_PACKAGE_FORMAT, MARKER_PACKAGE_SCHEMA_VERSION,
+    PERSONAL_SCHEME_ID,
 };
 use cg_map::{GraphicCatalogCache, MapPixels};
 use cg_ui::view_model::{
-    AnnotationView, GatheringItemView, GatheringLocationView, GatheringPointView, GatheringView,
-    LibraryMapView, MapScene, OfflineMapView, StairPoint,
+    AnnotationSchemeMapView, AnnotationSchemeView, AnnotationView, GatheringItemView,
+    GatheringLocationView, GatheringPointView, GatheringView, LibraryMapView, MapRouteView,
+    MapScene, OfflineMapView, StairPoint,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -24,6 +28,54 @@ use std::thread;
 
 type PackageExportResult = (ExportSummary, PathBuf);
 type PackageImportResult = (Vec<PackageMap>, i64);
+
+/// Copy data written by older builds into the portable program directory. Legacy files are
+/// never modified or removed; after this one-time copy every read and write uses `target`.
+pub(crate) fn migrate_legacy_data(legacy: &Path, target: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(target)?;
+    let marker = target.join(".legacy-map-data-migrated");
+    if marker.is_file() {
+        return Ok(());
+    }
+    for file in [
+        "learned_maps.json",
+        "map_annotations.json",
+        "personal_gathering.json",
+    ] {
+        let source = legacy.join(file);
+        let destination = target.join(file);
+        if source.is_file() && !destination.exists() {
+            std::fs::copy(source, destination)?;
+        }
+    }
+    for directory in ["shared_maps", "gathering_icons"] {
+        let source = legacy.join(directory);
+        let destination = target.join(directory);
+        if source.is_dir() && !destination.exists() {
+            copy_directory(&source, &destination)?;
+        }
+    }
+    std::fs::write(marker, b"1")?;
+    Ok(())
+}
+
+fn copy_directory(source: &Path, destination: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(destination)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let target = destination.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_directory(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
 
 struct OfflineLoaded {
     id: String,
@@ -53,6 +105,7 @@ pub(crate) struct GuideState {
     package_export: Option<Receiver<Result<PackageExportResult, String>>>,
     package_import: Option<Receiver<Result<PackageImportResult, String>>>,
     annotations: AnnotationStore,
+    selected_annotation_scheme: String,
     scene_revision: u64,
 }
 
@@ -86,6 +139,7 @@ impl GuideState {
             package_export: None,
             package_import: None,
             annotations,
+            selected_annotation_scheme: PERSONAL_SCHEME_ID.to_owned(),
             scene_revision: 100_000,
         }
     }
@@ -290,8 +344,10 @@ impl GuideState {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn add_annotation(
         &mut self,
+        scheme_id: &str,
         map_key: &str,
         kind: AnnotationKind,
         cell: Cell,
@@ -306,6 +362,10 @@ impl GuideState {
         if cell.east < 0 || cell.south < 0 {
             return Err("标注坐标不能为负数".to_owned());
         }
+        if self.annotations.scheme(scheme_id).is_none() {
+            return Err("标记方案不存在，请重新选择".to_owned());
+        }
+        let previous = self.annotations.clone();
         let mut suffix = self.annotations.all().len() + 1;
         let id = loop {
             let candidate = format!("annotation:{now}:{suffix}");
@@ -314,21 +374,32 @@ impl GuideState {
             }
             suffix += 1;
         };
-        self.annotations
-            .add(MapAnnotation {
-                id,
-                map_key: map_key.to_owned(),
-                kind,
-                cell,
-                name: name.to_owned(),
-                note: note.trim().to_owned(),
-                created_at: now,
-                updated_at: now,
-            })
-            .map_err(|error| error.to_owned())?;
-        self.annotations
-            .save()
-            .map_err(|error| format!("无法保存标注：{error}"))
+        let result = self
+            .annotations
+            .add(
+                scheme_id,
+                MapAnnotation {
+                    id,
+                    scheme_id: scheme_id.to_owned(),
+                    map_key: map_key.to_owned(),
+                    kind,
+                    cell,
+                    name: name.to_owned(),
+                    note: note.trim().to_owned(),
+                    created_at: now,
+                    updated_at: now,
+                },
+            )
+            .map_err(|error| error.to_owned());
+        if let Err(error) = result {
+            self.annotations = previous;
+            return Err(error);
+        }
+        if let Err(error) = self.annotations.save() {
+            self.annotations = previous;
+            return Err(format!("无法保存标注：{error}"));
+        }
+        Ok(())
     }
 
     pub fn update_annotation(
@@ -339,39 +410,681 @@ impl GuideState {
         note: &str,
         now: i64,
     ) -> Result<(), String> {
-        self.annotations
+        let mut updated = self.annotations.clone();
+        updated
             .update(id, kind, name.to_owned(), note.to_owned(), now)
             .map_err(|error| error.to_owned())?;
-        self.annotations
+        updated
             .save()
-            .map_err(|error| format!("无法保存标注：{error}"))
+            .map_err(|error| format!("无法保存标注：{error}"))?;
+        self.annotations = updated;
+        Ok(())
     }
 
     pub fn delete_annotation(&mut self, id: &str) -> Result<(), String> {
-        self.annotations
-            .delete(id)
-            .map_err(|error| error.to_owned())?;
-        self.annotations
+        let mut updated = self.annotations.clone();
+        updated.delete(id).map_err(|error| error.to_owned())?;
+        updated
             .save()
-            .map_err(|error| format!("无法保存标注：{error}"))
+            .map_err(|error| format!("无法保存标注：{error}"))?;
+        self.annotations = updated;
+        Ok(())
+    }
+
+    pub fn select_annotation_scheme(&mut self, id: &str) -> Result<(), String> {
+        if self.annotations.scheme(id).is_none() {
+            return Err("标记方案不存在".to_owned());
+        }
+        self.selected_annotation_scheme = id.to_owned();
+        Ok(())
+    }
+
+    pub fn selected_annotation_scheme(&self) -> &str {
+        &self.selected_annotation_scheme
+    }
+
+    pub fn create_annotation_scheme(&mut self, name: &str, now: i64) -> Result<String, String> {
+        let mut updated = self.annotations.clone();
+        let id = updated
+            .create_scheme(name, AnnotationSchemeOrigin::Local, now)
+            .map_err(str::to_owned)?;
+        updated
+            .save()
+            .map_err(|error| format!("无法保存标记方案：{error}"))?;
+        self.annotations = updated;
+        self.selected_annotation_scheme = id.clone();
+        Ok(id)
+    }
+
+    pub fn rename_annotation_scheme(&mut self, id: &str, name: &str) -> Result<(), String> {
+        let mut updated = self.annotations.clone();
+        updated.rename_scheme(id, name).map_err(str::to_owned)?;
+        updated
+            .save()
+            .map_err(|error| format!("无法保存标记方案：{error}"))?;
+        self.annotations = updated;
+        Ok(())
+    }
+
+    pub fn delete_annotation_scheme(&mut self, id: &str) -> Result<(), String> {
+        let mut updated = self.annotations.clone();
+        updated.delete_scheme(id).map_err(str::to_owned)?;
+        updated
+            .save()
+            .map_err(|error| format!("无法保存标记方案：{error}"))?;
+        self.annotations = updated;
+        if self.selected_annotation_scheme == id {
+            self.selected_annotation_scheme = PERSONAL_SCHEME_ID.to_owned();
+        }
+        Ok(())
+    }
+
+    pub fn set_annotation_scheme_active(
+        &mut self,
+        scheme_id: &str,
+        active: bool,
+    ) -> Result<(), String> {
+        let mut updated = self.annotations.clone();
+        updated
+            .set_scheme_active(scheme_id, active)
+            .map_err(str::to_owned)?;
+        updated
+            .save()
+            .map_err(|error| format!("无法保存方案显示状态：{error}"))?;
+        self.annotations = updated;
+        Ok(())
+    }
+
+    pub fn set_annotation_map_active(
+        &mut self,
+        scheme_id: &str,
+        map_key: &str,
+        active: bool,
+    ) -> Result<(), String> {
+        let mut updated = self.annotations.clone();
+        updated
+            .set_map_active(scheme_id, map_key, active)
+            .map_err(str::to_owned)?;
+        updated
+            .save()
+            .map_err(|error| format!("无法保存方案地图状态：{error}"))?;
+        self.annotations = updated;
+        Ok(())
+    }
+
+    pub fn annotation_scheme_views(&self, map_key: Option<&str>) -> Vec<AnnotationSchemeView> {
+        let current_key = map_key.map(normalize_annotation_map_key);
+        self.annotations
+            .schemes()
+            .iter()
+            .map(|scheme| {
+                let current_map_count = current_key
+                    .as_ref()
+                    .and_then(|map_key| scheme.maps.get(map_key))
+                    .map(|map| map.annotations.len())
+                    .unwrap_or_default();
+                let current_map_routes = current_key
+                    .as_ref()
+                    .and_then(|map_key| scheme.maps.get(map_key))
+                    .map(|map| map.routes.len())
+                    .unwrap_or_default();
+                let total_routes = scheme.maps.values().map(|map| map.routes.len()).sum();
+                AnnotationSchemeView {
+                    id: scheme.id.clone(),
+                    name: scheme.name.clone(),
+                    origin: scheme.origin,
+                    active: scheme.enabled,
+                    total_count: scheme.annotation_count(),
+                    total_routes,
+                    map_count: scheme.map_count(),
+                    current_map_count,
+                    current_map_routes,
+                    maps: scheme
+                        .maps
+                        .iter()
+                        .map(|(map_key, map)| {
+                            let map_id = self
+                                .catalog
+                                .map_id_for_path(Path::new(map_key))
+                                .map(str::to_owned);
+                            AnnotationSchemeMapView {
+                                map_key: map_key.clone(),
+                                map_id: map_id.clone(),
+                                name: map_id
+                                    .as_deref()
+                                    .and_then(|id| self.catalog.entry(id))
+                                    .map(|entry| entry.name.clone())
+                                    .unwrap_or_else(|| map_key.clone()),
+                                marker_count: map.annotations.len(),
+                                route_count: map.routes.len(),
+                                active: map.active,
+                                is_current_map: current_key.as_deref() == Some(map_key.as_str()),
+                            }
+                        })
+                        .collect(),
+                    color: scheme_color(&scheme.id),
+                }
+            })
+            .collect()
     }
 
     pub fn annotation_views(&self, map_key: &str) -> Vec<AnnotationView> {
         self.annotations
             .for_map(map_key)
             .into_iter()
-            .map(|annotation| AnnotationView {
-                id: annotation.id.clone(),
+            .map(|annotation| self.annotation_view(annotation))
+            .collect()
+    }
+
+    pub fn route_views(&self, map_key: &str) -> Vec<MapRouteView> {
+        let key = normalize_annotation_map_key(map_key);
+        let mut views = Vec::new();
+        for scheme in self.annotations.schemes() {
+            if !scheme.enabled {
+                continue;
+            }
+            let Some(map) = scheme.maps.get(&key) else {
+                continue;
+            };
+            if !map.active {
+                continue;
+            }
+            for route in &map.routes {
+                views.push(MapRouteView {
+                    id: route.id.clone(),
+                    scheme_id: scheme.id.clone(),
+                    scheme_name: scheme.name.clone(),
+                    name: route.name.clone(),
+                    note: route.note.clone(),
+                    waypoints: route.waypoints.clone(),
+                    direction: route.direction,
+                    style: route.style,
+                    visible: route.visible,
+                    accent: scheme_color(&scheme.id),
+                    editing: false,
+                });
+            }
+        }
+        views
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_annotation_route(
+        &mut self,
+        route_id: Option<&str>,
+        scheme_id: &str,
+        map_key: &str,
+        name: &str,
+        note: &str,
+        waypoints: Vec<Cell>,
+        direction: RouteDirection,
+        style: RouteStyle,
+        now: i64,
+    ) -> Result<String, String> {
+        if name.trim().is_empty() {
+            return Err("路线名称不能为空".to_owned());
+        }
+        if waypoints.len() < 2 {
+            return Err("路线至少需要两个路径点".to_owned());
+        }
+        let mut updated = self.annotations.clone();
+        let id = if let Some(id) = route_id {
+            let mut route = updated
+                .get_route(id)
+                .cloned()
+                .ok_or_else(|| "路线不存在".to_owned())?;
+            route.name = name.trim().to_owned();
+            route.note = note.trim().to_owned();
+            route.waypoints = waypoints;
+            route.direction = direction;
+            route.style = style;
+            route.updated_at = now;
+            updated.update_route(route).map_err(str::to_owned)?;
+            id.to_owned()
+        } else {
+            let mut suffix = updated.route_count() + 1;
+            let id = loop {
+                let candidate = format!("route:{now}:{suffix}");
+                if updated.get_route(&candidate).is_none() {
+                    break candidate;
+                }
+                suffix += 1;
+            };
+            updated
+                .add_route(
+                    scheme_id,
+                    map_key,
+                    MapRoute {
+                        id: id.clone(),
+                        name: name.trim().to_owned(),
+                        note: note.trim().to_owned(),
+                        waypoints,
+                        direction,
+                        style,
+                        visible: true,
+                        created_at: now,
+                        updated_at: now,
+                    },
+                )
+                .map_err(str::to_owned)?;
+            id
+        };
+        updated
+            .save()
+            .map_err(|error| format!("无法保存路线：{error}"))?;
+        self.annotations = updated;
+        Ok(id)
+    }
+
+    pub fn set_route_visible(&mut self, id: &str, visible: bool) -> Result<(), String> {
+        let mut updated = self.annotations.clone();
+        let mut route = updated
+            .get_route(id)
+            .cloned()
+            .ok_or_else(|| "路线不存在".to_owned())?;
+        route.visible = visible;
+        updated.update_route(route).map_err(str::to_owned)?;
+        updated
+            .save()
+            .map_err(|error| format!("无法保存路线显示状态：{error}"))?;
+        self.annotations = updated;
+        Ok(())
+    }
+
+    pub fn delete_route(&mut self, id: &str) -> Result<(), String> {
+        let mut updated = self.annotations.clone();
+        updated.delete_route(id).map_err(str::to_owned)?;
+        updated
+            .save()
+            .map_err(|error| format!("无法删除路线：{error}"))?;
+        self.annotations = updated;
+        Ok(())
+    }
+
+    fn all_annotation_views(&self, map_key: &str) -> Vec<AnnotationView> {
+        let map_key = normalize_annotation_map_key(map_key);
+        self.annotations
+            .all()
+            .iter()
+            .filter(|annotation| normalize_annotation_map_key(&annotation.map_key) == map_key)
+            .map(|annotation| self.annotation_view(annotation))
+            .collect()
+    }
+
+    fn annotation_view(&self, annotation: &MapAnnotation) -> AnnotationView {
+        let scheme = self
+            .annotations
+            .scheme(&annotation.scheme_id)
+            .expect("annotations always belong to a scheme");
+        AnnotationView {
+            id: annotation.id.clone(),
+            scheme_id: scheme.id.clone(),
+            scheme_name: scheme.name.clone(),
+            scheme_color: scheme_color(&scheme.id),
+            kind: annotation.kind,
+            cell: annotation.cell,
+            name: annotation.name.clone(),
+            note: annotation.note.clone(),
+        }
+    }
+
+    pub fn export_marker_scheme(
+        &mut self,
+        output: &Path,
+        scheme_id: &str,
+        current_map_only: bool,
+        package_name: &str,
+    ) {
+        let result =
+            self.try_export_marker_scheme(output, scheme_id, current_map_only, package_name);
+        match result {
+            Ok((map_count, marker_count, route_count)) => {
+                self.package_status = Some(format!(
+                    "已导出标记方案：{} 张地图、{} 个标记、{} 条路线",
+                    map_count, marker_count, route_count
+                ));
+            }
+            Err(error) => {
+                self.package_status = Some(format!("导出标记方案失败：{error}"));
+            }
+        }
+    }
+
+    fn try_export_marker_scheme(
+        &self,
+        output: &Path,
+        scheme_id: &str,
+        current_map_only: bool,
+        package_name: &str,
+    ) -> Result<(usize, usize, usize), String> {
+        let package = self.build_marker_package(scheme_id, current_map_only, package_name)?;
+        let marker_count = package.maps.iter().map(|map| map.markers.len()).sum();
+        let route_count = package.maps.iter().map(|map| map.routes.len()).sum();
+        let text = package
+            .to_json()
+            .map_err(|error| format!("无法生成标记方案：{error}"))?;
+        fs::write(output, text).map_err(|error| format!("无法写入文件：{error}"))?;
+        Ok((package.maps.len(), marker_count, route_count))
+    }
+
+    fn build_marker_package(
+        &self,
+        scheme_id: &str,
+        current_map_only: bool,
+        package_name: &str,
+    ) -> Result<MarkerPackage, String> {
+        let scheme = self
+            .annotations
+            .scheme(scheme_id)
+            .ok_or_else(|| "标记方案不存在".to_owned())?;
+        let current_key = self
+            .offline
+            .as_ref()
+            .map(|loaded| normalize_annotation_map_key(&loaded.relative_path));
+        if current_map_only && current_key.is_none() {
+            return Err("当前没有打开的地图".to_owned());
+        }
+        let mut grouped: BTreeMap<String, MarkerPackageMap> = BTreeMap::new();
+        for annotation in self.annotations.for_scheme(scheme_id) {
+            let normalized = normalize_annotation_map_key(&annotation.map_key);
+            if current_map_only && current_key.as_deref() != Some(normalized.as_str()) {
+                continue;
+            }
+            let entry = grouped.entry(normalized).or_insert_with(|| {
+                let known = self.catalog.map_id_for_path(Path::new(&annotation.map_key));
+                MarkerPackageMap {
+                    map_id: known.map(str::to_owned),
+                    map_key: annotation.map_key.clone(),
+                    map_name: known
+                        .and_then(|id| self.catalog.entry(id))
+                        .map(|entry| entry.name.clone())
+                        .unwrap_or_else(|| annotation.map_key.clone()),
+                    markers: Vec::new(),
+                    routes: Vec::new(),
+                }
+            });
+            entry.markers.push(MarkerPackageMarker {
                 kind: annotation.kind,
                 cell: annotation.cell,
                 name: annotation.name.clone(),
                 note: annotation.note.clone(),
-            })
-            .collect()
+            });
+        }
+        for (normalized, map) in &scheme.maps {
+            if current_map_only && current_key.as_deref() != Some(normalized.as_str()) {
+                continue;
+            }
+            if map.routes.is_empty() {
+                continue;
+            }
+            let entry = grouped.entry(normalized.clone()).or_insert_with(|| {
+                let known = self.catalog.map_id_for_path(Path::new(normalized));
+                MarkerPackageMap {
+                    map_id: known.map(str::to_owned),
+                    map_key: normalized.clone(),
+                    map_name: known
+                        .and_then(|id| self.catalog.entry(id))
+                        .map(|entry| entry.name.clone())
+                        .unwrap_or_else(|| normalized.clone()),
+                    markers: Vec::new(),
+                    routes: Vec::new(),
+                }
+            });
+            entry
+                .routes
+                .extend(map.routes.iter().map(|route| MarkerPackageRoute {
+                    name: route.name.clone(),
+                    note: route.note.clone(),
+                    waypoints: route.waypoints.clone(),
+                    direction: route.direction,
+                    style: route.style,
+                    visible: route.visible,
+                }));
+        }
+        let maps: Vec<MarkerPackageMap> = grouped.into_values().collect();
+        if maps.is_empty() {
+            return Err(if current_map_only {
+                "这个方案在当前地图没有标记".to_owned()
+            } else {
+                "这个方案还没有标记".to_owned()
+            });
+        }
+        let package = MarkerPackage {
+            format: MARKER_PACKAGE_FORMAT.to_owned(),
+            schema_version: MARKER_PACKAGE_SCHEMA_VERSION,
+            name: if package_name.trim().is_empty() {
+                scheme.name.clone()
+            } else {
+                package_name.trim().to_owned()
+            },
+            maps,
+        };
+        package.validate().map_err(str::to_owned)?;
+        Ok(package)
+    }
+
+    pub fn marker_export_plaintext(
+        &self,
+        scheme_id: &str,
+    ) -> Option<cg_ui::view_model::MarkerExportPlaintext> {
+        let scheme = self.annotations.scheme(scheme_id)?;
+        let all_text = self
+            .build_marker_package(scheme_id, false, &scheme.name)
+            .ok()?
+            .to_json()
+            .ok()?;
+        let current_text = self
+            .build_marker_package(scheme_id, true, &scheme.name)
+            .ok()
+            .and_then(|package| package.to_json().ok());
+        Some(cg_ui::view_model::MarkerExportPlaintext {
+            scheme_id: scheme_id.to_owned(),
+            all_text,
+            current_text,
+        })
+    }
+
+    pub fn import_marker_scheme(&mut self, input: &Path, imported_at: i64) {
+        let result = self.try_import_marker_scheme(input, imported_at);
+        self.report_marker_import(result);
+    }
+
+    pub fn import_marker_scheme_text(&mut self, text: &str, imported_at: i64) {
+        let result = if text.len() > 4 * 1024 * 1024 {
+            Err("粘贴内容过大，不是有效的标记方案".to_owned())
+        } else {
+            MarkerPackage::parse(text)
+                .map_err(str::to_owned)
+                .and_then(|package| self.import_marker_package(package, imported_at))
+        };
+        self.report_marker_import(result);
+    }
+
+    fn report_marker_import(
+        &mut self,
+        result: Result<(String, usize, usize, usize, usize), String>,
+    ) {
+        match result {
+            Ok((name, map_count, marker_count, route_count, skipped)) => {
+                self.package_status = Some(format!(
+                    "已导入方案“{}”：{} 张地图、{} 个标记、{} 条路线{}；可在上方勾选叠加",
+                    name,
+                    map_count,
+                    marker_count,
+                    route_count,
+                    if skipped == 0 {
+                        String::new()
+                    } else {
+                        format!("，跳过 {} 张本机无法识别的地图", skipped)
+                    }
+                ));
+            }
+            Err(error) => {
+                self.package_status = Some(format!("导入标记方案失败：{error}"));
+            }
+        }
+    }
+
+    fn try_import_marker_scheme(
+        &mut self,
+        input: &Path,
+        imported_at: i64,
+    ) -> Result<(String, usize, usize, usize, usize), String> {
+        const MAX_PACKAGE_BYTES: u64 = 4 * 1024 * 1024;
+        let metadata = fs::metadata(input).map_err(|error| format!("无法读取文件：{error}"))?;
+        if metadata.len() > MAX_PACKAGE_BYTES {
+            return Err("文件过大，不是有效的标记方案".to_owned());
+        }
+        let text = fs::read_to_string(input)
+            .map_err(|error| format!("文件不是有效的 UTF-8 文本：{error}"))?;
+        let package = MarkerPackage::parse(&text).map_err(str::to_owned)?;
+        self.import_marker_package(package, imported_at)
+    }
+
+    fn import_marker_package(
+        &mut self,
+        package: MarkerPackage,
+        imported_at: i64,
+    ) -> Result<(String, usize, usize, usize, usize), String> {
+        let mut resolved: BTreeMap<
+            String,
+            (String, Vec<MarkerPackageMarker>, Vec<MarkerPackageRoute>),
+        > = BTreeMap::new();
+        let mut skipped = 0_usize;
+        for exported_map in &package.maps {
+            let by_id = exported_map.map_id.as_deref().and_then(|id| {
+                self.catalog.entry(id).and_then(|entry| {
+                    entry
+                        .binding_for_profile(self.catalog.profile())
+                        .map(str::to_owned)
+                })
+            });
+            let local_key = by_id.or_else(|| {
+                self.catalog
+                    .map_id_for_path(Path::new(&exported_map.map_key))
+                    .and_then(|id| self.catalog.entry(id))
+                    .and_then(|entry| {
+                        entry
+                            .binding_for_profile(self.catalog.profile())
+                            .map(str::to_owned)
+                    })
+            });
+            let Some(local_key) = local_key else {
+                skipped += 1;
+                continue;
+            };
+            let normalized = normalize_annotation_map_key(&local_key);
+            let target = resolved
+                .entry(normalized)
+                .or_insert_with(|| (local_key.clone(), Vec::new(), Vec::new()));
+            target.1.extend(exported_map.markers.iter().cloned());
+            target.2.extend(exported_map.routes.iter().cloned());
+        }
+        if resolved.is_empty() {
+            return Err("方案中的地图都无法在本机地图目录中识别".to_owned());
+        }
+        if resolved
+            .values()
+            .map(|(_, markers, _)| markers.len())
+            .sum::<usize>()
+            > cg_guide::marker_package::MAX_MARKER_PACKAGE_MARKERS
+        {
+            return Err("方案包含的标记过多".to_owned());
+        }
+
+        let mut updated = self.annotations.clone();
+        let name = updated.available_scheme_name(&package.name);
+        let scheme_id = updated
+            .create_scheme(&name, AnnotationSchemeOrigin::Imported, imported_at)
+            .map_err(str::to_owned)?;
+        let mut suffix = updated.all().len() + 1;
+        let mut marker_count = 0;
+        let mut route_count = 0;
+        for (map_key, (_, markers, routes)) in &resolved {
+            for marker in markers {
+                let id = loop {
+                    let candidate = format!("annotation:{imported_at}:{suffix}");
+                    suffix += 1;
+                    if updated.get(&candidate).is_none() {
+                        break candidate;
+                    }
+                };
+                updated
+                    .add(
+                        &scheme_id,
+                        MapAnnotation {
+                            id,
+                            scheme_id: scheme_id.clone(),
+                            map_key: map_key.clone(),
+                            kind: marker.kind,
+                            cell: marker.cell,
+                            name: marker.name.trim().to_owned(),
+                            note: marker.note.trim().to_owned(),
+                            created_at: imported_at,
+                            updated_at: imported_at,
+                        },
+                    )
+                    .map_err(str::to_owned)?;
+                marker_count += 1;
+            }
+            for route in routes {
+                let id = loop {
+                    let candidate = format!("route:{imported_at}:{suffix}");
+                    suffix += 1;
+                    if updated.get_route(&candidate).is_none() {
+                        break candidate;
+                    }
+                };
+                updated
+                    .add_route(
+                        &scheme_id,
+                        map_key,
+                        MapRoute {
+                            id,
+                            name: route.name.trim().to_owned(),
+                            note: route.note.trim().to_owned(),
+                            waypoints: route.waypoints.clone(),
+                            direction: route.direction,
+                            style: route.style,
+                            visible: route.visible,
+                            created_at: imported_at,
+                            updated_at: imported_at,
+                        },
+                    )
+                    .map_err(str::to_owned)?;
+                route_count += 1;
+            }
+        }
+        updated
+            .save()
+            .map_err(|error| format!("无法保存导入的方案：{error}"))?;
+        self.annotations = updated;
+        self.selected_annotation_scheme = scheme_id;
+        Ok((name, resolved.len(), marker_count, route_count, skipped))
     }
 
     pub fn map_id_for_path(&self, relative_path: &str) -> Option<&str> {
         self.catalog.map_id_for_path(Path::new(relative_path))
+    }
+
+    pub fn resolve_map_name(&self, name: &str) -> Option<(String, String, String)> {
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let entry = self.catalog.search(name).into_iter().next()?;
+        let path = entry
+            .binding_for_profile(self.catalog.profile())?
+            .to_owned();
+        Some((entry.id.clone(), path, entry.name.clone()))
+    }
+
+    pub fn known_map_choices(&self) -> Vec<(String, String)> {
+        self.catalog
+            .entries()
+            .iter()
+            .map(|entry| (entry.id.clone(), entry.name.clone()))
+            .collect()
     }
 
     #[cfg(test)]
@@ -434,6 +1147,30 @@ impl GuideState {
                                 entries.push(entry);
                             }
                         }
+                    }
+                }
+            }
+            for scheme in self.annotations.schemes() {
+                let name = scheme.name.to_lowercase();
+                let folded_name = game_text(&name, ChineseScript::Simplified).to_lowercase();
+                if !name.contains(&query) && !folded_name.contains(&folded_query) {
+                    continue;
+                }
+                for annotation in self.annotations.for_scheme(&scheme.id) {
+                    let Some(map_id) = self.catalog.map_id_for_path(Path::new(&annotation.map_key))
+                    else {
+                        continue;
+                    };
+                    let Some(entry) = self.catalog.entry(map_id) else {
+                        continue;
+                    };
+                    if !entries.iter().any(|existing| existing.id == entry.id) {
+                        entries.push(entry);
+                    }
+                    let label = format!("方案：{}", scheme.name);
+                    let names = annotation_matches.entry(entry.id.as_str()).or_default();
+                    if !names.iter().any(|existing| existing == &label) {
+                        names.push(label);
                     }
                 }
             }
@@ -576,6 +1313,8 @@ impl GuideState {
             gathering,
         };
         let annotations = self.annotation_views(&loaded.relative_path);
+        let all_annotations = self.all_annotation_views(&loaded.relative_path);
+        let routes = self.route_views(&loaded.relative_path);
         Some(OfflineMapView {
             id: loaded.id.clone(),
             map_key: loaded.relative_path.clone(),
@@ -583,6 +1322,8 @@ impl GuideState {
             category: ui_text(&loaded.category, script),
             scene: Arc::new(scene),
             annotations,
+            all_annotations,
+            routes,
         })
     }
 
@@ -718,6 +1459,23 @@ pub(crate) enum GatheringNavError {
         reason: NavigationRejection,
         location: Option<(String, String, CoordinatePrecision)>,
     },
+}
+
+fn scheme_color(id: &str) -> [u8; 3] {
+    const COLORS: [[u8; 3]; 8] = [
+        [47, 143, 112],
+        [203, 126, 45],
+        [55, 132, 201],
+        [157, 94, 194],
+        [209, 81, 108],
+        [42, 154, 178],
+        [134, 143, 48],
+        [190, 92, 57],
+    ];
+    let hash = id.bytes().fold(0_usize, |hash, byte| {
+        hash.wrapping_mul(33) ^ usize::from(byte)
+    });
+    COLORS[hash % COLORS.len()]
 }
 
 fn map_result(
@@ -1072,6 +1830,7 @@ mod tests {
             .unwrap();
         guide
             .add_annotation(
+                "personal",
                 r"map\0\59500.dat",
                 AnnotationKind::SpecialEvent,
                 Cell::new(199, 211),
@@ -1098,6 +1857,7 @@ mod tests {
         let mut guide = GuideState::load(temp.path().join("guide"));
         guide
             .add_annotation(
+                "personal",
                 r"map\0\59500.dat",
                 AnnotationKind::Npc,
                 Cell::new(100, 120),
@@ -1132,5 +1892,174 @@ mod tests {
             .eq_ignore_ascii_case(r"map\1\3\40000.dat")));
         let reloaded = GuideState::load(temp.path().join("guide"));
         assert!(reloaded.map_id_for_path(r"map\0\32000.dat").is_some());
+    }
+
+    #[test]
+    fn marker_scheme_exports_and_imports_without_overwriting_and_stays_overlaid() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut source = GuideState::load(temp.path().join("source"));
+        let task_a = source.create_annotation_scheme("任务A", 10).unwrap();
+        source
+            .add_annotation(
+                &task_a,
+                r"map\0\59500.dat",
+                AnnotationKind::Npc,
+                Cell::new(25, 40),
+                "任务A领取人",
+                "白天出现",
+                11,
+            )
+            .unwrap();
+        source
+            .save_annotation_route(
+                None,
+                &task_a,
+                r"map\0\59500.dat",
+                "任务A推荐走法",
+                "沿左侧路线",
+                vec![Cell::new(1, 1), Cell::new(3, 2), Cell::new(5, 5)],
+                RouteDirection::Forward,
+                RouteStyle::Recommended,
+                12,
+            )
+            .unwrap();
+        let package_path = temp.path().join("任务A.hmmark");
+        source.export_marker_scheme(&package_path, &task_a, false, "任务A 分享版");
+        assert!(source.package_status().unwrap().contains("1 个标记"));
+        assert!(source.package_status().unwrap().contains("1 条路线"));
+        let exported =
+            MarkerPackage::parse(&std::fs::read_to_string(&package_path).unwrap()).unwrap();
+        assert_eq!(exported.name, "任务A 分享版");
+        assert_eq!(
+            exported.maps[0].map_id.as_deref(),
+            Some("bluecg:map/0/59500.dat")
+        );
+        assert_eq!(exported.maps[0].routes[0].name, "任务A推荐走法");
+
+        let target_dir = temp.path().join("target");
+        let mut target = GuideState::load(target_dir.clone());
+        let local_a = target.create_annotation_scheme("任务A", 30).unwrap();
+        target
+            .add_annotation(
+                &local_a,
+                r"map\0\59500.dat",
+                AnnotationKind::SpecialEvent,
+                Cell::new(30, 50),
+                "我的任务A路线",
+                "",
+                31,
+            )
+            .unwrap();
+        target.import_marker_scheme(&package_path, 40);
+        let status = target.package_status().unwrap();
+        assert!(status.contains("任务A 分享版"), "{status}");
+        let schemes = target.annotation_scheme_views(Some(r"map\0\59500.dat"));
+        assert!(schemes.iter().any(|scheme| scheme.name == "任务A"));
+        let imported = schemes
+            .iter()
+            .find(|scheme| scheme.origin == AnnotationSchemeOrigin::Imported)
+            .unwrap();
+        assert_eq!(imported.name, "任务A 分享版");
+        assert!(imported.active);
+        let other_map = target.annotation_scheme_views(Some(r"map\0\11013.dat"));
+        let imported_on_other = other_map
+            .iter()
+            .find(|scheme| scheme.origin == AnnotationSchemeOrigin::Imported)
+            .unwrap();
+        assert!(imported_on_other.active);
+        assert_eq!(imported_on_other.current_map_count, 0);
+        assert!(!imported_on_other
+            .maps
+            .iter()
+            .any(|map| map.map_key.contains("11013")));
+        let views = target.annotation_views(r"map\0\59500.dat");
+        assert_eq!(views.len(), 2);
+        assert!(views.iter().any(|view| view.name == "我的任务A路线"));
+        assert!(views.iter().any(|view| view.name == "任务A领取人"));
+        let routes = target.route_views(r"map\0\59500.dat");
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].name, "任务A推荐走法");
+        assert_eq!(routes[0].direction, RouteDirection::Forward);
+
+        target
+            .set_annotation_scheme_active(&imported.id, false)
+            .unwrap();
+        let reloaded = GuideState::load(target_dir);
+        assert_eq!(reloaded.annotation_views(r"map\0\59500.dat").len(), 1);
+        let schemes = reloaded.annotation_scheme_views(Some(r"map\0\59500.dat"));
+        assert!(
+            !schemes
+                .iter()
+                .find(|scheme| scheme.origin == AnnotationSchemeOrigin::Imported)
+                .unwrap()
+                .active
+        );
+    }
+
+    #[test]
+    fn existing_scheme_name_receives_suffix_when_importing() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut source = GuideState::load(temp.path().join("source"));
+        let id = source.create_annotation_scheme("任务B", 1).unwrap();
+        source
+            .add_annotation(
+                &id,
+                r"map\0\59500.dat",
+                AnnotationKind::SpecialEvent,
+                Cell::new(2, 3),
+                "标记",
+                "",
+                1,
+            )
+            .unwrap();
+        let plaintext = source.marker_export_plaintext(&id).unwrap().all_text;
+        assert!(plaintext.contains("\n  \"format\": \"heimowan-map-markers\""));
+        assert!(plaintext.contains("\"name\": \"标记\""));
+        assert!(plaintext.contains("59500.dat"));
+        let mut target = GuideState::load(temp.path().join("target"));
+        target.create_annotation_scheme("任务B", 3).unwrap();
+        target.import_marker_scheme_text(
+            &format!("论坛分享：\n```json\n{plaintext}\n```\n有问题请回复"),
+            4,
+        );
+        assert!(target
+            .annotation_scheme_views(None)
+            .iter()
+            .any(|scheme| scheme.name == "任务B (2)"));
+        assert!(target.package_status().unwrap().contains("1 个标记"));
+    }
+
+    #[test]
+    fn legacy_map_and_marker_data_is_copied_to_program_directory_without_touching_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let legacy = temp.path().join("roaming");
+        let software = temp.path().join("program");
+        std::fs::create_dir_all(legacy.join("shared_maps/map/0")).unwrap();
+        for name in [
+            "learned_maps.json",
+            "map_annotations.json",
+            "personal_gathering.json",
+        ] {
+            std::fs::write(legacy.join(name), format!("{{\"source\":\"{name}\"}}")).unwrap();
+        }
+        std::fs::write(legacy.join("shared_maps/map/0/1.dat"), b"MAP").unwrap();
+        let original = std::fs::read(legacy.join("learned_maps.json")).unwrap();
+        migrate_legacy_data(&legacy, &software).unwrap();
+        assert_eq!(
+            std::fs::read(software.join("learned_maps.json")).unwrap(),
+            original
+        );
+        assert_eq!(
+            std::fs::read(software.join("shared_maps/map/0/1.dat")).unwrap(),
+            b"MAP"
+        );
+        std::fs::write(software.join("learned_maps.json"), b"changed").unwrap();
+        assert_eq!(
+            std::fs::read(legacy.join("learned_maps.json")).unwrap(),
+            original
+        );
+        std::fs::remove_file(software.join("learned_maps.json")).unwrap();
+        migrate_legacy_data(&legacy, &software).unwrap();
+        assert!(!software.join("learned_maps.json").exists());
     }
 }

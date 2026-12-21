@@ -11,6 +11,6 @@
 
 `gathering_locations_wiki.json` 由 `tools/import_gathering_wiki.py` 从四张页面表生成，并用本机 BlueCG `map/0` 文件核对地图编号、宽高和坐标范围。更新 Wiki 数据时可重新运行导入器，再将生成结果和统计一并审阅。
 
-`bluecg_maps.json` 的名称和文件绑定以本机 BlueCG 安装中实际存在的地图文件核对。实时经过任意 `map\...\*.dat` 时，工具会在 `%APPDATA%\HeimowanMap\learned_maps.json` 记录游戏显示的名称、相对路径、首次/最近检出时间、文件大小与宽高。`map\0` 的新固定地图会进入本机地图库目录；`map\1` 等动态楼层只保留辨识记录，不伪装成固定地形。
+`bluecg_maps.json` 的名称和文件绑定以本机 BlueCG 安装中实际存在的地图文件核对。实时经过任意 `map\...\*.dat` 时，工具会在程序旁边的 `learned_maps.json` 记录游戏显示的名称、相对路径、首次/最近检出时间、文件大小与宽高。`map\0` 的新固定地图会进入本机地图库目录；`map\1` 等动态楼层只保留辨识记录，不伪装成固定地形。
 
-目前不随仓库复制 Wiki 的物品图片。界面先使用按物品配置的本地代色与名称首字。取得允许再分发的 PNG 或 GIF 图标后，可按物品编号或 `icon_key` 命名，放入程序旁的 `assets/gathering/`，或放到 `%APPDATA%\HeimowanMap\gathering_icons/`；程序只读取本机文件，不热链 wiki。
+目前不随仓库复制 Wiki 的物品图片。界面先使用按物品配置的本地代色与名称首字。取得允许再分发的 PNG 或 GIF 图标后，可按物品编号或 `icon_key` 命名，放入程序旁的 `assets/gathering/`，或放到程序旁的 `gathering_icons/`；程序只读取本机文件，不热链 wiki。

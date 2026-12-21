@@ -2,9 +2,10 @@
 
 use crate::icon_cache::GatheringIconCache;
 use crate::map_view::{
-    annotation_color, annotation_glyph, annotation_kind_label, paint_annotation_marker,
-    MapLibraryUi,
+    annotation_color, annotation_glyph, annotation_kind_label, annotation_screen_centers,
+    paint_annotation_marker, paint_saved_route, route_style_color, MapLibraryUi,
 };
+use crate::task_panel::TaskPanelUi;
 use crate::theme::Theme;
 use crate::view_model::{
     direction_arrow, ConnectionStatus, GatheringItemView, GatheringLocationView,
@@ -13,7 +14,9 @@ use crate::view_model::{
 use cg_clues::parse_coordinate;
 use cg_core::chinese::{ui_text, ChineseScript};
 use cg_core::Cell;
-use cg_guide::{AnnotationKind, CoordinatePrecision, GatheringSkill, MarkerOrigin};
+use cg_guide::{
+    AnnotationKind, CoordinatePrecision, GatheringSkill, MarkerOrigin, RouteDirection, RouteStyle,
+};
 use cg_map::{MarkerKind, TeleportGroup};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontData, FontDefinitions, FontFamily, Id, Key, Pos2, Rect,
@@ -137,6 +140,7 @@ pub struct MapperUi {
     gathering_filter: String,
     annotation_filter: Option<AnnotationKind>,
     library_view: MapLibraryUi,
+    task_panel: TaskPanelUi,
     gathering_icons: GatheringIconCache,
     window_picker_open: bool,
     window_picker_anchor: Option<Rect>,
@@ -168,6 +172,7 @@ impl Default for MapperUi {
             gathering_filter: String::new(),
             annotation_filter: None,
             library_view: MapLibraryUi::default(),
+            task_panel: TaskPanelUi::default(),
             gathering_icons: GatheringIconCache::default(),
             window_picker_open: false,
             window_picker_anchor: None,
@@ -597,6 +602,17 @@ impl MapperUi {
                         actions.push(UiAction::SetGatheringOpen(!view.gathering.open));
                     }
                     if ui
+                        .selectable_label(view.tasks.open, self.t("任务"))
+                        .on_hover_text(self.t("任务步骤、进度和明文攻略"))
+                        .clicked()
+                    {
+                        let open = !view.tasks.open;
+                        actions.push(UiAction::SetTasksOpen(open));
+                        if open {
+                            actions.push(UiAction::SetGatheringOpen(false));
+                        }
+                    }
+                    if ui
                         .button(match view.chinese_script {
                             ChineseScript::Traditional => "地圖庫",
                             ChineseScript::Simplified => "地图库",
@@ -729,20 +745,37 @@ impl MapperUi {
                 actions.push(UiAction::OpenLibrary);
             }
             if ui
+                .selectable_label(view.tasks.open, self.t("任务"))
+                .on_hover_text(self.t("任务步骤、进度和明文攻略"))
+                .clicked()
+            {
+                let open = !view.tasks.open;
+                actions.push(UiAction::SetTasksOpen(open));
+                if open {
+                    actions.push(UiAction::SetGatheringOpen(false));
+                    self.show_right = true;
+                }
+            }
+            if ui
                 .selectable_label(view.gathering.open, self.t("采集"))
                 .on_hover_text(self.t("按技能和等级查找采集物"))
                 .clicked()
             {
                 actions.push(UiAction::SetGatheringOpen(!view.gathering.open));
+                actions.push(UiAction::SetTasksOpen(false));
                 self.show_right = true;
             }
-            let info_selected = self.show_right;
+            let info_selected = self.show_right && !view.tasks.open && !view.gathering.open;
             if ui
                 .selectable_label(info_selected, self.t("标记"))
                 .on_hover_text(self.t("楼梯、传送点、NPC 与玩家标注"))
                 .clicked()
             {
                 self.show_right = !info_selected;
+                if self.show_right {
+                    actions.push(UiAction::SetTasksOpen(false));
+                    actions.push(UiAction::SetGatheringOpen(false));
+                }
             }
 
             let selected_text = self.selected_window_text(view);
@@ -935,6 +968,10 @@ impl MapperUi {
             self.gathering_content(ui, view, theme, actions);
             return;
         }
+        if view.tasks.open {
+            self.task_panel.show(ui, view, theme, actions);
+            return;
+        }
         ui.heading(self.t("地图标记"));
         let Some(scene) = view.scene.as_ref() else {
             ui.label(RichText::new(self.t("等待读取地图…")).color(theme.muted));
@@ -993,8 +1030,9 @@ impl MapperUi {
                         self.t(match kind {
                             AnnotationKind::Npc => "NPC",
                             AnnotationKind::Gathering => "采集",
-                            AnnotationKind::LevelOneMonster => "1 等怪物",
+                            AnnotationKind::LevelOneMonster => "怪物 / 战斗",
                             AnnotationKind::SpecialEvent => "特殊事件",
+                            AnnotationKind::Location => "地点 / 入口",
                         })
                     );
                     if ui
@@ -1064,7 +1102,16 @@ impl MapperUi {
                     &format!("{} {}", annotation_glyph(annotation.kind), annotation.name),
                 ),
                 cell: annotation.cell,
-                note: annotation.note.clone(),
+                note: if annotation.note.is_empty() {
+                    format!("{}：{}", self.t("方案"), annotation.scheme_name)
+                } else {
+                    format!(
+                        "{}：{} · {}",
+                        self.t("方案"),
+                        annotation.scheme_name,
+                        annotation.note
+                    )
+                },
             });
         }
 
@@ -1911,11 +1958,17 @@ impl MapperUi {
                         )),
                     });
                 }
-                for annotation in &view.live_annotations {
+                let annotation_centers =
+                    annotation_screen_centers(&view.live_annotations, to_screen);
+                for (annotation, position) in view
+                    .live_annotations
+                    .iter()
+                    .zip(&annotation_centers)
+                {
                     hover_markers.push(HoveredMapMarker {
                         key: annotation.id.clone(),
                         cell: annotation.cell,
-                        position: to_screen(annotation.cell),
+                        position: *position,
                         radius: 18.0,
                         priority: 50,
                         tooltip: None,
@@ -1958,6 +2011,24 @@ impl MapperUi {
                         }
                     }
                 }
+                for route in &view.live_routes {
+                    if !route.visible {
+                        continue;
+                    }
+                    let points: Vec<Pos2> = route
+                        .waypoints
+                        .iter()
+                        .map(|cell| to_screen(*cell))
+                        .collect();
+                    paint_saved_route(
+                        &painter,
+                        &points,
+                        route_style_color(route.style, route.accent),
+                        route.direction == RouteDirection::Forward,
+                        route.style != RouteStyle::Recommended,
+                        false,
+                    );
+                }
                 for point in &scene.stairs {
                     let center = to_screen(point.cell);
                     painter.circle_filled(center, 5.0, theme.selection);
@@ -1993,10 +2064,14 @@ impl MapperUi {
                         icon_texture,
                     );
                 }
-                for annotation in &view.live_annotations {
+                for (annotation, center) in view
+                    .live_annotations
+                    .iter()
+                    .zip(&annotation_centers)
+                {
                     paint_annotation_marker(
                         &painter,
-                        to_screen(annotation.cell),
+                        *center,
                         annotation,
                         false,
                     );
@@ -2102,7 +2177,9 @@ impl MapperUi {
                     let hovering_annotation = view
                         .live_annotations
                         .iter()
-                        .find(|annotation| to_screen(annotation.cell).distance(cursor) <= 18.0);
+                        .zip(&annotation_centers)
+                        .find(|(_, center)| center.distance(cursor) <= 18.0)
+                        .map(|(annotation, _)| annotation);
                     let hovering_gathering = scene
                         .gathering
                         .iter()
@@ -2111,13 +2188,17 @@ impl MapperUi {
                         let kind = annotation_kind_label(annotation.kind, self.script);
                         if annotation.note.is_empty() {
                             format!(
-                                "{kind} · {}\n东 {}, 南 {}\n备注：无",
-                                annotation.name, annotation.cell.east, annotation.cell.south
+                                "{kind} · {}\n方案：{}\n东 {}, 南 {}\n备注：无",
+                                annotation.name,
+                                annotation.scheme_name,
+                                annotation.cell.east,
+                                annotation.cell.south
                             )
                         } else {
                             format!(
-                                "{kind} · {}\n东 {}, 南 {}\n备注：{}",
+                                "{kind} · {}\n方案：{}\n东 {}, 南 {}\n备注：{}",
                                 annotation.name,
+                                annotation.scheme_name,
                                 annotation.cell.east,
                                 annotation.cell.south,
                                 annotation.note
@@ -2626,7 +2707,7 @@ impl MapperUi {
         }
         ui.label(
             RichText::new(self.t(
-                "设置优先保存在程序旁边，并镜像到 %APPDATA%\\HeimowanMap，便于不同版本目录继承偏好。",
+                "所有数据都保存在程序所在目录；程序目录不可写时不会改存到 APPDATA，请将程序放在可写文件夹中。",
             ))
             .small(),
         );
@@ -2663,8 +2744,9 @@ impl MapperUi {
         for (kind, label) in [
             (AnnotationKind::Npc, "NPC 标注"),
             (AnnotationKind::Gathering, "采集标注"),
-            (AnnotationKind::LevelOneMonster, "1 等怪物标注"),
+            (AnnotationKind::LevelOneMonster, "怪物 / 战斗标注"),
             (AnnotationKind::SpecialEvent, "特殊事件标注"),
+            (AnnotationKind::Location, "地点 / 入口标注"),
         ] {
             let mut visible = view.annotation_visibility.is_visible(kind);
             if ui.checkbox(&mut visible, self.t(label)).changed() {
@@ -2672,7 +2754,12 @@ impl MapperUi {
             }
         }
         ui.label(
-            RichText::new(self.t("只控制主地图是否叠加；地图库中仍会显示全部个人标注。")).small(),
+            RichText::new(
+                self.t(
+                    "只控制主地图中五类标记是否叠加；地图库和主地图都只绘制当前地图已启用的方案与可见路线。",
+                ),
+            )
+            .small(),
         );
         ui.add_space(8.0);
         ui.separator();

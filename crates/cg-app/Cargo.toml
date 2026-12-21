@@ -12,10 +12,12 @@ cg-game = { path = "../cg-game" }
 cg-clues = { path = "../cg-clues" }
 cg-settings = { path = "../cg-settings" }
 cg-guide = { path = "../cg-guide" }
+cg-tasks = { path = "../cg-tasks" }
 cg-ui = { path = "../cg-ui" }
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+url = "2"
 sha2 = "0.10.9"
 log = "0.4.35"
 eframe = { version = "0.35.0", default-features = false, features = ["default_fonts", "glow", "wgpu"] }

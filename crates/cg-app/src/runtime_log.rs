@@ -184,24 +184,6 @@ fn candidate_log_paths(override_path: Option<PathBuf>) -> Vec<(PathBuf, bool)> {
             candidates.push((directory.join(LOG_FILE_NAME), false));
         }
     }
-    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-        candidates.push((
-            PathBuf::from(local_app_data)
-                .join("HeimowanMap")
-                .join("logs")
-                .join(LOG_FILE_NAME),
-            false,
-        ));
-    }
-    if let Some(app_data) = std::env::var_os("APPDATA") {
-        candidates.push((
-            PathBuf::from(app_data)
-                .join("HeimowanMap")
-                .join("logs")
-                .join(LOG_FILE_NAME),
-            false,
-        ));
-    }
     candidates.push((
         std::env::temp_dir()
             .join("HeimowanMap")

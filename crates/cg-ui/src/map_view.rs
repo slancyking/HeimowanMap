@@ -7,7 +7,10 @@ use crate::theme::Theme;
 use crate::view_model::{AnnotationView, MapScene, UiAction, ViewModel};
 use cg_core::chinese::{ui_text, ChineseScript};
 use cg_core::Cell;
-use cg_guide::{AnnotationKind, CoordinatePrecision, GatheringSkill};
+use cg_guide::{
+    AnnotationKind, AnnotationSchemeOrigin, CoordinatePrecision, GatheringSkill, RouteDirection,
+    RouteStyle,
+};
 use eframe::egui::{
     self, pos2, vec2, Color32, Id, Pos2, RichText, Sense, Shape, Stroke, TextureHandle,
     TextureOptions, ViewportBuilder, ViewportId,
@@ -15,14 +18,64 @@ use eframe::egui::{
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAP_PACKAGE_EXTENSION: &str = "hmmap";
+const MARKER_PACKAGE_EXTENSION: &str = "hmmark";
 
 struct AnnotationDraft {
     id: Option<String>,
+    scheme_id: String,
     map_key: String,
     kind: AnnotationKind,
     cell: Cell,
     name: String,
     note: String,
+}
+
+enum SchemeEditor {
+    Create { name: String },
+    Rename { id: String, name: String },
+}
+
+struct MarkerExportDialog {
+    scheme_id: String,
+    current_map_only: bool,
+    copied: bool,
+}
+
+#[derive(Debug)]
+#[allow(dead_code)]
+struct MarkerExportLayout {
+    dialog: egui::Rect,
+    content: egui::Rect,
+    title: egui::Rect,
+    explanation: egui::Rect,
+    privacy: egui::Rect,
+}
+
+#[derive(Debug)]
+#[allow(dead_code)]
+struct AnnotationDialogLayout {
+    dialog: egui::Rect,
+    content: egui::Rect,
+    title: egui::Rect,
+    note: egui::Rect,
+    footer: egui::Rect,
+    privacy: egui::Rect,
+}
+
+struct MarkerImportDialog {
+    text: String,
+    error: Option<String>,
+}
+
+struct RouteDraft {
+    id: Option<String>,
+    scheme_id: String,
+    map_key: String,
+    name: String,
+    note: String,
+    waypoints: Vec<Cell>,
+    direction: RouteDirection,
+    style: RouteStyle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +103,15 @@ pub struct MapLibraryUi {
     selected_annotation: Option<String>,
     annotation_draft: Option<AnnotationDraft>,
     annotation_confirm_delete: Option<String>,
+    scheme_editor: Option<SchemeEditor>,
+    scheme_focus_pending: bool,
+    scheme_import: Option<MarkerImportDialog>,
+    scheme_export: Option<MarkerExportDialog>,
+    scheme_confirm_delete: Option<String>,
+    expanded_scheme: Option<String>,
+    route_draft: Option<RouteDraft>,
+    selected_route: Option<String>,
+    route_confirm_delete: Option<String>,
     library_navigation: Option<LibraryNavigation>,
     library_route: Option<LibraryRoute>,
 }
@@ -69,6 +131,15 @@ impl Default for MapLibraryUi {
             selected_annotation: None,
             annotation_draft: None,
             annotation_confirm_delete: None,
+            scheme_editor: None,
+            scheme_focus_pending: false,
+            scheme_import: None,
+            scheme_export: None,
+            scheme_confirm_delete: None,
+            expanded_scheme: None,
+            route_draft: None,
+            selected_route: None,
+            route_confirm_delete: None,
             library_navigation: None,
             library_route: None,
         }
@@ -95,6 +166,11 @@ impl MapLibraryUi {
                     actions.push(UiAction::CloseLibrary);
                     return;
                 }
+                // This is the immediate child viewport's real inner rectangle. Do not use
+                // `ctx.content_rect()` here: during an immediate viewport it can describe
+                // the parent application window, making a "fitting" dialog taller than
+                // the map-library window it is drawn inside.
+                let viewport_rect = ui.max_rect();
                 if ui.input(|input| input.key_pressed(egui::Key::Escape))
                     && self.annotation_draft.is_none()
                     && (self.library_navigation.is_some() || self.library_route.is_some())
@@ -106,7 +182,16 @@ impl MapLibraryUi {
                 self.results(ui, view, &theme, actions);
                 self.marker_panel(ui, view, &theme, actions);
                 self.map(ui, view, &theme, actions);
-                self.show_annotation_dialog(ui.ctx(), view, &theme, actions);
+                let _ = self.show_annotation_dialog(ui.ctx(), view, &theme, actions, viewport_rect);
+                self.show_scheme_editor_dialog(ui.ctx(), view, &theme, actions);
+                self.show_marker_import_dialog(ui.ctx(), view, &theme, actions);
+                let _ = self.show_plain_marker_export_dialog(
+                    ui.ctx(),
+                    view,
+                    &theme,
+                    actions,
+                    viewport_rect,
+                );
                 if self.selected_marker.is_some() {
                     ui.ctx().request_repaint_after(Duration::from_millis(50));
                 }
@@ -276,6 +361,254 @@ impl MapLibraryUi {
             });
     }
 
+    fn scheme_shelf(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &ViewModel,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+    ) {
+        ui.horizontal(|ui| {
+            ui.heading(self.t("标记方案", view.chinese_script));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button(self.t("导入", view.chinese_script))
+                    .on_hover_text(self.t(
+                        "粘贴论坛明文或选择方案文件；不会覆盖同名方案",
+                        view.chinese_script,
+                    ))
+                    .clicked()
+                {
+                    self.scheme_import = Some(MarkerImportDialog {
+                        text: String::new(),
+                        error: None,
+                    });
+                }
+                if ui
+                    .small_button(self.t("＋ 新建", view.chinese_script))
+                    .clicked()
+                {
+                    self.scheme_editor = Some(SchemeEditor::Create {
+                        name: String::new(),
+                    });
+                    self.scheme_focus_pending = true;
+                    self.scheme_confirm_delete = None;
+                }
+            });
+        });
+        ui.label(secondary_text(
+            theme,
+            self.t(
+                "方案包含多张地图及标记。勾选即加载整个方案，展开后可查看或暂时隐藏其中的地图。",
+                view.chinese_script,
+            ),
+        ));
+        let expanded_maps = self.expanded_scheme.as_deref().and_then(|expanded| {
+            view.library
+                .annotation_schemes
+                .iter()
+                .find(|scheme| scheme.id == expanded)
+                .map(|scheme| scheme.maps.len())
+        });
+        let height = scheme_shelf_height(
+            view.library.annotation_schemes.len(),
+            expanded_maps,
+            ui.available_height(),
+        );
+        egui::ScrollArea::vertical()
+            .id_salt("scheme-library-scroll")
+            .max_height(height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for scheme in &view.library.annotation_schemes {
+                    let selected = view.library.selected_annotation_scheme == scheme.id;
+                    let expanded = self.expanded_scheme.as_deref() == Some(scheme.id.as_str());
+                    let color =
+                        Color32::from_rgb(scheme.color[0], scheme.color[1], scheme.color[2]);
+                    ui.horizontal(|ui| {
+                        let mut loaded = scheme.active;
+                        if ui
+                            .checkbox(&mut loaded, "")
+                            .on_hover_text(self.t(
+                                if loaded {
+                                    "卸载整个方案；其中所有地图的标记同时隐藏"
+                                } else {
+                                    "加载整个方案；仅显示方案中已启用的地图"
+                                },
+                                view.chinese_script,
+                            ))
+                            .changed()
+                        {
+                            actions.push(UiAction::SetAnnotationSchemeActive {
+                                scheme_id: scheme.id.clone(),
+                                active: loaded,
+                            });
+                        }
+                        if ui
+                            .small_button(if expanded { "▾" } else { "▸" })
+                            .on_hover_text(self.t("展开方案包含的地图", view.chinese_script))
+                            .clicked()
+                        {
+                            self.expanded_scheme = (!expanded).then(|| scheme.id.clone());
+                            actions.push(UiAction::SelectAnnotationScheme(scheme.id.clone()));
+                        }
+                        if ui
+                            .selectable_label(
+                                selected,
+                                RichText::new(truncate_for_shelf(&scheme.name, 11)).color(
+                                    if scheme.active {
+                                        theme.text
+                                    } else {
+                                        theme.muted
+                                    },
+                                ),
+                            )
+                            .on_hover_text(&scheme.name)
+                            .clicked()
+                        {
+                            self.expanded_scheme = Some(scheme.id.clone());
+                            actions.push(UiAction::SelectAnnotationScheme(scheme.id.clone()));
+                            self.scheme_confirm_delete = None;
+                            self.annotation_mode = false;
+                        }
+                        ui.label(RichText::new("●").color(color));
+                        let summary = if scheme.total_routes > 0 {
+                            format!(
+                                "{} 图 · {} 点 · {} 路",
+                                scheme.map_count, scheme.total_count, scheme.total_routes
+                            )
+                        } else {
+                            format!("{} 图 · {} 点", scheme.map_count, scheme.total_count)
+                        };
+                        ui.label(RichText::new(summary).size(12.5).color(theme.muted));
+                    });
+                    if expanded {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_space(24.0);
+                            ui.label(
+                                RichText::new(if scheme.active {
+                                    self.t("方案已加载", view.chinese_script)
+                                } else {
+                                    self.t("方案已卸载，地图勾选会保留", view.chinese_script)
+                                })
+                                .size(12.5)
+                                .color(theme.muted),
+                            );
+                            if scheme.origin != AnnotationSchemeOrigin::Personal {
+                                if ui
+                                    .small_button(self.t("重命名", view.chinese_script))
+                                    .clicked()
+                                {
+                                    self.scheme_editor = Some(SchemeEditor::Rename {
+                                        id: scheme.id.clone(),
+                                        name: scheme.name.clone(),
+                                    });
+                                    self.scheme_focus_pending = true;
+                                }
+                                let confirming = self.scheme_confirm_delete.as_deref()
+                                    == Some(scheme.id.as_str());
+                                if ui
+                                    .small_button(self.t(
+                                        if confirming { "确认删除" } else { "删除" },
+                                        view.chinese_script,
+                                    ))
+                                    .clicked()
+                                {
+                                    if confirming {
+                                        actions.push(UiAction::DeleteAnnotationScheme(
+                                            scheme.id.clone(),
+                                        ));
+                                        self.scheme_confirm_delete = None;
+                                    } else {
+                                        self.scheme_confirm_delete = Some(scheme.id.clone());
+                                    }
+                                }
+                            }
+                            if ui
+                                .add_enabled(
+                                    scheme.total_count > 0 || scheme.total_routes > 0,
+                                    egui::Button::new(self.t("导出", view.chinese_script)).small(),
+                                )
+                                .clicked()
+                            {
+                                self.scheme_export = Some(MarkerExportDialog {
+                                    scheme_id: scheme.id.clone(),
+                                    current_map_only: false,
+                                    copied: false,
+                                });
+                            }
+                        });
+                        if scheme.maps.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(28.0);
+                                ui.label(
+                                    RichText::new(self.t(
+                                        "还没有地图。选择下面任意地图，再在右侧添加标记。",
+                                        view.chinese_script,
+                                    ))
+                                    .size(12.5)
+                                    .color(theme.muted),
+                                );
+                            });
+                        }
+                        for map in &scheme.maps {
+                            ui.horizontal(|ui| {
+                                ui.add_space(26.0);
+                                ui.add_enabled_ui(scheme.active, |ui| {
+                                    let mut active = map.active;
+                                    if ui
+                                        .checkbox(&mut active, "")
+                                        .on_hover_text(self.t(
+                                            "只在本方案内启用或隐藏这张地图",
+                                            view.chinese_script,
+                                        ))
+                                        .changed()
+                                    {
+                                        actions.push(UiAction::SetAnnotationMapActive {
+                                            scheme_id: scheme.id.clone(),
+                                            map_key: map.map_key.clone(),
+                                            active,
+                                        });
+                                    }
+                                });
+                                let label = if map.route_count > 0 {
+                                    format!(
+                                        "{}  · {} 点 · {} 路",
+                                        map.name, map.marker_count, map.route_count
+                                    )
+                                } else {
+                                    format!("{}  · {}", map.name, map.marker_count)
+                                };
+                                if ui
+                                    .add_enabled_ui(map.map_id.is_some(), |ui| {
+                                        ui.add_sized(
+                                            [ui.available_width().max(96.0), 25.0],
+                                            egui::Button::new(label)
+                                                .selected(map.is_current_map)
+                                                .truncate(),
+                                        )
+                                    })
+                                    .inner
+                                    .on_hover_text(
+                                        self.t("打开方案中的这张地图", view.chinese_script),
+                                    )
+                                    .clicked()
+                                {
+                                    actions
+                                        .push(UiAction::SelectAnnotationScheme(scheme.id.clone()));
+                                    if let Some(map_id) = &map.map_id {
+                                        actions.push(UiAction::OpenLibraryMap(map_id.clone()));
+                                    }
+                                    self.annotation_mode = false;
+                                    self.selected_annotation = None;
+                                }
+                            });
+                        }
+                    }
+                }
+            });
+    }
+
     fn results(
         &mut self,
         ui: &mut egui::Ui,
@@ -288,6 +621,8 @@ impl MapLibraryUi {
             .resizable(false)
             .frame(egui::Frame::new().fill(theme.panel).inner_margin(12.0))
             .show(ui, |ui| {
+                self.scheme_shelf(ui, view, theme, actions);
+                ui.separator();
                 ui.heading(self.t("查找地图", view.chinese_script));
                 ui.label(secondary_text(
                     theme,
@@ -402,6 +737,231 @@ impl MapLibraryUi {
             });
     }
 
+    fn route_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &ViewModel,
+        theme: &Theme,
+        selected: &crate::view_model::OfflineMapView,
+        actions: &mut Vec<UiAction>,
+    ) {
+        let scheme_id = view.library.selected_annotation_scheme.as_str();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(self.t("路线", view.chinese_script))
+                    .strong()
+                    .color(theme.accent),
+            );
+            if self.route_draft.is_none()
+                && ui
+                    .small_button(self.t("＋ 画路线", view.chinese_script))
+                    .clicked()
+            {
+                self.route_draft = Some(RouteDraft {
+                    id: None,
+                    scheme_id: scheme_id.to_owned(),
+                    map_key: selected.map_key.clone(),
+                    name: String::new(),
+                    note: String::new(),
+                    waypoints: Vec::new(),
+                    direction: RouteDirection::None,
+                    style: RouteStyle::Recommended,
+                });
+                self.annotation_mode = false;
+                self.clear_library_navigation();
+                self.selected_annotation = None;
+                self.selected_route = None;
+            }
+        });
+        if let Some(mut draft_owned) = self.route_draft.take() {
+            let draft = &mut draft_owned;
+            let mut keep_draft = true;
+            ui.group(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.name)
+                        .hint_text(self.t("路线名称", view.chinese_script))
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.note)
+                        .hint_text(self.t("路线备注（可选）", view.chinese_script))
+                        .desired_width(f32::INFINITY),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for (style, label) in [
+                        (RouteStyle::Recommended, "推荐"),
+                        (RouteStyle::Alternative, "备选"),
+                        (RouteStyle::Danger, "危险"),
+                    ] {
+                        if ui
+                            .selectable_label(
+                                draft.style == style,
+                                self.t(label, view.chinese_script),
+                            )
+                            .clicked()
+                        {
+                            draft.style = style;
+                        }
+                    }
+                    let mut one_way = draft.direction == RouteDirection::Forward;
+                    if ui
+                        .checkbox(&mut one_way, self.t("单向箭头", view.chinese_script))
+                        .changed()
+                    {
+                        draft.direction = if one_way {
+                            RouteDirection::Forward
+                        } else {
+                            RouteDirection::None
+                        };
+                    }
+                });
+                let direction_label = match draft.direction {
+                    RouteDirection::None => "无方向",
+                    RouteDirection::Forward => "按点击顺序单向",
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "{}：{} · {}",
+                        self.t("当前路径点", view.chinese_script),
+                        draft.waypoints.len(),
+                        self.t(direction_label, view.chinese_script)
+                    ))
+                    .size(12.5)
+                    .color(theme.muted),
+                );
+                if draft.waypoints.len() < 2 {
+                    ui.label(
+                        RichText::new(self.t(
+                            "在地图上依次点击至少两个格子，路径会按点击顺序连接。",
+                            view.chinese_script,
+                        ))
+                        .size(13.0)
+                        .color(theme.accent),
+                    );
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            !draft.waypoints.is_empty(),
+                            egui::Button::new(self.t("撤销上一点", view.chinese_script)).small(),
+                        )
+                        .clicked()
+                    {
+                        draft.waypoints.pop();
+                    }
+                    let can_save = !draft.name.trim().is_empty() && draft.waypoints.len() >= 2;
+                    if ui
+                        .add_enabled(
+                            can_save,
+                            egui::Button::new(self.t("保存路线", view.chinese_script)).small(),
+                        )
+                        .clicked()
+                    {
+                        actions.push(UiAction::SaveMapRoute {
+                            id: draft.id.clone(),
+                            scheme_id: draft.scheme_id.clone(),
+                            map_key: draft.map_key.clone(),
+                            name: draft.name.trim().to_owned(),
+                            note: draft.note.trim().to_owned(),
+                            waypoints: draft.waypoints.clone(),
+                            direction: draft.direction,
+                            style: draft.style,
+                        });
+                        keep_draft = false;
+                    }
+                    if ui
+                        .small_button(self.t("取消", view.chinese_script))
+                        .clicked()
+                    {
+                        keep_draft = false;
+                    }
+                });
+            });
+            if keep_draft {
+                self.route_draft = Some(draft_owned);
+            }
+        }
+        let routes: Vec<_> = selected
+            .routes
+            .iter()
+            .filter(|route| route.scheme_id == scheme_id)
+            .collect();
+        if routes.is_empty() && self.route_draft.is_none() {
+            ui.label(
+                RichText::new(self.t("这个方案在这张地图还没有路线。", view.chinese_script))
+                    .size(13.0)
+                    .color(theme.muted),
+            );
+        }
+        for route in routes {
+            let selected_route = self.selected_route.as_deref() == Some(route.id.as_str());
+            ui.horizontal_wrapped(|ui| {
+                let mut visible = route.visible;
+                if ui
+                    .checkbox(&mut visible, "")
+                    .on_hover_text(self.t("显示或隐藏路线", view.chinese_script))
+                    .changed()
+                {
+                    actions.push(UiAction::SetMapRouteVisible {
+                        id: route.id.clone(),
+                        visible,
+                    });
+                }
+                if ui
+                    .selectable_label(selected_route, format!("↗ {}", route.name))
+                    .on_hover_text(format!(
+                        "{} · {} 个路径点{}",
+                        route.scheme_name,
+                        route.waypoints.len(),
+                        if route.note.is_empty() {
+                            String::new()
+                        } else {
+                            format!("\n{}", route.note)
+                        }
+                    ))
+                    .clicked()
+                {
+                    self.selected_route = Some(route.id.clone());
+                    self.selected_annotation = None;
+                }
+                if ui
+                    .small_button(self.t("编辑", view.chinese_script))
+                    .clicked()
+                {
+                    self.route_draft = Some(RouteDraft {
+                        id: Some(route.id.clone()),
+                        scheme_id: route.scheme_id.clone(),
+                        map_key: selected.map_key.clone(),
+                        name: route.name.clone(),
+                        note: route.note.clone(),
+                        waypoints: route.waypoints.clone(),
+                        direction: route.direction,
+                        style: route.style,
+                    });
+                    self.annotation_mode = false;
+                }
+                let confirming = self.route_confirm_delete.as_deref() == Some(route.id.as_str());
+                if ui
+                    .small_button(self.t(
+                        if confirming { "确认删除" } else { "删除" },
+                        view.chinese_script,
+                    ))
+                    .clicked()
+                {
+                    if confirming {
+                        actions.push(UiAction::DeleteMapRoute(route.id.clone()));
+                        self.route_confirm_delete = None;
+                        if self.selected_route.as_deref() == Some(route.id.as_str()) {
+                            self.selected_route = None;
+                        }
+                    } else {
+                        self.route_confirm_delete = Some(route.id.clone());
+                    }
+                }
+            });
+        }
+    }
+
     fn marker_panel(
         &mut self,
         ui: &mut egui::Ui,
@@ -410,7 +970,7 @@ impl MapLibraryUi {
         actions: &mut Vec<UiAction>,
     ) {
         egui::Panel::right("map-library-markers")
-            .exact_size(258.0)
+            .exact_size(300.0)
             .resizable(false)
             .frame(egui::Frame::new().fill(theme.panel).inner_margin(12.0))
             .show(ui, |ui| {
@@ -431,7 +991,6 @@ impl MapLibraryUi {
                         self.t("固定地图", view.chinese_script)
                     ),
                 ));
-                ui.separator();
                 ui.label(secondary_text(
                     theme,
                     format!(
@@ -443,25 +1002,87 @@ impl MapLibraryUi {
                     ),
                 ));
                 ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(self.t("玩家标注", view.chinese_script)).strong());
-                    if ui
-                        .button(self.t(
-                            if self.annotation_mode {
-                                "取消标注"
-                            } else {
-                                "＋ 添加标注"
-                            },
-                            view.chinese_script,
-                        ))
-                        .clicked()
-                    {
-                        self.annotation_mode = !self.annotation_mode;
-                        self.selected_annotation = None;
-                        if self.annotation_mode {
-                            self.clear_library_navigation();
-                        }
+
+                let selected_scheme = view
+                    .library
+                    .annotation_schemes
+                    .iter()
+                    .find(|scheme| scheme.id == view.library.selected_annotation_scheme);
+                if let Some(scheme) = selected_scheme {
+                    let color =
+                        Color32::from_rgb(scheme.color[0], scheme.color[1], scheme.color[2]);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("●").color(color));
+                        ui.label(
+                            RichText::new(format!(
+                                "{}：{}",
+                                self.t("当前加载的方案", view.chinese_script),
+                                scheme.name
+                            ))
+                            .strong(),
+                        );
+                    });
+                    let child = scheme.maps.iter().find(|map| map.is_current_map);
+                    if !scheme.active {
+                        ui.label(
+                            RichText::new(self.t(
+                                "方案已卸载。回到左侧方案库勾选加载；直接添加标记会自动重新加载方案。",
+                                view.chinese_script,
+                            ))
+                            .size(13.0)
+                            .color(theme.route_unknown),
+                        );
+                    } else if child.is_none() {
+                        ui.label(
+                            RichText::new(self.t(
+                                "这张地图尚未加入方案。添加第一枚标记后会自动把地图加入方案并加载。",
+                                view.chinese_script,
+                            ))
+                            .size(13.0)
+                            .color(theme.accent),
+                        );
+                    } else if !child.is_some_and(|map| map.active) {
+                        ui.label(
+                            RichText::new(self.t(
+                                "这张地图在方案中已隐藏。回到左侧方案库展开方案并勾选此图；添加标记会自动启用。",
+                                view.chinese_script,
+                            ))
+                            .size(13.0)
+                            .color(theme.route_unknown),
+                        );
                     }
+                }
+                ui.separator();
+                self.route_panel(ui, view, theme, selected, actions);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} · {}",
+                            self.t("当前方案标记", view.chinese_script),
+                            selected_scheme.map(|scheme| scheme.name.as_str()).unwrap_or("—")
+                        ))
+                        .strong(),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button(self.t(
+                                if self.annotation_mode {
+                                    "取消"
+                                } else {
+                                    "＋ 添加"
+                                },
+                                view.chinese_script,
+                            ))
+                            .clicked()
+                        {
+                            self.annotation_mode = !self.annotation_mode;
+                            self.selected_annotation = None;
+                            if self.annotation_mode {
+                                self.clear_library_navigation();
+                            }
+                        }
+                    });
                 });
                 if self.annotation_mode {
                     ui.label(
@@ -469,21 +1090,33 @@ impl MapLibraryUi {
                             .size(14.0)
                             .color(theme.accent),
                     );
-                } else if selected.annotations.is_empty() {
+                }
+                let scheme_annotations: Vec<&AnnotationView> = selected
+                    .all_annotations
+                    .iter()
+                    .filter(|annotation| {
+                        view.library.selected_annotation_scheme == annotation.scheme_id
+                    })
+                    .collect();
+                if scheme_annotations.is_empty() && !self.annotation_mode {
                     ui.label(secondary_text(
                         theme,
-                        self.t("这张地图还没有玩家标注", view.chinese_script),
+                        self.t(
+                            "这个方案在当前地图还没有标记，点击“添加”创建。",
+                            view.chinese_script,
+                        ),
                     ));
                 }
-                if !selected.annotations.is_empty() {
-                    let annotation_height = annotation_list_height(ui.available_height());
+                if !scheme_annotations.is_empty() {
+                    let annotation_height =
+                        annotation_list_height(ui.available_height()).clamp(112.0, 230.0);
                     egui::ScrollArea::vertical()
-                        .id_salt("map-annotations-scroll")
+                        .id_salt("map-scheme-annotations-scroll")
                         .min_scrolled_height(annotation_height)
                         .max_height(annotation_height)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            for annotation in &selected.annotations {
+                            for annotation in scheme_annotations {
                                 let is_selected = self.selected_annotation.as_deref()
                                     == Some(annotation.id.as_str());
                                 let label = format!(
@@ -501,7 +1134,12 @@ impl MapLibraryUi {
                                     is_selected,
                                     false,
                                     theme,
-                                );
+                                )
+                                .on_hover_text(format!(
+                                    "{} · {}",
+                                    annotation.scheme_name,
+                                    annotation_kind_label(annotation.kind, view.chinese_script)
+                                ));
                                 if response.clicked() {
                                     self.select_annotation(
                                         &annotation.id,
@@ -534,6 +1172,7 @@ impl MapLibraryUi {
                                         {
                                             self.annotation_draft = Some(AnnotationDraft {
                                                 id: Some(annotation.id.clone()),
+                                                scheme_id: annotation.scheme_id.clone(),
                                                 map_key: selected.map_key.clone(),
                                                 kind: annotation.kind,
                                                 cell: annotation.cell,
@@ -568,6 +1207,7 @@ impl MapLibraryUi {
                             }
                         });
                 }
+
                 ui.separator();
                 ui.label(RichText::new(self.t("采集物", view.chinese_script)).strong());
                 if !view.gathering_visible {
@@ -588,6 +1228,7 @@ impl MapLibraryUi {
                 }
                 ui.add_space(3.0);
                 egui::ScrollArea::vertical()
+                    .id_salt("map-library-gathering-scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for point in &selected.scene.gathering {
@@ -670,7 +1311,7 @@ impl MapLibraryUi {
                 }
                 if self.selected_annotation.as_deref().is_some_and(|id| {
                     !selected
-                        .annotations
+                        .all_annotations
                         .iter()
                         .any(|annotation| annotation.id == id)
                 }) {
@@ -791,7 +1432,10 @@ impl MapLibraryUi {
                     ui.available_size().max(vec2(320.0, 240.0)),
                     Sense::click_and_drag(),
                 );
-                if (self.annotation_mode || self.library_navigation.is_some()) && response.hovered()
+                if (self.annotation_mode
+                    || self.route_draft.is_some()
+                    || self.library_navigation.is_some())
+                    && response.hovered()
                 {
                     ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                 }
@@ -910,10 +1554,22 @@ impl MapLibraryUi {
                 } else {
                     None
                 };
-                if self.annotation_mode {
+                if self.route_draft.is_some() {
+                    if let Some(cell) = clicked_cell {
+                        if let Some(draft) = self.route_draft.as_mut() {
+                            if draft.waypoints.last() != Some(&cell) {
+                                draft.waypoints.push(cell);
+                            }
+                        }
+                        self.selected_marker = None;
+                        self.selected_annotation = None;
+                        self.selected_route = None;
+                    }
+                } else if self.annotation_mode {
                     if let Some(cell) = clicked_cell {
                         self.annotation_draft = Some(AnnotationDraft {
                             id: None,
+                            scheme_id: view.library.selected_annotation_scheme.clone(),
                             map_key: selected.map_key.clone(),
                             kind: AnnotationKind::Npc,
                             cell,
@@ -927,6 +1583,58 @@ impl MapLibraryUi {
                 } else if self.library_navigation.is_some() {
                     if let Some(cell) = clicked_cell {
                         self.pick_navigation_cell(cell, scene.terrain.as_ref());
+                    }
+                }
+                for route in &selected.routes {
+                    if !route.visible {
+                        continue;
+                    }
+                    let points: Vec<Pos2> = route
+                        .waypoints
+                        .iter()
+                        .map(|cell| to_screen(cell.east, cell.south))
+                        .collect();
+                    let color = route_style_color(route.style, route.accent);
+                    let selected_now = self.selected_route.as_deref() == Some(route.id.as_str());
+                    paint_saved_route(
+                        &painter,
+                        &points,
+                        color,
+                        route.direction == RouteDirection::Forward,
+                        route.style != RouteStyle::Recommended,
+                        selected_now,
+                    );
+                }
+                if let Some(draft) = self.route_draft.as_ref() {
+                    let points: Vec<Pos2> = draft
+                        .waypoints
+                        .iter()
+                        .map(|cell| to_screen(cell.east, cell.south))
+                        .collect();
+                    paint_saved_route(
+                        &painter,
+                        &points,
+                        route_style_color(
+                            draft.style,
+                            view.library
+                                .annotation_schemes
+                                .iter()
+                                .find(|scheme| scheme.id == draft.scheme_id)
+                                .map(|scheme| scheme.color)
+                                .unwrap_or([47, 143, 112]),
+                        ),
+                        draft.direction == RouteDirection::Forward,
+                        draft.style != RouteStyle::Recommended,
+                        true,
+                    );
+                    for (index, point) in points.iter().enumerate() {
+                        painter.text(
+                            *point + vec2(0.0, -10.0),
+                            egui::Align2::CENTER_CENTER,
+                            (index + 1).to_string(),
+                            egui::FontId::proportional(10.5),
+                            Color32::WHITE,
+                        );
                     }
                 }
                 for point in &scene.stairs {
@@ -974,21 +1682,24 @@ impl MapLibraryUi {
                         Stroke::new(1.2, Color32::from_black_alpha(145)),
                     );
                 }
-                for annotation in &selected.annotations {
-                    let center = to_screen(annotation.cell.east, annotation.cell.south);
+                let annotation_centers = annotation_screen_centers(&selected.annotations, |cell| {
+                    to_screen(cell.east, cell.south)
+                });
+                for (annotation, center) in selected.annotations.iter().zip(&annotation_centers) {
                     paint_annotation_marker(
                         &painter,
-                        center,
+                        *center,
                         annotation,
                         self.selected_annotation.as_deref() == Some(annotation.id.as_str()),
                     );
                 }
-                if let Some(annotation) = self
+                if let Some(index) = self
                     .selected_annotation
                     .as_deref()
-                    .and_then(|id| selected.annotations.iter().find(|item| item.id == id))
+                    .and_then(|id| selected.annotations.iter().position(|item| item.id == id))
                 {
-                    let center = to_screen(annotation.cell.east, annotation.cell.south);
+                    let annotation = &selected.annotations[index];
+                    let center = annotation_centers[index];
                     let phase = self.blink_epoch.elapsed().as_secs_f32() % 1.0;
                     let radius = 15.0 + phase * 8.0;
                     let alpha = (235.0 * (1.0 - phase) + 45.0) as u8;
@@ -1026,10 +1737,12 @@ impl MapLibraryUi {
                     }
                 }
                 if let Some(cursor) = response.hover_pos() {
-                    let hovering_annotation = selected.annotations.iter().find(|annotation| {
-                        to_screen(annotation.cell.east, annotation.cell.south).distance(cursor)
-                            <= 18.0
-                    });
+                    let hovering_annotation = selected
+                        .annotations
+                        .iter()
+                        .zip(&annotation_centers)
+                        .find(|(_, center)| center.distance(cursor) <= 18.0)
+                        .map(|(annotation, _)| annotation);
                     let map_position = isometric_inverse(cursor - origin, cw, ch);
                     let east = map_position.x.floor() as i32;
                     let south = map_position.y.floor() as i32;
@@ -1040,9 +1753,11 @@ impl MapLibraryUi {
                     {
                         let text = if let Some(annotation) = hovering_annotation {
                             format!(
-                                "{} · {}\n东 {}, 南 {}\n{}：{}",
+                                "{} · {}\n{}：{}\n东 {}, 南 {}\n{}：{}",
                                 annotation_kind_label(annotation.kind, view.chinese_script),
                                 annotation.name,
+                                self.t("方案", view.chinese_script),
+                                annotation.scheme_name,
                                 annotation.cell.east,
                                 annotation.cell.south,
                                 self.t("备注", view.chinese_script),
@@ -1121,21 +1836,16 @@ impl MapLibraryUi {
         view: &ViewModel,
         theme: &Theme,
         actions: &mut Vec<UiAction>,
-    ) {
-        let Some(editing) = self
-            .annotation_draft
-            .as_ref()
-            .map(|draft| draft.id.is_some())
-        else {
-            return;
-        };
+        viewport_rect: egui::Rect,
+    ) -> Option<AnnotationDialogLayout> {
+        let editing = self.annotation_draft.as_ref()?.id.is_some();
         let mut pending_action = None;
         let mut cancel = false;
         let title = self.t(
             if editing {
-                "编辑玩家标注"
+                "编辑地图标记"
             } else {
-                "添加玩家标注"
+                "添加地图标记"
             },
             view.chinese_script,
         );
@@ -1143,7 +1853,7 @@ impl MapLibraryUi {
         let kind_heading = self.t("标注类型", view.chinese_script);
         let name_heading = self.t("名称", view.chinese_script);
         let name_hint = self.t(
-            "例如：任务 NPC、铁矿、1 等怪物、隐藏事件",
+            "例如：任务 NPC、铁矿、怪物 / 战斗点、隐藏入口",
             view.chinese_script,
         );
         let note_heading = self.t("备注", view.chinese_script);
@@ -1153,91 +1863,704 @@ impl MapLibraryUi {
         );
         let cancel_label = self.t("取消", view.chinese_script);
         let save_label = self.t("保存标注", view.chinese_script);
-        let privacy_label = self.t("标注只保存在本机，不会上传。", view.chinese_script);
-        egui::Window::new(title)
-            .id(Id::new("map-annotation-dialog"))
-            .collapsible(false)
-            .resizable(false)
-            .default_width(440.0)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        let active_scheme_name = view
+            .library
+            .annotation_schemes
+            .iter()
+            .find(|scheme| scheme.id == view.library.selected_annotation_scheme)
+            .map(|scheme| scheme.name.as_str())
+            .unwrap_or("—");
+        let scheme_label = format!(
+            "{}：{}",
+            self.t("保存到方案", view.chinese_script),
+            active_scheme_name
+        );
+        let privacy_label = self.t(
+            "标记只保存在本机，不会上传；只有点击“导出”才会生成分享文件。",
+            view.chinese_script,
+        );
+        let dialog_width = (viewport_rect.width() - 48.0).clamp(380.0, 480.0);
+        let dialog_height = (viewport_rect.height() - 80.0).clamp(360.0, 440.0);
+        let dialog_rect =
+            egui::Rect::from_center_size(viewport_rect.center(), vec2(dialog_width, dialog_height));
+        let inner_rect = dialog_rect.shrink(12.0);
+        let content_rect = inner_rect.shrink2(vec2(2.0, 0.0));
+        let mut layout_result = None;
+        egui::Area::new(Id::new("map-annotation-dialog-fixed"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(dialog_rect.min)
+            .default_size(dialog_rect.size())
+            .constrain(false)
             .show(ctx, |ui| {
-                let Some(draft) = self.annotation_draft.as_mut() else {
-                    return;
-                };
-                ui.label(format!(
-                    "{} ({},{})",
-                    coordinate_label, draft.cell.east, draft.cell.south
-                ));
-                ui.add_space(5.0);
-                ui.label(RichText::new(&kind_heading).strong());
-                ui.horizontal_wrapped(|ui| {
-                    for kind in AnnotationKind::ALL {
-                        if ui
-                            .selectable_label(
-                                draft.kind == kind,
-                                annotation_kind_label(kind, view.chinese_script),
-                            )
-                            .clicked()
-                        {
-                            draft.kind = kind;
-                        }
-                    }
-                });
-                ui.add_space(6.0);
-                ui.label(RichText::new(&name_heading).strong());
-                ui.add(
-                    egui::TextEdit::singleline(&mut draft.name)
-                        .hint_text(&name_hint)
-                        .desired_width(f32::INFINITY),
+                ui.painter().rect(
+                    dialog_rect,
+                    7.0,
+                    theme.panel,
+                    Stroke::new(1.0, theme.muted),
+                    egui::StrokeKind::Inside,
                 );
-                ui.add_space(6.0);
-                ui.label(RichText::new(&note_heading).strong());
-                ui.add(
-                    egui::TextEdit::multiline(&mut draft.note)
-                        .hint_text(&note_hint)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(3),
-                );
-                ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(&cancel_label).clicked() {
-                        cancel = true;
-                    }
-                    let can_save = !draft.name.trim().is_empty();
-                    if ui
-                        .add_enabled(can_save, egui::Button::new(&save_label))
-                        .clicked()
-                    {
-                        pending_action = Some(if let Some(id) = &draft.id {
-                            UiAction::UpdateAnnotation {
-                                id: id.clone(),
-                                kind: draft.kind,
-                                name: draft.name.trim().to_owned(),
-                                note: draft.note.trim().to_owned(),
-                            }
-                        } else {
-                            UiAction::AddAnnotation {
-                                map_key: draft.map_key.clone(),
-                                kind: draft.kind,
-                                cell: draft.cell,
-                                name: draft.name.trim().to_owned(),
-                                note: draft.note.trim().to_owned(),
+                let content = ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(content_rect)
+                        .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                    |ui| {
+                        ui.set_clip_rect(dialog_rect);
+                        let text_width = content_rect.width();
+                        let title_rect = paint_text_block(
+                            ui,
+                            &title,
+                            egui::FontId::proportional(18.0),
+                            theme.accent,
+                            text_width,
+                        );
+                        ui.add_space(6.0);
+                        let draft = self
+                            .annotation_draft
+                            .as_mut()
+                            .expect("annotation draft exists");
+                        paint_text_block(
+                            ui,
+                            &format!(
+                                "{} ({},{})",
+                                coordinate_label, draft.cell.east, draft.cell.south
+                            ),
+                            egui::FontId::proportional(14.5),
+                            theme.text,
+                            text_width,
+                        );
+                        ui.add_space(2.0);
+                        paint_text_block(
+                            ui,
+                            &scheme_label,
+                            egui::FontId::proportional(14.0),
+                            theme.accent,
+                            text_width,
+                        );
+                        ui.add_space(5.0);
+                        paint_text_block(
+                            ui,
+                            &kind_heading,
+                            egui::FontId::proportional(14.5),
+                            theme.text,
+                            text_width,
+                        );
+                        ui.add_space(2.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for kind in AnnotationKind::ALL {
+                                if ui
+                                    .selectable_label(
+                                        draft.kind == kind,
+                                        annotation_kind_label(kind, view.chinese_script),
+                                    )
+                                    .clicked()
+                                {
+                                    draft.kind = kind;
+                                }
                             }
                         });
-                    }
-                });
-                ui.label(
-                    RichText::new(&privacy_label)
-                        .size(13.0)
-                        .color(secondary_color(theme)),
+                        ui.add_space(4.0);
+                        paint_text_block(
+                            ui,
+                            &name_heading,
+                            egui::FontId::proportional(14.5),
+                            theme.text,
+                            text_width,
+                        );
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut draft.name)
+                                .hint_text(&name_hint)
+                                .desired_width(text_width),
+                        );
+                        ui.add_space(5.0);
+                        paint_text_block(
+                            ui,
+                            &note_heading,
+                            egui::FontId::proportional(14.5),
+                            theme.text,
+                            text_width,
+                        );
+                        ui.add_space(2.0);
+                        let note_height = (ui.available_height() - 63.0).clamp(64.0, 190.0);
+                        let note = egui::ScrollArea::vertical()
+                            .id_salt("map-annotation-note-scroll")
+                            .min_scrolled_height(note_height)
+                            .max_height(note_height)
+                            .max_width(text_width)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut draft.note)
+                                        .hint_text(&note_hint)
+                                        .desired_rows(3)
+                                        .desired_width((text_width - 16.0).max(200.0)),
+                                );
+                            });
+                        ui.add_space(4.0);
+                        let footer = ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), 26.0),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if ui.button(&cancel_label).clicked() {
+                                    cancel = true;
+                                }
+                                let can_save = !draft.name.trim().is_empty();
+                                if ui
+                                    .add_enabled(can_save, egui::Button::new(&save_label))
+                                    .clicked()
+                                {
+                                    pending_action = Some(if let Some(id) = &draft.id {
+                                        UiAction::UpdateAnnotation {
+                                            id: id.clone(),
+                                            kind: draft.kind,
+                                            name: draft.name.trim().to_owned(),
+                                            note: draft.note.trim().to_owned(),
+                                        }
+                                    } else {
+                                        UiAction::AddAnnotation {
+                                            scheme_id: draft.scheme_id.clone(),
+                                            map_key: draft.map_key.clone(),
+                                            kind: draft.kind,
+                                            cell: draft.cell,
+                                            name: draft.name.trim().to_owned(),
+                                            note: draft.note.trim().to_owned(),
+                                        }
+                                    });
+                                }
+                            },
+                        );
+                        let privacy = paint_text_block(
+                            ui,
+                            &privacy_label,
+                            egui::FontId::proportional(13.0),
+                            secondary_color(theme),
+                            text_width,
+                        );
+                        (
+                            ui.min_rect(),
+                            title_rect,
+                            note.inner_rect,
+                            footer.response.rect,
+                            privacy,
+                        )
+                    },
                 );
+                let (content, title, note, footer, privacy) = content.inner;
+                layout_result = Some(AnnotationDialogLayout {
+                    dialog: dialog_rect,
+                    content,
+                    title,
+                    note,
+                    footer,
+                    privacy,
+                });
             });
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
         if let Some(action) = pending_action {
             actions.push(action);
             self.annotation_draft = None;
         } else if cancel {
             self.annotation_draft = None;
         }
+        layout_result
+    }
+    fn show_scheme_editor_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        view: &ViewModel,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+    ) {
+        let Some(editor) = self.scheme_editor.as_ref() else {
+            return;
+        };
+        let (editing_id, title, hint, initial_name) = match editor {
+            SchemeEditor::Create { name } => (
+                None,
+                self.t("新建标记方案", view.chinese_script),
+                self.t("例如：任务 A、供货路线、每晚活动", view.chinese_script),
+                name.clone(),
+            ),
+            SchemeEditor::Rename { id, name } => (
+                Some(id.clone()),
+                self.t("重命名标记方案", view.chinese_script),
+                self.t("输入新的方案名称", view.chinese_script),
+                name.clone(),
+            ),
+        };
+        let mut name = initial_name;
+        let mut pending_action = None;
+        let mut cancel = false;
+        let request_initial_focus = std::mem::take(&mut self.scheme_focus_pending);
+        let explanation = self.t(
+            "方案是命名的标记层，可以包含多张地图的标记。导入和已有方案不会被覆盖。",
+            view.chinese_script,
+        );
+        let cancel_label = self.t("取消", view.chinese_script);
+        let save_label = self.t(
+            if editing_id.is_some() {
+                "保存名称"
+            } else {
+                "创建方案"
+            },
+            view.chinese_script,
+        );
+        egui::Window::new(title)
+            .id(Id::new("annotation-scheme-editor"))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(410.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(secondary_text(theme, explanation));
+                ui.add_space(7.0);
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut name)
+                        .hint_text(hint)
+                        .desired_width(f32::INFINITY),
+                );
+                // Request focus only when the dialog opens. Re-requesting every frame
+                // interrupts Chinese IME composition and makes the field appear read-only.
+                if request_initial_focus {
+                    response.request_focus();
+                }
+                let submitted =
+                    response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let can_save = !name.trim().is_empty();
+                    if ui
+                        .add_enabled(can_save, egui::Button::new(save_label))
+                        .clicked()
+                        || (submitted && can_save)
+                    {
+                        pending_action = Some(match &editing_id {
+                            Some(id) => UiAction::RenameAnnotationScheme {
+                                id: id.clone(),
+                                name: name.trim().to_owned(),
+                            },
+                            None => UiAction::CreateAnnotationScheme {
+                                name: name.trim().to_owned(),
+                            },
+                        });
+                    }
+                    if ui.button(cancel_label).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if let Some(action) = pending_action {
+            actions.push(action);
+            self.scheme_editor = None;
+        } else if cancel {
+            self.scheme_editor = None;
+        } else if let Some(editor) = self.scheme_editor.as_mut() {
+            // The TextEdit works on a frame-local buffer. Persist it back into the dialog
+            // state or every frame starts again from the original empty/old name.
+            match editor {
+                SchemeEditor::Create { name: stored }
+                | SchemeEditor::Rename { name: stored, .. } => {
+                    *stored = name;
+                }
+            }
+        }
+    }
+
+    fn show_marker_import_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        view: &ViewModel,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+    ) {
+        if self.scheme_import.is_none() {
+            return;
+        }
+        let title = self.t("导入标记方案", view.chinese_script);
+        let explanation = self.t(
+            "可直接粘贴论坛里的 JSON 明文（包括 Markdown 代码块），也可以选择 .hmmark 或 .json 文件。",
+            view.chinese_script,
+        );
+        let hint = self.t("在这里粘贴“我的标记方案”的完整明文…", view.chinese_script);
+        let privacy = self.t(
+            "导入会新增一个方案并在包含的地图上启用，不会覆盖同名方案或修改对方原文。",
+            view.chinese_script,
+        );
+        let file_label = self.t("选择明文文件…", view.chinese_script);
+        let paste_label = self.t("导入这段明文", view.chinese_script);
+        let cancel_label = self.t("取消", view.chinese_script);
+        let mut import_text = None;
+        let mut choose_file = false;
+        let mut cancel = false;
+        egui::Window::new(title)
+            .id(Id::new("annotation-marker-import"))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(560.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                let Some(dialog) = self.scheme_import.as_mut() else {
+                    return;
+                };
+                ui.label(secondary_text(theme, explanation));
+                ui.add_space(6.0);
+                ui.add(
+                    egui::TextEdit::multiline(&mut dialog.text)
+                        .code_editor()
+                        .hint_text(hint)
+                        .desired_rows(10)
+                        .desired_width(f32::INFINITY),
+                );
+                if let Some(error) = &dialog.error {
+                    ui.label(RichText::new(error).color(theme.route_unknown));
+                }
+                ui.add_space(7.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(cancel_label).clicked() {
+                        cancel = true;
+                    }
+                    if ui.button(file_label).clicked() {
+                        choose_file = true;
+                    }
+                    let can_import = !dialog.text.trim().is_empty();
+                    if ui
+                        .add_enabled(can_import, egui::Button::new(paste_label))
+                        .clicked()
+                    {
+                        import_text = Some(dialog.text.clone());
+                    }
+                });
+                ui.label(
+                    RichText::new(privacy)
+                        .size(13.0)
+                        .color(secondary_color(theme)),
+                );
+            });
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if let Some(text) = import_text {
+            match cg_guide::MarkerPackage::parse(&text) {
+                Ok(_) => {
+                    actions.push(UiAction::ImportMarkerSchemeText(text));
+                    self.scheme_import = None;
+                }
+                Err(error) => {
+                    let message = self.t(error, view.chinese_script);
+                    if let Some(dialog) = self.scheme_import.as_mut() {
+                        dialog.error = Some(message);
+                    }
+                }
+            }
+        } else if choose_file {
+            if let Some(path) = rfd::FileDialog::new()
+                .set_title(self.t("选择标记方案明文", view.chinese_script))
+                .add_filter(
+                    self.t("标记方案明文", view.chinese_script),
+                    &[MARKER_PACKAGE_EXTENSION, "json"],
+                )
+                .pick_file()
+            {
+                actions.push(UiAction::ImportMarkerScheme(path.display().to_string()));
+                self.scheme_import = None;
+            }
+        } else if cancel {
+            self.scheme_import = None;
+        }
+    }
+
+    fn show_plain_marker_export_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        view: &ViewModel,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+        viewport_rect: egui::Rect,
+    ) -> Option<MarkerExportLayout> {
+        let dialog_snapshot = self.scheme_export.as_ref()?;
+        let Some(scheme) = view
+            .library
+            .annotation_schemes
+            .iter()
+            .find(|scheme| scheme.id == dialog_snapshot.scheme_id)
+        else {
+            self.scheme_export = None;
+            return None;
+        };
+        let Some(plaintext) = view
+            .library
+            .marker_export_plaintext
+            .as_ref()
+            .filter(|plaintext| plaintext.scheme_id == scheme.id)
+        else {
+            self.scheme_export = None;
+            return None;
+        };
+        let total_count = scheme.total_count;
+        let map_count = scheme.current_map_count;
+        let total_routes = scheme.total_routes;
+        let map_routes = scheme.current_map_routes;
+        let has_current_map = plaintext.current_text.is_some() && (map_count > 0 || map_routes > 0);
+        let title = self.t("分享标记方案（明文）", view.chinese_script);
+        let explanation = self.t(
+            "这是可直接阅读和搜索的 UTF-8 JSON 明文。复制到论坛代码块即可分享；保存文件不会打包地形或其他方案。",
+            view.chinese_script,
+        );
+        let scheme_heading = format!(
+            "{}：{}",
+            self.t("方案名称", view.chinese_script),
+            scheme.name
+        );
+        let scope_heading = self.t("分享范围", view.chinese_script);
+        let all_scope = format!(
+            "{}（{}）",
+            self.t("方案内全部地图", view.chinese_script),
+            self.t(
+                &format!("{} 个标记、{} 条路线", total_count, total_routes),
+                view.chinese_script,
+            )
+        );
+        let current_scope = format!(
+            "{}（{}）",
+            self.t("仅当前地图", view.chinese_script),
+            self.t(
+                &format!("{} 个标记、{} 条路线", map_count, map_routes),
+                view.chinese_script,
+            )
+        );
+        let privacy = self.t(
+            "只包含标记、路线、坐标、名称和备注。所有内容都保留为明文，请自行检查是否适合公开。",
+            view.chinese_script,
+        );
+        let cancel_label = self.t("取消", view.chinese_script);
+        let export_label = self.t("保存为明文文件…", view.chinese_script);
+        let copy_label = self.t("复制明文", view.chinese_script);
+        let copied_label = self.t(
+            "已复制。可在论坛代码块中直接粘贴分享。",
+            view.chinese_script,
+        );
+        let unavailable_hint = self.t("当前方案在这张地图没有标记或路线", view.chinese_script);
+        let (dialog_width, dialog_height) =
+            marker_export_dialog_geometry(viewport_rect.width(), viewport_rect.height());
+        let dialog_rect =
+            egui::Rect::from_center_size(viewport_rect.center(), vec2(dialog_width, dialog_height));
+        let preview_heading = self.t("明文预览（可直接复制）", view.chinese_script);
+        let mut export_request = None;
+        let mut cancel = false;
+        let mut layout_result = None;
+        egui::Area::new(Id::new("annotation-marker-export-fixed"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(dialog_rect.min)
+            .default_size(vec2(dialog_width, dialog_height))
+            .constrain(false)
+            .show(ctx, |ui| {
+                // Do not use `Window` or `Frame::show` for this overlay. Both auto-size
+                // to the Ui's full max rect in an auto-sized Area, which was the source
+                // of the huge blank region and off-screen bottom edge. Paint an exact
+                // rect and render into a clipped child Ui with the same inner bounds.
+                ui.painter().rect(
+                    dialog_rect,
+                    7.0,
+                    theme.panel,
+                    Stroke::new(1.0, theme.muted),
+                    egui::StrokeKind::Inside,
+                );
+                let inner_rect = dialog_rect.shrink(12.0);
+                let content = ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(inner_rect)
+                        .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                    |ui| {
+                        ui.set_clip_rect(dialog_rect);
+                        let text_width = inner_rect.width();
+                        let title_rect = paint_text_block(
+                            ui,
+                            &title,
+                            egui::FontId::proportional(18.0),
+                            theme.accent,
+                            text_width,
+                        );
+                        ui.add_space(6.0);
+                        let dialog = self
+                            .scheme_export
+                            .as_mut()
+                            .expect("export dialog snapshot exists");
+                        if dialog.current_map_only && !has_current_map {
+                            dialog.current_map_only = false;
+                        }
+                        let explanation_rect = paint_text_block(
+                            ui,
+                            &explanation,
+                            egui::FontId::proportional(14.0),
+                            secondary_color(theme),
+                            text_width,
+                        );
+                        ui.add_space(5.0);
+                        paint_text_block(
+                            ui,
+                            &scheme_heading,
+                            egui::FontId::proportional(14.5),
+                            theme.text,
+                            text_width,
+                        );
+                        ui.add_space(3.0);
+                        paint_text_block(
+                            ui,
+                            &scope_heading,
+                            egui::FontId::proportional(14.5),
+                            theme.text,
+                            text_width,
+                        );
+                        ui.add_space(2.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .radio_value(&mut dialog.current_map_only, false, all_scope)
+                                .changed()
+                            {
+                                dialog.copied = false;
+                            }
+                            ui.add_enabled_ui(has_current_map, |ui| {
+                                if ui
+                                    .radio_value(&mut dialog.current_map_only, true, current_scope)
+                                    .on_disabled_hover_text(&unavailable_hint)
+                                    .changed()
+                                {
+                                    dialog.copied = false;
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        paint_text_block(
+                            ui,
+                            &preview_heading,
+                            egui::FontId::proportional(14.5),
+                            theme.text,
+                            text_width,
+                        );
+                        ui.add_space(3.0);
+                        let selected_text = if dialog.current_map_only {
+                            plaintext.current_text.as_deref()
+                        } else {
+                            Some(plaintext.all_text.as_str())
+                        };
+                        let preview = selected_text.unwrap_or("").to_owned();
+                        let preview_width = (dialog_width - 58.0).max(280.0);
+                        // The child Ui has an exact finite max rect. Fill the space between
+                        // header and the pinned action/privacy footer so no bottom void remains.
+                        let preview_height = (ui.available_height() - 80.0).clamp(96.0, 320.0);
+                        egui::Frame::new()
+                            .fill(theme.surface)
+                            .stroke(Stroke::new(1.0, theme.muted))
+                            .corner_radius(5.0)
+                            .inner_margin(7.0)
+                            .show(ui, |ui| {
+                                ui.set_min_width(preview_width);
+                                egui::ScrollArea::both()
+                                    .id_salt("marker-plaintext-preview")
+                                    .min_scrolled_height(preview_height)
+                                    .max_height(preview_height)
+                                    .max_width(preview_width)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&preview).monospace().size(12.5),
+                                            )
+                                            .wrap_mode(egui::TextWrapMode::Extend)
+                                            .selectable(true),
+                                        );
+                                    });
+                            });
+                        ui.add_space(5.0);
+                        if dialog.copied {
+                            ui.label(RichText::new(&copied_label).color(theme.accent));
+                        }
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), 26.0),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if ui.button(cancel_label).clicked() {
+                                    cancel = true;
+                                }
+                                if ui
+                                    .add_enabled(
+                                        selected_text.is_some(),
+                                        egui::Button::new(export_label),
+                                    )
+                                    .clicked()
+                                {
+                                    export_request = Some((
+                                        dialog.scheme_id.clone(),
+                                        scheme.name.clone(),
+                                        dialog.current_map_only,
+                                    ));
+                                }
+                                if ui
+                                    .add_enabled(
+                                        selected_text.is_some(),
+                                        egui::Button::new(copy_label),
+                                    )
+                                    .clicked()
+                                {
+                                    if let Some(text) = selected_text {
+                                        ui.ctx().copy_text(text.to_owned());
+                                        dialog.copied = true;
+                                    }
+                                }
+                            },
+                        );
+                        let privacy_rect = paint_text_block(
+                            ui,
+                            &privacy,
+                            egui::FontId::proportional(13.0),
+                            secondary_color(theme),
+                            inner_rect.width(),
+                        );
+                        (ui.min_rect(), title_rect, explanation_rect, privacy_rect)
+                    },
+                );
+                let (content, title, explanation, privacy) = content.inner;
+                layout_result = Some(MarkerExportLayout {
+                    dialog: dialog_rect,
+                    content,
+                    title,
+                    explanation,
+                    privacy,
+                });
+            });
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if let Some((scheme_id, package_name, current_map_only)) = export_request {
+            let mut file_dialog = rfd::FileDialog::new()
+                .set_title(title)
+                .add_filter(
+                    self.t("黑魔丸标记方案明文", view.chinese_script),
+                    &[MARKER_PACKAGE_EXTENSION, "json"],
+                )
+                .set_file_name(marker_file_name(&package_name));
+            if let Some(directory) = default_export_directory() {
+                file_dialog = file_dialog.set_directory(directory);
+            }
+            if let Some(path) = file_dialog.save_file() {
+                let path = path.with_extension(MARKER_PACKAGE_EXTENSION);
+                actions.push(UiAction::ExportMarkerScheme {
+                    path: path.display().to_string(),
+                    scheme_id,
+                    current_map_only,
+                    package_name,
+                });
+                self.scheme_export = None;
+            }
+        } else if cancel {
+            self.scheme_export = None;
+        }
+        layout_result
     }
 }
 
@@ -1261,13 +2584,90 @@ fn default_export_name() -> String {
     format!("heimowan-maps-{seconds}.{MAP_PACKAGE_EXTENSION}")
 }
 
+fn marker_file_name(package_name: &str) -> String {
+    let stem: String = package_name
+        .trim()
+        .chars()
+        .map(|character| {
+            if matches!(
+                character,
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
+            ) || character.is_control()
+            {
+                '_'
+            } else {
+                character
+            }
+        })
+        .take(64)
+        .collect();
+    let stem = stem.trim_matches([' ', '.']);
+    let stem = if stem.is_empty() {
+        "marker-scheme"
+    } else {
+        stem
+    };
+    format!("{stem}.{MARKER_PACKAGE_EXTENSION}")
+}
+
+fn truncate_for_shelf(text: &str, max_chars: usize) -> String {
+    let mut characters = text.chars();
+    let shortened: String = characters.by_ref().take(max_chars).collect();
+    if characters.next().is_some() {
+        format!("{shortened}…")
+    } else {
+        shortened
+    }
+}
+
+pub(crate) fn paint_text_block(
+    ui: &mut egui::Ui,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    wrap_width: f32,
+) -> egui::Rect {
+    let galley = ui
+        .painter()
+        .layout(text.to_owned(), font, color, wrap_width.max(1.0));
+    let position = ui.cursor().min;
+    let rect = egui::Rect::from_min_size(position, galley.size());
+    ui.allocate_rect(rect, Sense::hover());
+    ui.painter().galley(position, galley, color);
+    rect
+}
+
+fn marker_export_dialog_geometry(viewport_width: f32, viewport_height: f32) -> (f32, f32) {
+    let width = (viewport_width - 48.0).clamp(480.0, 620.0);
+    let height = (viewport_height - 48.0).clamp(420.0, 560.0);
+    (width, height)
+}
+
+fn scheme_shelf_height(
+    top_level_schemes: usize,
+    expanded_maps: Option<usize>,
+    available_height: f32,
+) -> f32 {
+    let mut required = 16.0 + top_level_schemes as f32 * 31.0;
+    if let Some(map_count) = expanded_maps {
+        required += 34.0; // package action line
+        required += if map_count == 0 {
+            34.0
+        } else {
+            map_count as f32 * 29.0
+        };
+    }
+    required.min((available_height - 205.0).max(150.0))
+}
+
 pub(crate) fn annotation_kind_label(kind: AnnotationKind, script: ChineseScript) -> String {
     ui_text(
         match kind {
             AnnotationKind::Npc => "NPC 标注",
             AnnotationKind::Gathering => "采集标注",
-            AnnotationKind::LevelOneMonster => "1 等怪物",
+            AnnotationKind::LevelOneMonster => "怪物 / 战斗",
             AnnotationKind::SpecialEvent => "特殊事件",
+            AnnotationKind::Location => "地点 / 入口",
         },
         script,
     )
@@ -1279,6 +2679,7 @@ pub(crate) fn annotation_color(kind: AnnotationKind) -> Color32 {
         AnnotationKind::Gathering => Color32::from_rgb(225, 166, 53),
         AnnotationKind::LevelOneMonster => Color32::from_rgb(220, 82, 96),
         AnnotationKind::SpecialEvent => Color32::from_rgb(157, 101, 214),
+        AnnotationKind::Location => Color32::from_rgb(46, 158, 143),
     }
 }
 
@@ -1311,13 +2712,110 @@ fn paint_route_endpoint(painter: &egui::Painter, center: Pos2, label: &str, colo
     );
 }
 
+pub(crate) fn route_style_color(style: RouteStyle, accent: [u8; 3]) -> Color32 {
+    match style {
+        RouteStyle::Recommended => Color32::from_rgb(accent[0], accent[1], accent[2]),
+        RouteStyle::Alternative => Color32::from_rgb(224, 153, 42),
+        RouteStyle::Danger => Color32::from_rgb(220, 70, 76),
+    }
+}
+
+pub(crate) fn paint_saved_route(
+    painter: &egui::Painter,
+    points: &[Pos2],
+    color: Color32,
+    directed: bool,
+    dashed: bool,
+    selected: bool,
+) {
+    if points.is_empty() {
+        return;
+    }
+    let width = if selected { 5.0 } else { 3.5 };
+    if points.len() >= 2 {
+        painter.add(Shape::line(
+            points.to_vec(),
+            Stroke::new(width + 2.0, Color32::from_black_alpha(115)),
+        ));
+        if dashed {
+            for shape in Shape::dashed_line(points, Stroke::new(width, color), 10.0, 6.0) {
+                painter.add(shape);
+            }
+        } else {
+            painter.add(Shape::line(points.to_vec(), Stroke::new(width, color)));
+        }
+        if directed {
+            for segment in points.windows(2) {
+                let vector = segment[1] - segment[0];
+                if vector.length_sq() < 196.0 {
+                    continue;
+                }
+                let direction = vector.normalized();
+                let perpendicular = vec2(-direction.y, direction.x);
+                let tip = segment[0] + vector * 0.56;
+                painter.add(Shape::convex_polygon(
+                    vec![
+                        tip + direction * 7.0,
+                        tip - direction * 5.0 + perpendicular * 5.0,
+                        tip - direction * 5.0 - perpendicular * 5.0,
+                    ],
+                    color,
+                    Stroke::new(1.0, Color32::WHITE),
+                ));
+            }
+        }
+    }
+    for point in points {
+        let radius = if selected { 5.0 } else { 4.0 };
+        painter.circle_filled(*point, radius + 1.5, Color32::from_black_alpha(115));
+        painter.circle_filled(*point, radius, color);
+        painter.circle_stroke(*point, radius, Stroke::new(1.2, Color32::WHITE));
+    }
+}
+
 pub(crate) fn annotation_glyph(kind: AnnotationKind) -> &'static str {
     match kind {
         AnnotationKind::Npc => "N",
         AnnotationKind::Gathering => "G",
         AnnotationKind::LevelOneMonster => "1",
         AnnotationKind::SpecialEvent => "!",
+        AnnotationKind::Location => "L",
     }
+}
+
+/// Keep markers from different active schemes readable when they share a cell.
+pub(crate) fn annotation_screen_centers(
+    annotations: &[AnnotationView],
+    to_screen: impl Fn(Cell) -> Pos2,
+) -> Vec<Pos2> {
+    let mut centers = Vec::with_capacity(annotations.len());
+    for (index, annotation) in annotations.iter().enumerate() {
+        let same_cell: Vec<usize> = annotations
+            .iter()
+            .enumerate()
+            .filter_map(|(other_index, other)| {
+                (other.cell == annotation.cell).then_some(other_index)
+            })
+            .collect();
+        let mut center = to_screen(annotation.cell);
+        if same_cell.len() > 1 {
+            let slot = same_cell
+                .iter()
+                .position(|other_index| *other_index == index)
+                .unwrap_or(0);
+            if same_cell.len() == 2 {
+                center.x += if slot == 0 { -12.0 } else { 12.0 };
+            } else {
+                let count = same_cell.len() as f32;
+                let radius = if same_cell.len() <= 4 { 13.0 } else { 17.0 };
+                let angle =
+                    std::f32::consts::TAU * slot as f32 / count - std::f32::consts::FRAC_PI_2;
+                center += vec2(angle.cos() * radius, angle.sin() * radius);
+            }
+        }
+        centers.push(center);
+    }
+    centers
 }
 
 pub(crate) fn paint_annotation_marker(
@@ -1354,6 +2852,16 @@ pub(crate) fn paint_annotation_marker(
         egui::FontId::proportional(14.0),
         Color32::WHITE,
     );
+    // The square color means marker type; the corner dot identifies its scheme layer.
+    // This stays visible even when two schemes use the same kind at the same cell.
+    let scheme_color = Color32::from_rgb(
+        annotation.scheme_color[0],
+        annotation.scheme_color[1],
+        annotation.scheme_color[2],
+    );
+    let dot = center + vec2(9.5, -9.5);
+    painter.circle_filled(dot, 4.6, scheme_color);
+    painter.circle_stroke(dot, 4.6, Stroke::new(1.2, Color32::WHITE));
 }
 
 #[cfg(test)]
@@ -1370,6 +2878,213 @@ mod tests {
                 .and_then(|value| value.to_str()),
             Some(MAP_PACKAGE_EXTENSION)
         );
+    }
+
+    #[test]
+    fn marker_export_uses_a_safe_share_extension() {
+        assert_eq!(
+            marker_file_name(r" 每晚活动: A/B?  "),
+            "每晚活动_ A_B_.hmmark"
+        );
+        assert_eq!(marker_file_name(" ... "), "marker-scheme.hmmark");
+    }
+
+    #[test]
+    fn expanded_scheme_shelf_allocates_room_for_every_child_map() {
+        let collapsed = scheme_shelf_height(1, None, 650.0);
+        let expanded = scheme_shelf_height(1, Some(4), 650.0);
+        assert_eq!(collapsed, 47.0);
+        assert_eq!(expanded, 197.0);
+        assert!(expanded > collapsed + 100.0);
+        // Very short windows still leave space for map search instead of hiding the list.
+        assert_eq!(scheme_shelf_height(1, Some(20), 300.0), 150.0);
+    }
+
+    #[test]
+    fn marker_export_dialog_stays_inside_every_supported_library_size() {
+        for (viewport_width, viewport_height) in [(780.0, 540.0), (1120.0, 760.0)] {
+            let (width, height) = marker_export_dialog_geometry(viewport_width, viewport_height);
+            assert!(width <= viewport_width - 48.0);
+            assert!(height <= viewport_height - 48.0);
+        }
+        assert_eq!(marker_export_dialog_geometry(1120.0, 760.0), (620.0, 560.0));
+        assert_eq!(marker_export_dialog_geometry(780.0, 540.0), (620.0, 492.0));
+    }
+
+    #[test]
+    fn long_marker_plaintext_cannot_grow_the_dialog_beyond_the_library_viewport() {
+        use crate::view_model::{AnnotationSchemeView, MarkerExportPlaintext};
+        use cg_guide::AnnotationSchemeOrigin;
+
+        let context = egui::Context::default();
+        let viewport = egui::Rect::from_min_size(Pos2::ZERO, vec2(780.0, 540.0));
+        let mut view = ViewModel::default();
+        view.library.annotation_schemes = vec![AnnotationSchemeView {
+            id: "scheme:test".into(),
+            name: "测试方案".into(),
+            origin: AnnotationSchemeOrigin::Local,
+            active: true,
+            total_count: 2_500,
+            total_routes: 0,
+            map_count: 12,
+            current_map_count: 2_500,
+            current_map_routes: 0,
+            maps: Vec::new(),
+            color: [40, 120, 180],
+        }];
+        let long_plaintext = format!("{{\n{}\n}}", "\"很长的明文行\"\n".repeat(400));
+        view.library.marker_export_plaintext = Some(MarkerExportPlaintext {
+            scheme_id: "scheme:test".into(),
+            all_text: long_plaintext.clone(),
+            current_text: Some(long_plaintext),
+        });
+        let mut state = MapLibraryUi {
+            scheme_export: Some(MarkerExportDialog {
+                scheme_id: "scheme:test".into(),
+                current_map_only: false,
+                copied: false,
+            }),
+            ..MapLibraryUi::default()
+        };
+        let theme = Theme::for_dark_mode(false);
+        let mut dialog_rect = None;
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(viewport),
+                viewports: [(
+                    ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        inner_rect: Some(viewport),
+                        outer_rect: Some(viewport),
+                        native_pixels_per_point: Some(1.0),
+                        focused: Some(true),
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            };
+            let _ = context.run_ui(input, |root_ui| {
+                let ctx = root_ui.ctx().clone();
+                dialog_rect = state.show_plain_marker_export_dialog(
+                    &ctx,
+                    &view,
+                    &theme,
+                    &mut Vec::new(),
+                    root_ui.max_rect(),
+                );
+            });
+        }
+        let layout = dialog_rect.expect("export dialog must be visible");
+        let rect = layout.dialog;
+        let content = layout.content;
+        assert_eq!(rect.width(), 620.0, "{rect:?}");
+        assert_eq!(rect.height(), 492.0, "{rect:?}");
+        assert!(rect.min.x >= -0.5 && rect.min.y >= -0.5, "{rect:?}");
+        assert!(rect.max.x <= 780.5 && rect.max.y <= 540.5, "{rect:?}");
+        let inner = rect.shrink(12.0);
+        assert!(content.min.x >= inner.min.x - 0.5, "{content:?} {inner:?}");
+        assert!(content.min.y >= inner.min.y - 0.5, "{content:?} {inner:?}");
+        assert!(content.max.x <= inner.max.x + 0.5, "{content:?} {inner:?}");
+        assert!(content.max.y <= inner.max.y + 0.5, "{content:?} {inner:?}");
+        assert!(layout.title.max.y <= layout.explanation.min.y, "{layout:?}");
+        assert!(
+            layout.explanation.max.y <= layout.privacy.min.y,
+            "{layout:?}"
+        );
+        assert!(inner.max.y - layout.privacy.max.y <= 12.0, "{layout:?}");
+    }
+
+    #[test]
+    fn long_annotation_note_cannot_grow_marker_dialog_beyond_small_library() {
+        let context = egui::Context::default();
+        let viewport = egui::Rect::from_min_size(Pos2::ZERO, vec2(780.0, 540.0));
+        let theme = Theme::for_dark_mode(false);
+        let view = ViewModel::default();
+        let mut state = MapLibraryUi {
+            annotation_draft: Some(AnnotationDraft {
+                id: None,
+                scheme_id: "personal".into(),
+                map_key: r"map\0\59500.dat".into(),
+                kind: AnnotationKind::Npc,
+                cell: Cell::new(12, 34),
+                name: "测试标记".into(),
+                note: "很长的备注\n".repeat(300),
+            }),
+            ..MapLibraryUi::default()
+        };
+        let mut layout = None;
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(viewport),
+                viewports: [(
+                    ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        inner_rect: Some(viewport),
+                        outer_rect: Some(viewport),
+                        native_pixels_per_point: Some(1.0),
+                        focused: Some(true),
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            };
+            let _ = context.run_ui(input, |root_ui| {
+                let ctx = root_ui.ctx().clone();
+                layout = state.show_annotation_dialog(
+                    &ctx,
+                    &view,
+                    &theme,
+                    &mut Vec::new(),
+                    root_ui.max_rect(),
+                );
+            });
+        }
+        let layout = layout.expect("marker dialog must be visible");
+        assert!(
+            viewport.contains_rect(layout.dialog.expand(0.5)),
+            "{layout:?}"
+        );
+        let inner = layout.dialog.shrink(12.0);
+        assert!(
+            inner.expand(0.5).contains_rect(layout.content),
+            "{layout:?}"
+        );
+        assert!(layout.title.max.y <= layout.note.min.y, "{layout:?}");
+        assert!(layout.note.max.y <= layout.footer.min.y, "{layout:?}");
+        assert!(layout.footer.max.y <= inner.max.y, "{layout:?}");
+        assert!(layout.privacy.max.y <= inner.max.y + 0.5, "{layout:?}");
+        assert!(inner.max.y - layout.privacy.max.y <= 12.0, "{layout:?}");
+    }
+
+    #[test]
+    fn markers_from_different_schemes_do_not_fully_cover_each_other() {
+        let annotation = |id: &str, cell| AnnotationView {
+            id: id.into(),
+            scheme_id: id.into(),
+            scheme_name: id.into(),
+            scheme_color: [1, 2, 3],
+            kind: AnnotationKind::SpecialEvent,
+            cell,
+            name: id.into(),
+            note: String::new(),
+        };
+        let annotations = vec![
+            annotation("a", Cell::new(3, 4)),
+            annotation("b", Cell::new(3, 4)),
+            annotation("c", Cell::new(3, 4)),
+            annotation("nearby", Cell::new(4, 4)),
+        ];
+        let centers = annotation_screen_centers(&annotations, |cell| {
+            pos2(cell.east as f32, cell.south as f32)
+        });
+        assert!(centers[0].distance(centers[1]) > 18.0);
+        assert!(centers[0].distance(centers[2]) > 18.0);
+        assert!(centers[1].distance(centers[2]) > 18.0);
+        assert_eq!(centers[3], pos2(4.0, 4.0));
     }
 
     #[test]
