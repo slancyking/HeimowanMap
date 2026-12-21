@@ -24,6 +24,7 @@ use cg_ui::view_model::{
     AnnotationVisibility, ConnectionStatus, MapLibraryView, MapScene, NamedPoint, RouteView,
     StairPoint, UiAction, ViewModel, WindowChoice,
 };
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -99,6 +100,7 @@ pub struct AppController {
     scene_revision: u64,
     guide: GuideState,
     tasks: TaskState,
+    task_map_choices_cache: RefCell<Option<(u64, Arc<Vec<cg_ui::view_model::TaskMapChoiceView>>)>>,
     update: UpdateManager,
 }
 
@@ -233,6 +235,7 @@ impl AppController {
             scene_revision: 0,
             guide,
             tasks,
+            task_map_choices_cache: RefCell::new(None),
             update,
         }
     }
@@ -1213,12 +1216,32 @@ impl AppController {
         let mut tasks = self
             .tasks
             .view_with_bounds(current_map_id.as_deref(), task_bounds);
-        tasks.map_choices = self
-            .guide
-            .known_map_choices()
-            .into_iter()
-            .map(|(id, name)| cg_ui::view_model::TaskMapChoiceView { id, name })
-            .collect();
+        if tasks.editor.is_some() {
+            let revision = self.guide.catalog_revision();
+            let needs_rebuild = self
+                .task_map_choices_cache
+                .borrow()
+                .as_ref()
+                .is_none_or(|(cached_revision, _)| *cached_revision != revision);
+            if needs_rebuild {
+                let choices = Arc::new(
+                    self.guide
+                        .known_map_choices()
+                        .into_iter()
+                        .map(|(id, name)| cg_ui::view_model::TaskMapChoiceView { id, name })
+                        .collect(),
+                );
+                *self.task_map_choices_cache.borrow_mut() = Some((revision, choices));
+            }
+            tasks.map_choices = Arc::clone(
+                &self
+                    .task_map_choices_cache
+                    .borrow()
+                    .as_ref()
+                    .expect("map choice cache was populated")
+                    .1,
+            );
+        }
         let library_selected = if self.guide.library_open() {
             self.guide.offline_view(
                 self.settings.gathering_visible,
@@ -1242,7 +1265,7 @@ impl AppController {
                     self.settings.game_text_script,
                 )
             } else {
-                Vec::new()
+                Arc::new(Vec::new())
             },
             selected: library_selected,
             message: self
@@ -2046,6 +2069,7 @@ mod tests {
             scene_revision: 0,
             guide: GuideState::load(temp.path().join("guide")),
             tasks: TaskState::load(temp.path()),
+            task_map_choices_cache: RefCell::new(None),
             update: UpdateManager::new("test"),
         };
         let map = MapData {

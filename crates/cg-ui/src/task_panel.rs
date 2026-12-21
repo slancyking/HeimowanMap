@@ -1672,10 +1672,10 @@ mod tests {
         let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 500.0));
         let theme = Theme::for_dark_mode(false);
         let mut view = ViewModel::default();
-        view.tasks.map_choices = vec![crate::view_model::TaskMapChoiceView {
+        view.tasks.map_choices = std::sync::Arc::new(vec![crate::view_model::TaskMapChoiceView {
             id: "bluecg:map/0/1000.dat".into(),
             name: "法兰城".into(),
-        }];
+        }]);
         let locator = TargetLocator {
             step_id: "step:1".into(),
             branch_id: None,

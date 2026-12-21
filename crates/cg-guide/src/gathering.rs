@@ -1,6 +1,7 @@
 use cg_core::chinese::{game_text, ChineseScript};
 use cg_core::Cell;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -344,6 +345,33 @@ impl GatheringLibrary {
                     && location.can_navigate()
                     && location.cell() == Some(cell)
             })
+    }
+
+    /// One pass over all gathering locations for the map-library list cache.
+    /// Values are `(total, exact_or_anchored_pins, non_point_ranges)`.
+    pub fn counts_by_map(
+        &self,
+        skill: Option<GatheringSkill>,
+    ) -> BTreeMap<String, (usize, usize, usize)> {
+        let mut counts = BTreeMap::new();
+        for location in self.pack.locations.iter().chain(&self.personal) {
+            let Some(item) = self.pack.item(&location.item_id) else {
+                continue;
+            };
+            if skill.is_some_and(|wanted| item.skill != wanted) {
+                continue;
+            }
+            let entry = counts
+                .entry(location.map_id.to_ascii_lowercase())
+                .or_insert((0, 0, 0));
+            entry.0 += 1;
+            if location.cell().is_some() {
+                entry.1 += 1;
+            } else {
+                entry.2 += 1;
+            }
+        }
+        counts
     }
 }
 

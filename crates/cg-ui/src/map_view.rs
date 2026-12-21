@@ -654,13 +654,14 @@ impl MapLibraryUi {
                 }
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                    .show_rows(ui, 64.0, view.library.results.len(), |ui, row_range| {
                         let selected_id = view
                             .library
                             .selected
                             .as_ref()
                             .map(|selected| selected.id.as_str());
-                        for result in &view.library.results {
+                        for index in row_range {
+                            let result = &view.library.results[index];
                             let selected = selected_id == Some(result.id.as_str());
                             let mut detail =
                                 if result.category.is_empty() && result.region.is_empty() {
@@ -706,14 +707,7 @@ impl MapLibraryUi {
                                 format!("{}\n{}", result.name, detail)
                             };
                             let response = ui.add_sized(
-                                [
-                                    ui.available_width(),
-                                    if result.annotation_matches.is_empty() {
-                                        58.0
-                                    } else {
-                                        70.0
-                                    },
-                                ],
+                                [ui.available_width(), 60.0],
                                 egui::Button::new(RichText::new(label).color(
                                     if result.available {
                                         theme.text
@@ -727,13 +721,13 @@ impl MapLibraryUi {
                                 actions.push(UiAction::OpenLibraryMap(result.id.clone()));
                             }
                         }
-                        if view.library.results.is_empty() {
-                            ui.label(secondary_text(
-                                theme,
-                                self.t("没有匹配的固定地图", view.chinese_script),
-                            ));
-                        }
                     });
+                if view.library.results.is_empty() {
+                    ui.label(secondary_text(
+                        theme,
+                        self.t("没有匹配的固定地图", view.chinese_script),
+                    ));
+                }
             });
     }
 

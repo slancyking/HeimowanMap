@@ -1,5 +1,6 @@
 use cg_core::chinese::{convert, ui_text, ChineseScript};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,8 @@ pub struct MapCatalog {
     schema_version: u32,
     profile: String,
     entries: Vec<MapEntry>,
+    id_index: HashMap<String, usize>,
+    path_index: HashMap<String, usize>,
 }
 
 #[derive(Deserialize)]
@@ -72,16 +75,21 @@ impl MapCatalog {
                 catalog.entries.push(entry);
             }
         }
+        catalog.rebuild_indexes();
         Ok(catalog)
     }
 
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
         let file: MapCatalogFile = serde_json::from_str(text)?;
-        Ok(Self {
+        let mut catalog = Self {
             schema_version: file.schema_version,
             profile: file.profile,
             entries: file.maps,
-        })
+            id_index: HashMap::new(),
+            path_index: HashMap::new(),
+        };
+        catalog.rebuild_indexes();
+        Ok(catalog)
     }
 
     pub fn schema_version(&self) -> u32 {
@@ -97,7 +105,9 @@ impl MapCatalog {
     }
 
     pub fn entry(&self, id: &str) -> Option<&MapEntry> {
-        self.entries.iter().find(|entry| entry.id == id)
+        self.id_index
+            .get(id)
+            .and_then(|index| self.entries.get(*index))
     }
 
     pub fn path_for(&self, id: &str) -> Option<Option<&str>> {
@@ -107,14 +117,9 @@ impl MapCatalog {
 
     pub fn map_id_for_path(&self, relative_path: &Path) -> Option<&str> {
         let wanted = normalize_path(&relative_path.to_string_lossy());
-        self.entries
-            .iter()
-            .find(|entry| {
-                entry.bindings.iter().any(|binding| {
-                    binding.profile.eq_ignore_ascii_case(&self.profile)
-                        && normalize_path(&binding.relative_path) == wanted
-                })
-            })
+        self.path_index
+            .get(&wanted)
+            .and_then(|index| self.entries.get(*index))
             .map(|entry| entry.id.as_str())
     }
 
@@ -173,14 +178,11 @@ impl MapCatalog {
             if !is_fixed_runtime_path(&learned_entry.relative_path) && !learned_entry.imported {
                 continue;
             }
-            if self
-                .map_id_for_path(Path::new(&learned_entry.relative_path))
-                .is_some()
-            {
+            let normalized = normalize_path(&learned_entry.relative_path);
+            if merged.path_index.contains_key(&normalized) {
                 continue;
             }
-            let normalized = normalize_path(&learned_entry.relative_path);
-            merged.entries.push(MapEntry {
+            let entry = MapEntry {
                 id: format!("learned:{normalized}"),
                 name: convert(
                     &learned_entry.name,
@@ -198,9 +200,38 @@ impl MapCatalog {
                     profile: BLUECG_PROFILE.to_owned(),
                     relative_path: learned_entry.relative_path.clone(),
                 }],
-            });
+            };
+            merged.insert_indexed(entry);
         }
         merged
+    }
+
+    fn rebuild_indexes(&mut self) {
+        self.id_index.clear();
+        self.path_index.clear();
+        for (index, entry) in self.entries.iter().enumerate() {
+            self.id_index.entry(entry.id.clone()).or_insert(index);
+            for binding in &entry.bindings {
+                if binding.profile.eq_ignore_ascii_case(&self.profile) {
+                    self.path_index
+                        .entry(normalize_path(&binding.relative_path))
+                        .or_insert(index);
+                }
+            }
+        }
+    }
+
+    fn insert_indexed(&mut self, entry: MapEntry) {
+        let index = self.entries.len();
+        self.id_index.entry(entry.id.clone()).or_insert(index);
+        for binding in &entry.bindings {
+            if binding.profile.eq_ignore_ascii_case(&self.profile) {
+                self.path_index
+                    .entry(normalize_path(&binding.relative_path))
+                    .or_insert(index);
+            }
+        }
+        self.entries.push(entry);
     }
 }
 

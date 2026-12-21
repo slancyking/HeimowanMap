@@ -466,7 +466,7 @@ impl TaskState {
                 .map(|guide| format!("已到达“{}”的地图，可开始前往待处理步骤", guide.title)),
             library_dir: self.library.root().display().to_string(),
             wiki_loading: self.wiki_loading,
-            map_choices: Vec::new(),
+            map_choices: std::sync::Arc::new(Vec::new()),
         }
     }
 

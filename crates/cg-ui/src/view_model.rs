@@ -215,7 +215,7 @@ pub struct TaskView {
     pub pending_notice: Option<String>,
     pub library_dir: String,
     pub wiki_loading: bool,
-    pub map_choices: Vec<TaskMapChoiceView>,
+    pub map_choices: Arc<Vec<TaskMapChoiceView>>,
 }
 
 #[derive(Clone, Debug)]
@@ -338,7 +338,7 @@ impl AnnotationVisibility {
 pub struct MapLibraryView {
     pub open: bool,
     pub query: String,
-    pub results: Vec<LibraryMapView>,
+    pub results: Arc<Vec<LibraryMapView>>,
     pub selected: Option<OfflineMapView>,
     pub message: Option<String>,
     pub gathering_filter: Option<GatheringSkill>,

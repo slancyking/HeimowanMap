@@ -19,6 +19,7 @@ use cg_ui::view_model::{
     GatheringLocationView, GatheringPointView, GatheringView, LibraryMapView, MapRouteView,
     MapScene, OfflineMapView, StairPoint,
 };
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -86,6 +87,20 @@ struct OfflineLoaded {
     revision: u64,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct LibraryCacheKey {
+    query: String,
+    gathering_filter: Option<GatheringSkill>,
+    script: ChineseScript,
+    catalog_revision: u64,
+    game_dir: Option<PathBuf>,
+}
+
+struct LibraryResultsCache {
+    key: LibraryCacheKey,
+    results: Arc<Vec<LibraryMapView>>,
+}
+
 pub(crate) struct GuideState {
     data_dir: PathBuf,
     catalog: MapCatalog,
@@ -97,6 +112,8 @@ pub(crate) struct GuideState {
     offline: Option<OfflineLoaded>,
     offline_cache: GraphicCatalogCache,
     library_message: Option<String>,
+    library_cache: RefCell<Option<LibraryResultsCache>>,
+    catalog_revision: u64,
     gathering_open: bool,
     gathering_skill: GatheringSkill,
     gathering_item: Option<String>,
@@ -131,6 +148,8 @@ impl GuideState {
             offline: None,
             offline_cache: GraphicCatalogCache::default(),
             library_message: None,
+            library_cache: RefCell::new(None),
+            catalog_revision: 1,
             gathering_open: false,
             gathering_skill: GatheringSkill::Mining,
             gathering_item: None,
@@ -309,6 +328,7 @@ impl GuideState {
                     Ok(()) => {
                         let base = MapCatalog::bundled().expect("bundled map catalog is valid");
                         self.catalog = base.with_learned(&self.learned_store);
+                        self.catalog_revision += 1;
                         self.package_status = Some(format!(
                             "已导入 {} 张地图，可直接在地图库中查找",
                             maps.len()
@@ -1087,6 +1107,10 @@ impl GuideState {
             .collect()
     }
 
+    pub fn catalog_revision(&self) -> u64 {
+        self.catalog_revision
+    }
+
     #[cfg(test)]
     pub fn learned_entries(&self) -> &[cg_guide::LearnedMap] {
         self.learned_store.entries()
@@ -1106,13 +1130,27 @@ impl GuideState {
         let _ = self.learned_store.save();
         let base = MapCatalog::bundled().expect("bundled map catalog is valid");
         self.catalog = base.with_learned(&self.learned_store);
+        self.catalog_revision += 1;
     }
 
     pub fn library_results(
         &self,
         game_dir: Option<&Path>,
         script: ChineseScript,
-    ) -> Vec<LibraryMapView> {
+    ) -> Arc<Vec<LibraryMapView>> {
+        let key = LibraryCacheKey {
+            query: self.library_query.clone(),
+            gathering_filter: self.library_gathering_filter,
+            script,
+            catalog_revision: self.catalog_revision,
+            game_dir: game_dir.map(Path::to_path_buf),
+        };
+        if let Some(cached) = self.library_cache.borrow().as_ref() {
+            if cached.key == key {
+                return Arc::clone(&cached.results);
+            }
+        }
+        let gathering_counts = self.library.counts_by_map(self.library_gathering_filter);
         let mut entries: Vec<&MapEntry> = self.catalog.search(&self.library_query);
         let mut annotation_matches: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         let query = self.library_query.trim().to_lowercase();
@@ -1196,15 +1234,18 @@ impl GuideState {
                 }
             }
         }
-        entries
+        let results: Vec<LibraryMapView> = entries
             .into_iter()
             .map(|entry| {
+                let gathering = gathering_counts
+                    .get(&entry.id.to_ascii_lowercase())
+                    .copied()
+                    .unwrap_or((0, 0, 0));
                 map_result(
                     entry,
                     game_dir,
                     &self.data_dir,
-                    &self.library,
-                    self.library_gathering_filter,
+                    gathering,
                     annotation_matches
                         .get(entry.id.as_str())
                         .cloned()
@@ -1212,7 +1253,13 @@ impl GuideState {
                     script,
                 )
             })
-            .collect()
+            .collect();
+        let results = Arc::new(results);
+        *self.library_cache.borrow_mut() = Some(LibraryResultsCache {
+            key,
+            results: Arc::clone(&results),
+        });
+        results
     }
 
     pub fn open_library_map(
@@ -1482,8 +1529,7 @@ fn map_result(
     entry: &MapEntry,
     game_dir: Option<&Path>,
     data_dir: &Path,
-    library: &GatheringLibrary,
-    gathering_filter: Option<GatheringSkill>,
+    gathering: (usize, usize, usize),
     annotation_matches: Vec<String>,
     script: ChineseScript,
 ) -> LibraryMapView {
@@ -1491,11 +1537,7 @@ fn map_result(
     let available = !relative_path.is_empty()
         && (shared_map_path(data_dir, &relative_path).is_file()
             || game_dir.is_some_and(|directory| directory.join(&relative_path).is_file()));
-    let markers = library.markers_for_map(&entry.id, gathering_filter, None);
-    let gathering_pins = markers
-        .iter()
-        .filter(|marker| marker.location.cell().is_some())
-        .count();
+    let (gathering_count, gathering_pins, gathering_ranges) = gathering;
     LibraryMapView {
         id: entry.id.clone(),
         name: entry.display_name(script),
@@ -1503,9 +1545,9 @@ fn map_result(
         region: ui_text(&entry.region, script),
         relative_path,
         available,
-        gathering_count: markers.len(),
+        gathering_count,
         gathering_pins,
-        gathering_ranges: markers.len().saturating_sub(gathering_pins),
+        gathering_ranges,
         annotation_matches,
     }
 }
@@ -1714,8 +1756,9 @@ mod tests {
         guide.set_library_gathering_filter(Some(GatheringSkill::Hunting));
         let hunting = guide
             .library_results(Some(temp.path()), ChineseScript::Traditional)
-            .into_iter()
+            .iter()
             .find(|entry| entry.id == "bluecg:map/0/43000.dat")
+            .cloned()
             .unwrap();
         assert_eq!(
             (
@@ -1773,8 +1816,9 @@ mod tests {
         assert!(receiver.package_status().unwrap().contains("已导入 1 张"));
         let result = receiver
             .library_results(None, ChineseScript::Traditional)
-            .into_iter()
+            .iter()
             .find(|map| map.name.contains("織之島"))
+            .cloned()
             .unwrap();
         assert!(result.available);
         receiver.open_library_map(&result.id, None, false).unwrap();
@@ -1806,8 +1850,9 @@ mod tests {
             .to_owned();
         let result = receiver
             .library_results(None, ChineseScript::Simplified)
-            .into_iter()
+            .iter()
             .find(|map| map.id == imported_id)
+            .cloned()
             .unwrap();
         assert!(result.available);
         assert_eq!(result.name, "常驻深层迷宫");
@@ -1876,6 +1921,21 @@ mod tests {
             .annotation_matches
             .iter()
             .any(|name| name == "雨夜神秘商人"));
+    }
+
+    #[test]
+    fn map_library_results_reuse_cached_arc_until_search_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut guide = GuideState::load(temp.path().join("guide"));
+        let first = guide.library_results(None, ChineseScript::Simplified);
+        let second = guide.library_results(None, ChineseScript::Simplified);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(first.len() > 10);
+
+        guide.set_library_query("森林".into());
+        let filtered = guide.library_results(None, ChineseScript::Simplified);
+        assert!(!Arc::ptr_eq(&first, &filtered));
+        assert!(!filtered.is_empty());
     }
 
     #[test]
