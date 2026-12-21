@@ -2768,7 +2768,9 @@ impl MapperUi {
         ui.label(RichText::new(self.t("软件更新")).strong());
         ui.label(view.update_status.as_str());
         if let Some(progress) = view.update_progress {
-            let bar = egui::ProgressBar::new(progress).desired_width(f32::INFINITY);
+            // No explicit width: ProgressBar already fills available space. Passing
+            // `f32::INFINITY` here poisons sibling hit-test rects inside this ScrollArea.
+            let bar = egui::ProgressBar::new(progress);
             let bar = if let Some(text) = &view.update_progress_text {
                 bar.text(text.clone())
             } else {
@@ -3434,6 +3436,35 @@ mod tests {
         assert!(map_width >= 384.0);
         assert_eq!(compact_drawer_width(520.0), COMPACT_DRAWER_MIN_WIDTH);
         assert_eq!(compact_drawer_width(1000.0), COMPACT_DRAWER_MAX_WIDTH);
+    }
+
+    #[test]
+    fn settings_download_progress_keeps_hit_testing_stable() {
+        // Regression for the updater crash: an infinite-width progress bar inside
+        // this ScrollArea corrupted egui 0.35 hit-test rects after the pointer moved.
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(934.0, 729.0))),
+            events: vec![egui::Event::PointerMoved(pos2(260.0, 60.0))],
+            ..Default::default()
+        };
+        let view = ViewModel {
+            chinese_script: ChineseScript::Simplified,
+            update_status: "正在下载更新…".to_owned(),
+            update_progress: Some(0.5),
+            update_progress_text: Some("4 MiB / 8 MiB · 50%".to_owned()),
+            update_busy: true,
+            ..ViewModel::default()
+        };
+        let mut mapper = MapperUi {
+            modal: Some(Modal::Settings),
+            ..MapperUi::default()
+        };
+        for _ in 0..3 {
+            let _ = ctx.run_ui(input.clone(), |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+        }
     }
 
     #[test]
