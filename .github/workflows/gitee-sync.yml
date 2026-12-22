@@ -30,15 +30,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $token = $env:GITEE_ACCESS_TOKEN
           try {
-            if ([string]::IsNullOrWhiteSpace($env:GITEE_OWNER) -or
-                [string]::IsNullOrWhiteSpace($env:GITEE_REPO) -or
-                [string]::IsNullOrWhiteSpace($token)) {
-              throw 'GITEE_OWNER, GITEE_REPO and GITEE_ACCESS_TOKEN secrets are required.'
-            }
-            $escapedToken = [uri]::EscapeDataString($token)
-            $remote = "https://oauth2:$escapedToken@gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
-            git push $remote 'HEAD:refs/heads/main'
-            if ($LASTEXITCODE -ne 0) { throw "git push to Gitee main failed with exit code $LASTEXITCODE" }
+            & ./packaging/sync-gitee-git.ps1 `
+              -Owner $env:GITEE_OWNER `
+              -Repository $env:GITEE_REPO `
+              -Token $token `
+              -MainRef HEAD
+            if (-not $?) { throw 'sync-gitee-git.ps1 failed.' }
             Write-Output "Gitee main synced to $env:GITHUB_SHA."
           } catch {
             $detail = $_.Exception.Message

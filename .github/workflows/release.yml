@@ -76,19 +76,28 @@ jobs:
           GITEE_REPO: ${{ secrets.GITEE_REPO }}
           GITEE_ACCESS_TOKEN: ${{ secrets.GITEE_ACCESS_TOKEN }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:GITEE_OWNER) -or
-              [string]::IsNullOrWhiteSpace($env:GITEE_REPO) -or
-              [string]::IsNullOrWhiteSpace($env:GITEE_ACCESS_TOKEN)) {
-            throw "GITEE_OWNER, GITEE_REPO and GITEE_ACCESS_TOKEN secrets are required."
+          try {
+            $token = $env:GITEE_ACCESS_TOKEN
+            if ([string]::IsNullOrWhiteSpace($env:GITEE_OWNER) -or
+                [string]::IsNullOrWhiteSpace($env:GITEE_REPO) -or
+                [string]::IsNullOrWhiteSpace($token)) {
+              throw "GITEE_OWNER, GITEE_REPO and GITEE_ACCESS_TOKEN secrets are required."
+            }
+            git fetch --no-tags origin main
+            if ($LASTEXITCODE -ne 0) { throw "git fetch origin main failed with exit code $LASTEXITCODE" }
+            & ./packaging/sync-gitee-git.ps1 `
+              -Owner $env:GITEE_OWNER `
+              -Repository $env:GITEE_REPO `
+              -Token $token `
+              -MainRef FETCH_HEAD `
+              -Tag "${{ github.ref_name }}"
+            if (-not $?) { throw "sync-gitee-git.ps1 failed." }
+          } catch {
+            $detail = $_.Exception.Message
+            if (-not [string]::IsNullOrEmpty($token)) { $detail = $detail.Replace($token, '<redacted>') }
+            Write-Output "::error::$detail"
+            throw
           }
-          $escapedToken = [uri]::EscapeDataString($env:GITEE_ACCESS_TOKEN)
-          $remote = "https://oauth2:$escapedToken@gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
-          git fetch --no-tags origin main
-          if ($LASTEXITCODE -ne 0) { throw "git fetch origin main failed with exit code $LASTEXITCODE" }
-          git push $remote "FETCH_HEAD:refs/heads/main"
-          if ($LASTEXITCODE -ne 0) { throw "git push to Gitee main failed with exit code $LASTEXITCODE" }
-          git push $remote "refs/tags/${{ github.ref_name }}:refs/tags/${{ github.ref_name }}"
-          if ($LASTEXITCODE -ne 0) { throw "git push to Gitee tag failed with exit code $LASTEXITCODE" }
       - name: Publish Gitee Release
         if: github.ref_type == 'tag'
         shell: pwsh
