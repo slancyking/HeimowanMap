@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Repository,
     [Parameter(Mandatory = $true)][string]$Token,
     [Parameter(Mandatory = $true)][string]$Tag,
-    [string]$DistDir = "dist"
+    [string]$DistDir = "dist",
+    [ValidateRange(1, 100)][int]$KeepReleases = 5
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,6 +47,146 @@ function Get-GiteeErrorMessage($ErrorRecord) {
         $detail = $ErrorRecord.Exception.Message
     }
     return "HTTP $status : $detail"
+}
+
+function Get-GiteeErrorStatus($ErrorRecord) {
+    try {
+        return [int]$ErrorRecord.Exception.Response.StatusCode
+    } catch {
+        return 0
+    }
+}
+
+function Get-AllGiteeReleases {
+    $all = [System.Collections.Generic.List[object]]::new()
+    for ($page = 1; $page -le 100; $page++) {
+        $batch = $null
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+                $batch = @(Invoke-RestMethod `
+                    -Method Get `
+                    -Uri "$apiBase/releases?per_page=100&page=$page" `
+                    -Headers $headers `
+                    -TimeoutSec 60)
+                break
+            } catch {
+                if ($attempt -eq 3) {
+                    throw "Unable to list Gitee releases: $(Get-GiteeErrorMessage $_)"
+                }
+                Start-Sleep -Seconds (3 * $attempt)
+            }
+        }
+        if ($null -eq $batch -or $batch.Count -eq 0) {
+            break
+        }
+        foreach ($item in $batch) {
+            $all.Add($item)
+        }
+        if ($batch.Count -lt 100) {
+            break
+        }
+    }
+    return $all.ToArray()
+}
+
+function Remove-GiteeReleaseWithRetry([long]$Id, [string]$TagName) {
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            Invoke-RestMethod `
+                -Method Delete `
+                -Uri "$apiBase/releases/$Id" `
+                -Headers $headers `
+                -TimeoutSec 60 | Out-Null
+            return
+        } catch {
+            if ((Get-GiteeErrorStatus $_) -eq 404) {
+                Write-Output "Gitee release already absent: $TagName"
+                return
+            }
+            if ($attempt -eq 3) {
+                throw "Unable to delete old Gitee release ${TagName}: $(Get-GiteeErrorMessage $_)"
+            }
+            Start-Sleep -Seconds (3 * $attempt)
+        }
+    }
+}
+
+function Get-ManagedReleaseVersion([string]$TagName) {
+    if ($TagName -notmatch '^v(\d+)\.(\d+)\.(\d+)$') {
+        return $null
+    }
+    return [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
+}
+
+function Get-GiteeRetentionPlan([object[]]$Releases, [string]$CurrentTag, [int]$Keep) {
+    $managed = @(
+        foreach ($item in $Releases) {
+            if ($null -eq $item -or [string]::IsNullOrWhiteSpace([string]$item.tag_name)) {
+                continue
+            }
+            $tagName = [string]$item.tag_name
+            $version = Get-ManagedReleaseVersion $tagName
+            if ($null -ne $version -and [long]$item.id -gt 0) {
+                [pscustomobject]@{
+                    Tag = $tagName
+                    Version = $version
+                    Id = [long]$item.id
+                }
+            }
+        }
+    )
+    $sorted = @(
+        $managed | Sort-Object `
+            @{ Expression = { $_.Version }; Descending = $true },
+            @{ Expression = { $_.Tag }; Descending = $true }
+    )
+    $keepTags = [System.Collections.Generic.HashSet[string]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase
+    )
+    [void]$keepTags.Add($CurrentTag)
+    foreach ($entry in $sorted) {
+        if ($keepTags.Count -ge $Keep) {
+            break
+        }
+        [void]$keepTags.Add($entry.Tag)
+    }
+    $stale = @($sorted | Where-Object { -not $keepTags.Contains($_.Tag) })
+    return [pscustomobject]@{
+        KeepTags = [string[]]@($keepTags | Sort-Object)
+        Stale = [object[]]$stale
+    }
+}
+
+function Remove-StaleGiteeReleases([string]$CurrentTag, [int]$Keep) {
+    Write-Output "Gitee retention policy: keep newest $Keep managed release(s), always including $CurrentTag."
+    $plan = Get-GiteeRetentionPlan `
+        -Releases @(Get-AllGiteeReleases) `
+        -CurrentTag $CurrentTag `
+        -Keep $Keep
+    $stale = @($plan.Stale)
+    if ($stale.Count -eq 0) {
+        Write-Output "No old Gitee releases need cleanup; retained: $($plan.KeepTags -join ', ')"
+        return
+    }
+
+    $staleTags = @($stale | ForEach-Object { $_.Tag } | Sort-Object -Unique)
+    Write-Output "Removing old Gitee releases and tags: $($staleTags -join ', ')"
+    $syncScript = Join-Path $PSScriptRoot "sync-gitee-git.ps1"
+    & $syncScript `
+        -Owner $Owner `
+        -Repository $Repository `
+        -Token $Token `
+        -MainRef "" `
+        -Tag "" `
+        -DeleteTags $staleTags
+    if (-not $?) {
+        throw "Unable to remove old Gitee tags."
+    }
+    foreach ($old in $stale) {
+        Remove-GiteeReleaseWithRetry -Id $old.Id -TagName $old.Tag
+        Write-Output "Deleted old Gitee release: $($old.Tag)"
+    }
+    Write-Output "Gitee retention complete; retained: $($plan.KeepTags -join ', ')"
 }
 
 $release = $null
@@ -140,6 +281,8 @@ foreach ($required in @($assetName, $checksumName, "latest.json")) {
         throw "Gitee release is missing attachment: $required"
     }
 }
+
+Remove-StaleGiteeReleases -CurrentTag $Tag -Keep $KeepReleases
 
 Write-Output "Gitee release ready: https://gitee.com/$Owner/$Repository/releases/tag/$Tag"
 Write-Output "Gitee release attachment size: $size"

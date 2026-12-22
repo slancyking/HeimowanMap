@@ -9,6 +9,9 @@ on:
 permissions:
   contents: write
 
+env:
+  GITEE_KEEP_RELEASES: "5"
+
 jobs:
   release:
     runs-on: windows-latest
@@ -112,7 +115,8 @@ jobs:
               -Repository $env:GITEE_REPO `
               -Token $env:GITEE_ACCESS_TOKEN `
               -Tag "${{ github.ref_name }}" `
-              -DistDir dist
+              -DistDir dist `
+              -KeepReleases $env:GITEE_KEEP_RELEASES
           } catch {
             Write-Output "::error::$($_.Exception.Message)"
             throw

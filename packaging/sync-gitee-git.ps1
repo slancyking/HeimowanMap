@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Token,
     [string]$MainRef = "HEAD",
     [string]$Tag = "",
+    [string[]]$DeleteTags = @(),
     [int]$MaxAttempts = 5,
     [int]$GitTimeoutSeconds = 90
 )
@@ -122,8 +123,53 @@ function Push-GiteeRef([string]$Label, [string]$RefSpec) {
     throw "$Label failed after $MaxAttempts attempts."
 }
 
-Push-GiteeRef "Push main to Gitee" "$($MainRef):refs/heads/main"
+function Get-GiteeRemoteTags {
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        if (-not (Wait-GiteeReachable)) {
+            Write-Warning "List Gitee tags: Gitee is unreachable before attempt $attempt/$MaxAttempts."
+        } else {
+            $result = Invoke-GitBounded `
+                -Arguments @("-c", "credential.helper=", "ls-remote", "--tags", $remote) `
+                -TimeoutSeconds $GitTimeoutSeconds
+            if ($result.ExitCode -eq 0) {
+                return @(
+                    $result.Output -split "`r?`n" |
+                        ForEach-Object {
+                            if ($_ -match '^[0-9a-fA-F]+\s+(refs/tags/.+)$') { $Matches[1] }
+                        }
+                )
+            }
+            if ($result.TimedOut) {
+                Write-Warning "List Gitee tags timed out after $GitTimeoutSeconds seconds."
+            } elseif (-not [string]::IsNullOrWhiteSpace($result.Output)) {
+                Write-Warning "List Gitee tags failed with exit code $($result.ExitCode): $($result.Output)"
+            } else {
+                Write-Warning "List Gitee tags failed with exit code $($result.ExitCode)."
+            }
+        }
+        if ($attempt -lt $MaxAttempts) {
+            Start-Sleep -Seconds ([Math]::Min(20, 4 * $attempt))
+        }
+    }
+    throw "Unable to list Gitee tags after $MaxAttempts attempts."
+}
+
+if (-not [string]::IsNullOrWhiteSpace($MainRef)) {
+    Push-GiteeRef "Push main to Gitee" "$($MainRef):refs/heads/main"
+}
 if (-not [string]::IsNullOrWhiteSpace($Tag)) {
     Push-GiteeRef "Push tag $Tag to Gitee" "refs/tags/${Tag}:refs/tags/${Tag}"
+}
+$tagsToDelete = @($DeleteTags | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)
+if ($tagsToDelete.Count -gt 0) {
+    $remoteTags = @(Get-GiteeRemoteTags)
+    foreach ($oldTag in $tagsToDelete) {
+        $tagRef = "refs/tags/$oldTag"
+        if ($remoteTags -contains $tagRef) {
+            Push-GiteeRef "Delete old tag $oldTag" ":$tagRef"
+        } else {
+            Write-Output "Gitee tag already absent: $oldTag"
+        }
+    }
 }
 Write-Output "Gitee git sync ready: https://gitee.com/$Owner/$Repository"

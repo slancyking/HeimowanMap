@@ -122,6 +122,8 @@ cargo run -p cg-app
 
 推送到 `main` 时，`.github/workflows/gitee-sync.yml` 会把主分支镜像到 Gitee。推送 `v*` 标签会触发 `.github/workflows/release.yml`，自动检查、构建、打包 ZIP、生成 SHA-256 和更新清单 `latest.json`，然后发布 GitHub Release，并把同一提交、标签、安装包、校验文件和 Gitee 专用清单同步到 `https://gitee.com/slancyking/heimowan-map`。发布标签必须与 `Cargo.toml` 中 `cg-app` 的版本一致（当前为 `0.2.23`），不一致时工作流会直接失败。发行包同时包含 README、用户手册、更新记录、隐私说明和许可证。客户端只接受 `slancyking/HeimowanMap` 与 `slancyking/heimowan-map` 官方 Release 的更新资产。
 
+Gitee Release 默认只保留最近 5 个正式版本，上传新版本并校验成功后会删除更老的 Release 附件和对应 Git 标签；当前发布版本始终保留。需要调整保留数量时，修改 `.github/workflows/release.yml` 顶部的 `GITEE_KEEP_RELEASES` 即可。
+
 自动更新使用的中国大陆网段位于 `crates/cg-app/src/china_ip_ranges.txt`，由 `tools/generate-china-ip-ranges.ps1` 从 APNIC 公开分配数据生成，只包含 `CN`（不含 `HK`、`MO`、`TW`）的 IPv4 范围和 IPv6 前缀。需要更新网段时运行：
 
 ```powershell
