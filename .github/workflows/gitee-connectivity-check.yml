@@ -28,6 +28,23 @@ jobs:
             if ([string]::IsNullOrWhiteSpace($detail)) { $detail = $record.Exception.Message }
             return "HTTP $status : $detail"
           }
+          function Invoke-GitAttempt([string]$Name, [string[]]$GitArgs) {
+            Write-Host "--- $Name ---"
+            $oldPreference = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            $lines = @(& git @GitArgs 2>&1 | ForEach-Object { "$_" })
+            $code = $LASTEXITCODE
+            $ErrorActionPreference = $oldPreference
+            $text = $lines -join "`n"
+            foreach ($secret in $script:redactions) {
+              if (-not [string]::IsNullOrEmpty($secret)) {
+                $text = $text.Replace($secret, '<redacted>')
+              }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($text)) { Write-Host $text.Trim() }
+            Write-Host "exit code: $code"
+            return $code
+          }
           try {
             if ([string]::IsNullOrWhiteSpace($env:GITEE_ACCESS_TOKEN)) { throw "GITEE_ACCESS_TOKEN is empty" }
             $headers = @{ Authorization = "Bearer $($env:GITEE_ACCESS_TOKEN)"; Accept = 'application/json'; 'User-Agent' = 'HeimowanMap-GitHub-Actions' }
@@ -36,10 +53,39 @@ jobs:
             $repo = Invoke-RestMethod -Uri "https://gitee.com/api/v5/repos/$($env:GITEE_OWNER)/$($env:GITEE_REPO)" -Headers $headers -TimeoutSec 30
             Write-Output "Gitee repository: $($repo.full_name)"
             $credential = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($env:GITEE_OWNER):$($env:GITEE_ACCESS_TOKEN)"))
+            $escapedToken = [uri]::EscapeDataString($env:GITEE_ACCESS_TOKEN)
+            $script:redactions = @($env:GITEE_ACCESS_TOKEN, $credential, $escapedToken)
+            $env:GIT_TERMINAL_PROMPT = '0'
+            $env:GCM_INTERACTIVE = 'never'
+            $remote = "https://gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
+            $refspec = 'HEAD:refs/heads/codex-connectivity-check'
+            $passed = $false
+
             git config --local http.https://gitee.com/.extraheader "AUTHORIZATION: basic $credential"
-            git remote add gitee "https://gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
-            git push --dry-run gitee HEAD:refs/heads/codex-connectivity-check
-            if ($LASTEXITCODE -ne 0) { throw "Gitee git push dry-run failed with exit code $LASTEXITCODE" }
+            $code = Invoke-GitAttempt 'Basic header owner:token' @('-c', 'credential.helper=', 'push', '--dry-run', $remote, $refspec)
+            git config --local --unset-all http.https://gitee.com/.extraheader
+            if ($code -eq 0) { $passed = $true }
+
+            if (-not $passed) {
+              git config --local http.https://gitee.com/.extraheader "Authorization: Bearer $($env:GITEE_ACCESS_TOKEN)"
+              $code = Invoke-GitAttempt 'Bearer header' @('-c', 'credential.helper=', 'push', '--dry-run', $remote, $refspec)
+              git config --local --unset-all http.https://gitee.com/.extraheader
+              if ($code -eq 0) { $passed = $true }
+            }
+
+            if (-not $passed) {
+              $oauthRemote = "https://oauth2:$escapedToken@gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
+              $code = Invoke-GitAttempt 'URL oauth2:token' @('-c', 'credential.helper=', 'push', '--dry-run', $oauthRemote, $refspec)
+              if ($code -eq 0) { $passed = $true }
+            }
+
+            if (-not $passed) {
+              $userRemote = "https://$($env:GITEE_OWNER):$escapedToken@gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
+              $code = Invoke-GitAttempt 'URL owner:token' @('-c', 'credential.helper=', 'push', '--dry-run', $userRemote, $refspec)
+              if ($code -eq 0) { $passed = $true }
+            }
+
+            if (-not $passed) { throw 'All Gitee git push authentication methods failed' }
             Write-Output 'Gitee git push dry-run succeeded'
           } catch {
             Write-Output "::error::$(Get-ErrorDetail $_)"
