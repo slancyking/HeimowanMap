@@ -14,6 +14,17 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Verify release tag matches Cargo version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $package = $metadata.packages | Where-Object { $_.name -eq 'cg-app' }
+          if (-not $package) { throw "Unable to find the cg-app package version." }
+          $tagVersion = "${{ github.ref_name }}".TrimStart('v')
+          if ($tagVersion -ne $package.version) {
+            throw "Release tag v$tagVersion does not match Cargo package version $($package.version). Bump the workspace version before tagging."
+          }
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

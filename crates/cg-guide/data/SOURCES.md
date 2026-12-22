@@ -2,6 +2,8 @@
 
 `gathering.json` 是五份经人工整理的 ODT 指南生成的底包；`bluecg_hunting.json` 与 `bluecg_wiki_gathering.json` 是另行复核的 B 站水蓝魔力 WIKI 补充包。三者在程序启动时合并，均随程序离线打包。
 
+采集资料的两个主要来源是 [BlueCG 论坛采集指南帖](https://www.bluecg.net/forum.php?mod=viewthread&tid=238653&extra=page%3D2) 与 [水蓝魔力 WIKI「狩猎调查」](https://wiki.biligame.com/bluecg/%E7%8B%A9%E7%8C%8E%E8%B0%83%E6%9F%A5)。前者对应五份人工整理 ODT 底包的原始资料主线，后者用于核对并补全狩猎材料、任务道具和坐标；同站的采矿、伐木、纺织调查页作为额外增量补充。出现冲突时仍以运行中的 BlueCG 客户端实测结果为准。
+
 | 文件 | 程序内分类 | 物品 | 位置记录 |
 | --- | --- | ---: | ---: |
 | `挖矿.odt` | 挖掘 `mining` | 19 | 34 |

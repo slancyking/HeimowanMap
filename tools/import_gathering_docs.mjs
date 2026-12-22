@@ -16,6 +16,8 @@ const OUTPUT = path.join(ROOT, "crates", "cg-guide", "data", "gathering.json");
 const IMPORTED_AT = "2026-12-22";
 const MAP_PREFIX = "bluecg:map/0/";
 const REFERENCE_MAP = "reference:gathering-guide";
+const PRIMARY_SOURCE_URL =
+  "https://www.bluecg.net/forum.php?mod=viewthread&tid=238653&extra=page%3D2";
 
 const DOCUMENTS = [
   { file: "挖矿.odt", source: "guide-mining", skill: "mining", title: "採集指南 · 挖礦" },
@@ -697,7 +699,7 @@ function build(sourceDirectory) {
       sources: DOCUMENTS.map((document, index) => ({
         id: document.source,
         title: document.title,
-        url: "",
+        url: PRIMARY_SOURCE_URL,
         retrieved_at: IMPORTED_AT,
         attribution: `依据本地资料文件「${document.file}」逐行整理；原文中的等级分支、位置及备注均予以保留。`,
       })),

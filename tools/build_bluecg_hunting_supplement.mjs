@@ -239,7 +239,7 @@ const output = {
       title: "水藍魔力 WIKI · 狩獵調查",
       url: SOURCE_URL,
       retrieved_at: "2026-12-22",
-      attribution: "補齊 ODT 指南未收錄的料理材料座標與任務狩獵道具；地圖綁定依 BlueCG 用戶端與 GMSV MapTransName.txt 核對。",
+      attribution: "採集資料主要來源之一：狩獵材料、任務道具與座標；補齊 ODT 底包未收錄的內容，地圖綁定依 BlueCG 用戶端與 GMSV MapTransName.txt 核對。",
     },
   ],
   items,

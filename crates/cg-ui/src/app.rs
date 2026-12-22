@@ -36,6 +36,10 @@ const WINDOW_PICKER_CHROME_HEIGHT: f32 = 104.0;
 const COMPACT_MAP_DOCK_HEIGHT: f32 = 33.0;
 const COMPACT_MAP_DOCK_WIDTH: f32 = 297.0;
 const COMPACT_MAP_LEGEND_WIDTH: f32 = 236.0;
+const GATHERING_SOURCE_FORUM_URL: &str =
+    "https://www.bluecg.net/forum.php?mod=viewthread&tid=238653&extra=page%3D2";
+const GATHERING_SOURCE_WIKI_URL: &str =
+    "https://wiki.biligame.com/bluecg/%E7%8B%A9%E7%8C%8E%E8%B0%83%E6%9F%A5";
 
 const GUIDE_SECTIONS: [(&str, &str); 8] = [
     (
@@ -56,7 +60,7 @@ const GUIDE_SECTIONS: [(&str, &str); 8] = [
     ),
     (
         "采集资料",
-        "• 点击顶部“采集”，按技能和等级选择物品，再展开物品查看位置。\n• 当前地图的精确坐标可以直接点击或双击交给现有寻路；跨地图、附近、全域等范围资料只供查阅，不会误导航。当前地图有范围或全域资料时，地图左上方会显示“本图范围采集”提示。\n• 设置中的“显示采集坐标”是主地图总开关，开启后默认显示挖掘、狩猎、伐木、剪取四类全部采集点；可分别勾选分类，右侧选中某个物品只用于聚焦闪烁，不会隐藏其他已启用分类。该开关不改变采集资料数量。",
+        "• 点击顶部“采集”，按技能和等级选择物品，再展开物品查看位置。\n• 当前地图的精确坐标可以直接点击或双击交给现有寻路；跨地图、附近、全域等范围资料只供查阅，不会误导航。当前地图有范围或全域资料时，地图左上方会显示“本图范围采集”提示。\n• 设置中的“显示采集坐标”是主地图总开关，开启后默认显示挖掘、狩猎、伐木、剪取四类全部采集点；可分别勾选分类，右侧选中某个物品只用于聚焦闪烁，不会隐藏其他已启用分类。该开关不改变采集资料数量。\n• 采集资料主要来源：BlueCG 论坛采集指南帖，以及 B 站水蓝魔力 WIKI「狩猎调查」；同站的采矿、伐木、纺织调查页用于补充遗漏内容，游戏客户端实测结果用于纠正冲突。",
     ),
     (
         "任务与 Wiki",
@@ -2662,12 +2666,35 @@ impl MapperUi {
             }
         });
         ui.separator();
-        let text = GUIDE_SECTIONS
+        let (title, text) = GUIDE_SECTIONS
             .get(self.guide_section)
-            .map(|(_, text)| *text)
-            .unwrap_or(GUIDE_SECTIONS[0].1);
+            .copied()
+            .unwrap_or(GUIDE_SECTIONS[0]);
         ui.add_space(6.0);
         ui.label(self.t(text));
+        if title == "采集资料" {
+            self.gathering_source_notes(ui);
+        }
+    }
+
+    fn gathering_source_notes(&self, ui: &mut egui::Ui) {
+        ui.add_space(10.0);
+        ui.separator();
+        ui.label(RichText::new(self.t("采集资料主要来源")).strong());
+        ui.hyperlink_to(
+            self.t("BlueCG 论坛 · 采集指南帖"),
+            GATHERING_SOURCE_FORUM_URL,
+        );
+        ui.hyperlink_to(
+            self.t("水蓝魔力 WIKI · 狩猎调查"),
+            GATHERING_SOURCE_WIKI_URL,
+        );
+        ui.label(
+            RichText::new(self.t(
+                "同站的采矿、伐木、纺织调查页用于补充遗漏内容；冲突处以运行中的游戏客户端实测结果为准。",
+            ))
+            .small(),
+        );
     }
 
     fn about_modal(&mut self, ui: &mut egui::Ui) {
@@ -2681,6 +2708,7 @@ impl MapperUi {
         ui.label(self.t("许可证：MIT"));
         ui.label(self.t("隐私：不上传数据，不包含遥测，只读取用户选择的游戏进程与本地文件。"));
         ui.label(self.t("只读声明：不写进程内存、不注入 DLL、不创建远程线程、不自动操作。"));
+        self.gathering_source_notes(ui);
     }
 
     fn support_modal(&mut self, ui: &mut egui::Ui) {
@@ -3603,6 +3631,9 @@ mod tests {
             "方案 → 地图 → 标记 / 路线",
             "UTF-8 JSON",
             "采集资料",
+            "主要来源",
+            "BlueCG 论坛",
+            "狩猎调查",
             "Wiki",
             "多分支",
             "task_library",
@@ -3611,6 +3642,9 @@ mod tests {
         ] {
             assert!(guide.contains(topic), "in-app guide is missing {topic}");
         }
+        assert!(GATHERING_SOURCE_FORUM_URL.contains("bluecg.net/forum.php"));
+        assert!(GATHERING_SOURCE_FORUM_URL.contains("tid=238653"));
+        assert!(GATHERING_SOURCE_WIKI_URL.contains("wiki.biligame.com/bluecg/"));
     }
 
     #[test]

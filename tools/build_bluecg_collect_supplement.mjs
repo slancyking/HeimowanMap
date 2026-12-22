@@ -23,7 +23,7 @@ const sources = [
   title,
   url: WIKI + encodeURIComponent(page),
   retrieved_at: RETRIEVED,
-  attribution: "補齊 ODT 指南未收錄或另行收錄的座標；地圖綁定依 BlueCG 用戶端與 GMSV MapTransName.txt 核對。",
+  attribution: "作為兩大主要來源之外的增量補充，補齊 ODT 指南未收錄或另行收錄的座標；地圖綁定依 BlueCG 用戶端與 GMSV MapTransName.txt 核對。",
 }));
 
 const items = [
