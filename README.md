@@ -117,7 +117,7 @@ cargo run -p cg-app
 
 发布包中的 Windows 可执行文件会由 `tools/embed-icon` 写入包含 16、24、32、48、128、256 像素的多尺寸应用图标；窗口标题栏和任务栏图标同时由内嵌 PNG 在运行时设置。原始图标由 `tools/generate-app-icon.ps1` 确定性生成。
 
-推送 `v*` 标签会触发 `.github/workflows/release.yml`，自动检查、构建、打包 ZIP、生成 SHA-256 和更新清单 `latest.json`，然后发布 GitHub Release。发布标签必须与 `Cargo.toml` 中 `cg-app` 的版本一致（当前为 `0.2.19`），不一致时工作流会直接失败。发行包同时包含 README、用户手册、更新记录、隐私说明和许可证。客户端只接受 `slancyking/HeimowanMap` 官方 Release 的更新资产。
+推送 `v*` 标签会触发 `.github/workflows/release.yml`，自动检查、构建、打包 ZIP、生成 SHA-256 和更新清单 `latest.json`，然后发布 GitHub Release。发布标签必须与 `Cargo.toml` 中 `cg-app` 的版本一致（当前为 `0.2.20`），不一致时工作流会直接失败。发行包同时包含 README、用户手册、更新记录、隐私说明和许可证。客户端只接受 `slancyking/HeimowanMap` 官方 Release 的更新资产。
 
 可选的本地真实地图对照：
 
