@@ -8,9 +8,13 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
-const MANIFEST_URL: &str =
+const GITHUB_MANIFEST_URL: &str =
     "https://github.com/slancyking/HeimowanMap/releases/latest/download/latest.json";
-const RELEASE_PREFIX: &str = "https://github.com/slancyking/HeimowanMap/releases/download/";
+const GITHUB_RELEASE_PREFIX: &str = "https://github.com/slancyking/HeimowanMap/releases/download/";
+const GITEE_LATEST_RELEASE_API: &str =
+    "https://gitee.com/api/v5/repos/slancyking/heimowan-map/releases/latest";
+const GITEE_RELEASE_PREFIX: &str = "https://gitee.com/slancyking/heimowan-map/releases/download/";
+const DOWNLOAD_ATTEMPTS_PER_SOURCE: usize = 3;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -31,6 +35,20 @@ pub struct UpdateAsset {
     pub url: String,
     pub sha256: String,
     pub size: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct GiteeReleaseIndex {
+    #[allow(dead_code)]
+    tag_name: String,
+    #[serde(default)]
+    assets: Vec<GiteeReleaseAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GiteeReleaseAsset {
+    name: String,
+    browser_download_url: String,
 }
 
 #[derive(Clone, Debug)]
@@ -157,7 +175,7 @@ impl UpdateManager {
     pub fn status_text(&self) -> String {
         match &self.phase {
             UpdatePhase::Idle => "尚未检查更新".to_owned(),
-            UpdatePhase::Checking => "正在检查 GitHub 更新…".to_owned(),
+            UpdatePhase::Checking => "正在检查 Gitee / GitHub 更新…".to_owned(),
             UpdatePhase::UpToDate => format!("当前已是最新版 v{}", self.current),
             UpdatePhase::Available(manifest) => {
                 format!("发现新版本 v{}，可下载并更新", manifest.version)
@@ -272,41 +290,103 @@ impl UpdateManager {
 }
 
 fn fetch_manifest() -> Result<UpdateManifest, String> {
-    let proxy = proxy_for_url(MANIFEST_URL);
+    let mut errors = Vec::new();
+    match fetch_gitee_manifest() {
+        Ok(manifest) => return Ok(manifest),
+        Err(error) => errors.push(format!("Gitee 更新源：{error}")),
+    }
+    match fetch_manifest_from_url(GITHUB_MANIFEST_URL, "GitHub 更新清单", "GitHub", 8, 20) {
+        Ok(manifest) => Ok(manifest),
+        Err(error) => {
+            errors.push(format!("GitHub 更新源：{error}"));
+            Err(errors.join("；"))
+        }
+    }
+}
+
+fn fetch_gitee_manifest() -> Result<UpdateManifest, String> {
+    let index = curl_get_bytes(GITEE_LATEST_RELEASE_API, "Gitee 更新索引", "Gitee", 6, 12)?;
+    let manifest_url = gitee_manifest_url(&index)?;
+    fetch_manifest_from_url(&manifest_url, "Gitee 更新清单", "Gitee", 6, 15)
+}
+
+fn gitee_manifest_url(index: &[u8]) -> Result<String, String> {
+    let release: GiteeReleaseIndex = serde_json::from_slice(index)
+        .map_err(|error| format!("Gitee 最新版本索引格式无效：{error}"))?;
+    if release.tag_name.trim().is_empty() {
+        return Err("Gitee 最新版本缺少标签".to_owned());
+    }
+    let asset = release
+        .assets
+        .iter()
+        .find(|asset| asset.name == "latest.json")
+        .ok_or_else(|| "Gitee 最新版本尚未上传 latest.json".to_owned())?;
+    if !asset.browser_download_url.starts_with(GITEE_RELEASE_PREFIX) {
+        return Err("Gitee 清单地址不是官方仓库".to_owned());
+    }
+    Ok(asset.browser_download_url.clone())
+}
+
+fn fetch_manifest_from_url(
+    url: &str,
+    context: &str,
+    source_label: &str,
+    connect_timeout: u64,
+    max_time: u64,
+) -> Result<UpdateManifest, String> {
+    let bytes = curl_get_bytes(url, context, source_label, connect_timeout, max_time)?;
+    let manifest: UpdateManifest =
+        serde_json::from_slice(&bytes).map_err(|error| format!("更新清单格式无效：{error}"))?;
+    validate_manifest(&manifest)?;
+    Ok(manifest)
+}
+
+fn curl_get_bytes(
+    url: &str,
+    context: &str,
+    source_label: &str,
+    connect_timeout: u64,
+    max_time: u64,
+) -> Result<Vec<u8>, String> {
+    let proxy = proxy_for_url(url);
     let mut command = hidden_command("curl.exe");
-    command.args([
-        "-fsSL",
-        "--connect-timeout",
-        "8",
-        "--max-time",
-        "20",
-        "-H",
-        "User-Agent: HeimowanMap-Updater",
-    ]);
+    command
+        .args(["-fsSL", "--connect-timeout"])
+        .arg(connect_timeout.to_string())
+        .arg("--max-time")
+        .arg(max_time.to_string())
+        .args(["-H", "User-Agent: HeimowanMap-Updater"]);
     apply_proxy(&mut command, proxy.as_ref());
     let output = command
-        .arg(MANIFEST_URL)
+        .arg(url)
         .output()
         .map_err(|error| format!("无法启动 curl：{error}"))?;
     if !output.status.success() {
         return Err(describe_curl_failure(
-            "GitHub 连接",
+            context,
             &output.status,
             &output.stderr,
             proxy.as_ref(),
         ));
     }
-    let manifest: UpdateManifest = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("更新清单格式无效：{error}"))?;
-    validate_manifest(&manifest)?;
-    Ok(manifest)
+    if output.stdout.is_empty() {
+        return Err(format!("{source_label} 返回了空内容"));
+    }
+    Ok(output.stdout)
 }
 
 fn validate_manifest(manifest: &UpdateManifest) -> Result<(), String> {
-    if !manifest.asset.url.starts_with(RELEASE_PREFIX) {
+    if !manifest.asset.url.starts_with(GITEE_RELEASE_PREFIX)
+        && !manifest.asset.url.starts_with(GITHUB_RELEASE_PREFIX)
+    {
         return Err("更新下载地址不是官方仓库".to_owned());
     }
-    if manifest.tag.trim().is_empty() {
+    if manifest.tag.trim().is_empty()
+        || !manifest
+            .tag
+            .chars()
+            .all(|value| value.is_ascii_alphanumeric() || matches!(value, '.' | '_' | '-'))
+    {
         return Err("更新清单缺少版本标签".to_owned());
     }
     if manifest.asset.sha256.len() != 64
@@ -344,69 +424,39 @@ where
         downloaded: 0,
         total,
     });
-    let proxy = proxy_for_url(&manifest.asset.url);
-    let mut command = hidden_command("curl.exe");
-    command.args([
-        "-fsSL",
-        "--connect-timeout",
-        "10",
-        "--max-time",
-        "120",
-        "-H",
-        "User-Agent: HeimowanMap-Updater",
-    ]);
-    apply_proxy(&mut command, proxy.as_ref());
-    command.arg("-o").arg(&zip).arg(&manifest.asset.url);
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("无法启动下载程序：{error}"))?;
-
-    let mut last_downloaded = 0;
-    let status = loop {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|error| format!("无法读取下载状态：{error}"))?
-        {
-            break status;
+    let expected_hash = manifest.asset.sha256.to_ascii_lowercase();
+    let mut errors = Vec::new();
+    let mut verified = false;
+    let candidates = download_candidates(manifest);
+    for (index, url) in candidates.iter().enumerate() {
+        let source = if url.starts_with(GITEE_RELEASE_PREFIX) {
+            "Gitee"
+        } else if url.starts_with(GITHUB_RELEASE_PREFIX) {
+            "GitHub"
+        } else {
+            "更新服务器"
+        };
+        match download_url_with_retries(url, &zip, total, &mut report) {
+            Ok(()) => {
+                report(InstallStage::Verifying);
+                if hash_file(&zip)? == expected_hash {
+                    verified = true;
+                    break;
+                }
+                let _ = fs::remove_file(&zip);
+                errors.push(format!("{source} 下载的更新包 SHA-256 校验失败"));
+            }
+            Err(error) => errors.push(format!("{source}：{error}")),
         }
-        let downloaded = fs::metadata(&zip)
-            .map(|metadata| metadata.len())
-            .unwrap_or(0)
-            .min(total);
-        if downloaded != last_downloaded {
-            last_downloaded = downloaded;
-            report(InstallStage::Downloading { downloaded, total });
+        if index + 1 < candidates.len() {
+            report(InstallStage::Downloading {
+                downloaded: 0,
+                total,
+            });
         }
-        thread::sleep(Duration::from_millis(75));
-    };
-    let downloaded = fs::metadata(&zip)
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
-    report(InstallStage::Downloading {
-        downloaded: downloaded.min(total),
-        total,
-    });
-    if !status.success() {
-        let mut stderr = Vec::new();
-        if let Some(mut error_output) = child.stderr.take() {
-            let _ = error_output.read_to_end(&mut stderr);
-        }
-        return Err(describe_curl_failure(
-            "下载更新",
-            &status,
-            &stderr,
-            proxy.as_ref(),
-        ));
     }
-    if downloaded != total {
-        return Err("更新文件大小不符".to_owned());
-    }
-    report(InstallStage::Verifying);
-    if hash_file(&zip)? != manifest.asset.sha256.to_ascii_lowercase() {
-        return Err("更新文件 SHA-256 校验失败".to_owned());
+    if !verified {
+        return Err(format!("更新下载失败：{}", errors.join("；")));
     }
     report(InstallStage::Extracting);
     let extract = root.join("extract");
@@ -424,6 +474,135 @@ where
     }
     report(InstallStage::Preparing);
     Ok(new_exe)
+}
+
+fn download_candidates(manifest: &UpdateManifest) -> Vec<String> {
+    if !manifest.asset.url.starts_with(GITEE_RELEASE_PREFIX)
+        && !manifest.asset.url.starts_with(GITHUB_RELEASE_PREFIX)
+    {
+        return vec![manifest.asset.url.clone()];
+    }
+    let gitee = format!(
+        "{GITEE_RELEASE_PREFIX}{}/{}",
+        manifest.tag, manifest.asset.name
+    );
+    let github = format!(
+        "{GITHUB_RELEASE_PREFIX}{}/{}",
+        manifest.tag, manifest.asset.name
+    );
+    let mut candidates = Vec::new();
+    for url in [gitee, manifest.asset.url.clone(), github] {
+        if !candidates.contains(&url) {
+            candidates.push(url);
+        }
+    }
+    candidates
+}
+
+fn download_url_with_retries<F>(
+    url: &str,
+    zip: &Path,
+    total: u64,
+    report: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(InstallStage),
+{
+    let proxy = proxy_for_url(url);
+    let mut last_error = "下载失败".to_owned();
+    for attempt in 1..=DOWNLOAD_ATTEMPTS_PER_SOURCE {
+        let existing = fs::metadata(zip)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        if existing == total {
+            report(InstallStage::Downloading {
+                downloaded: total,
+                total,
+            });
+            return Ok(());
+        }
+        if existing > total {
+            let _ = fs::remove_file(zip);
+        }
+        let resume = fs::metadata(zip)
+            .map(|metadata| metadata.len() > 0)
+            .unwrap_or(false);
+        let mut command = hidden_command("curl.exe");
+        command.args([
+            "-fsSL",
+            "--connect-timeout",
+            "10",
+            "--speed-time",
+            "30",
+            "--speed-limit",
+            "1024",
+            "--max-time",
+            "600",
+            "-H",
+            "User-Agent: HeimowanMap-Updater",
+        ]);
+        if resume {
+            command.args(["-C", "-"]);
+        }
+        apply_proxy(&mut command, proxy.as_ref());
+        command.arg("-o").arg(zip).arg(url);
+        let mut child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("无法启动下载程序：{error}"))?;
+
+        let mut last_downloaded = u64::MAX;
+        let status = loop {
+            if let Some(status) = child
+                .try_wait()
+                .map_err(|error| format!("无法读取下载状态：{error}"))?
+            {
+                break status;
+            }
+            let downloaded = fs::metadata(zip)
+                .map(|metadata| metadata.len())
+                .unwrap_or(0)
+                .min(total);
+            if downloaded != last_downloaded {
+                last_downloaded = downloaded;
+                report(InstallStage::Downloading { downloaded, total });
+            }
+            thread::sleep(Duration::from_millis(75));
+        };
+        let downloaded = fs::metadata(zip)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        report(InstallStage::Downloading {
+            downloaded: downloaded.min(total),
+            total,
+        });
+        let mut stderr = Vec::new();
+        if let Some(mut error_output) = child.stderr.take() {
+            let _ = error_output.read_to_end(&mut stderr);
+        }
+        if status.success() && downloaded == total {
+            return Ok(());
+        }
+        let error = if status.success() {
+            format!("更新文件大小不符（收到 {downloaded} / {total} 字节）")
+        } else {
+            describe_curl_failure("下载更新", &status, &stderr, proxy.as_ref())
+        };
+        last_error = format!("{error}（第 {attempt}/{DOWNLOAD_ATTEMPTS_PER_SOURCE} 次）");
+        let stderr_text = String::from_utf8_lossy(&stderr).to_ascii_lowercase();
+        let range_failure = matches!(status.code(), Some(33) | Some(36))
+            || stderr_text.contains("416")
+            || stderr_text.contains("byte range");
+        if range_failure || downloaded > total {
+            let _ = fs::remove_file(zip);
+        }
+        if attempt < DOWNLOAD_ATTEMPTS_PER_SOURCE {
+            thread::sleep(Duration::from_millis(350));
+        }
+    }
+    Err(last_error)
 }
 
 fn install_prepared_update(new_exe: &Path) -> Result<(), String> {
@@ -888,7 +1067,7 @@ fn describe_curl_failure(
         Some(6) => "无法解析域名",
         Some(7) => "无法连接服务器或代理",
         Some(18) => "下载被中断",
-        Some(22) => "GitHub 返回 HTTP 错误",
+        Some(22) => "服务器返回 HTTP 错误",
         Some(23) => "无法写入更新文件",
         Some(28) => "连接超时",
         Some(35) => "TLS 握手失败",
@@ -990,6 +1169,52 @@ mod tests {
         assert!(validate_manifest(&manifest).is_ok());
         manifest.asset.url = "https://example.com/evil.zip".into();
         assert!(validate_manifest(&manifest).is_err());
+
+        manifest.asset.url = "https://gitee.com/slancyking/heimowan-map/releases/download/v0.2.1/heimowan-map-0.2.1-win-x64.zip".into();
+        assert!(validate_manifest(&manifest).is_ok());
+
+        manifest.tag = "../other".into();
+        assert!(validate_manifest(&manifest).is_err());
+    }
+
+    #[test]
+    fn gitee_latest_release_index_selects_its_downloadable_manifest() {
+        let index = br#"{
+            "id": 123,
+            "tag_name": "v0.2.22",
+            "assets": [
+                {"name":"heimowan-map-0.2.22-win-x64.zip","browser_download_url":"https://gitee.com/slancyking/heimowan-map/releases/download/v0.2.22/heimowan-map-0.2.22-win-x64.zip"},
+                {"name":"latest.json","browser_download_url":"https://gitee.com/slancyking/heimowan-map/releases/download/v0.2.22/latest.json"}
+            ]
+        }"#;
+        assert_eq!(
+            gitee_manifest_url(index).unwrap(),
+            "https://gitee.com/slancyking/heimowan-map/releases/download/v0.2.22/latest.json"
+        );
+        let wrong_host = br#"{"tag_name":"v0.2.22","assets":[{"name":"latest.json","browser_download_url":"https://example.com/latest.json"}]}"#;
+        assert!(gitee_manifest_url(wrong_host).is_err());
+    }
+
+    #[test]
+    fn updater_prefers_gitee_and_keeps_github_as_official_fallback() {
+        let manifest = UpdateManifest {
+            version: "0.2.22".to_owned(),
+            tag: "v0.2.22".to_owned(),
+            notes: String::new(),
+            asset: UpdateAsset {
+                name: "heimowan-map-0.2.22-win-x64.zip".to_owned(),
+                url: "https://github.com/slancyking/HeimowanMap/releases/download/v0.2.22/heimowan-map-0.2.22-win-x64.zip".to_owned(),
+                sha256: "a".repeat(64),
+                size: 123,
+            },
+        };
+        assert_eq!(
+            download_candidates(&manifest),
+            vec![
+                "https://gitee.com/slancyking/heimowan-map/releases/download/v0.2.22/heimowan-map-0.2.22-win-x64.zip",
+                "https://github.com/slancyking/HeimowanMap/releases/download/v0.2.22/heimowan-map-0.2.22-win-x64.zip",
+            ]
+        );
     }
 
     #[test]
@@ -1176,6 +1401,85 @@ mod tests {
     fn live_manifest_fetch_uses_the_detected_network_route() {
         let manifest = fetch_manifest().unwrap();
         assert!(is_newer("0.2.0", &manifest.version));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn interrupted_download_resumes_with_http_range_and_succeeds() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let body: Arc<Vec<u8>> = Arc::new((0..65_536).map(|value| (value % 251) as u8).collect());
+        let server_body = Arc::clone(&body);
+        let saw_range = Arc::new(AtomicBool::new(false));
+        let server_range = Arc::clone(&saw_range);
+        let server = thread::spawn(move || {
+            let first = {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0_u8; 1];
+                while !request.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    server_body.len()
+                );
+                stream.write_all(header.as_bytes()).unwrap();
+                stream
+                    .write_all(&server_body[..server_body.len() / 2])
+                    .unwrap();
+                stream.flush().unwrap();
+                stream
+            };
+            drop(first);
+
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            server_range.store(request.contains("range: bytes="), Ordering::SeqCst);
+            let start = server_body.len() / 2;
+            let header = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n",
+                server_body.len() - start,
+                start,
+                server_body.len() - 1,
+                server_body.len()
+            );
+            stream.write_all(header.as_bytes()).unwrap();
+            stream.write_all(&server_body[start..]).unwrap();
+            stream.flush().unwrap();
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let zip = temp.path().join("resumed.zip");
+        let mut saw_partial = false;
+        download_url_with_retries(
+            &format!("http://{address}/asset.zip"),
+            &zip,
+            body.len() as u64,
+            &mut |stage| {
+                if let InstallStage::Downloading { downloaded, .. } = stage {
+                    saw_partial |= downloaded > 0 && downloaded < body.len() as u64;
+                }
+            },
+        )
+        .unwrap();
+        server.join().unwrap();
+
+        assert!(saw_partial);
+        assert!(saw_range.load(Ordering::SeqCst));
+        assert_eq!(fs::read(zip).unwrap().as_slice(), body.as_slice());
     }
 
     #[cfg(windows)]

@@ -66,3 +66,42 @@ jobs:
             dist/*.zip
             dist/*.sha256
             dist/latest.json
+      - name: Sync main and release tag to Gitee
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GITEE_OWNER: ${{ secrets.GITEE_OWNER }}
+          GITEE_REPO: ${{ secrets.GITEE_REPO }}
+          GITEE_ACCESS_TOKEN: ${{ secrets.GITEE_ACCESS_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:GITEE_OWNER) -or
+              [string]::IsNullOrWhiteSpace($env:GITEE_REPO) -or
+              [string]::IsNullOrWhiteSpace($env:GITEE_ACCESS_TOKEN)) {
+            throw "GITEE_OWNER, GITEE_REPO and GITEE_ACCESS_TOKEN secrets are required."
+          }
+          $credential = [Convert]::ToBase64String(
+            [Text.Encoding]::ASCII.GetBytes("$($env:GITEE_OWNER):$($env:GITEE_ACCESS_TOKEN)")
+          )
+          git config --local http.https://gitee.com/.extraheader "AUTHORIZATION: basic $credential"
+          try {
+            $remote = "https://gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
+            git remote add gitee $remote
+            git push gitee HEAD:refs/heads/main
+            git push gitee "refs/tags/${{ github.ref_name }}:refs/tags/${{ github.ref_name }}"
+          } finally {
+            git config --local --unset-all http.https://gitee.com/.extraheader
+          }
+      - name: Publish Gitee Release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GITEE_OWNER: ${{ secrets.GITEE_OWNER }}
+          GITEE_REPO: ${{ secrets.GITEE_REPO }}
+          GITEE_ACCESS_TOKEN: ${{ secrets.GITEE_ACCESS_TOKEN }}
+        run: |
+          ./packaging/publish-gitee.ps1 `
+            -Owner $env:GITEE_OWNER `
+            -Repository $env:GITEE_REPO `
+            -Token $env:GITEE_ACCESS_TOKEN `
+            -Tag "${{ github.ref_name }}" `
+            -DistDir dist
