@@ -1,0 +1,48 @@
+name: Sync Gitee Mirror
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitee-mirror
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Push main to Gitee
+        shell: pwsh
+        env:
+          GITEE_OWNER: ${{ secrets.GITEE_OWNER }}
+          GITEE_REPO: ${{ secrets.GITEE_REPO }}
+          GITEE_ACCESS_TOKEN: ${{ secrets.GITEE_ACCESS_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $token = $env:GITEE_ACCESS_TOKEN
+          try {
+            if ([string]::IsNullOrWhiteSpace($env:GITEE_OWNER) -or
+                [string]::IsNullOrWhiteSpace($env:GITEE_REPO) -or
+                [string]::IsNullOrWhiteSpace($token)) {
+              throw 'GITEE_OWNER, GITEE_REPO and GITEE_ACCESS_TOKEN secrets are required.'
+            }
+            $escapedToken = [uri]::EscapeDataString($token)
+            $remote = "https://oauth2:$escapedToken@gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
+            git push $remote 'HEAD:refs/heads/main'
+            if ($LASTEXITCODE -ne 0) { throw "git push to Gitee main failed with exit code $LASTEXITCODE" }
+            Write-Output "Gitee main synced to $env:GITHUB_SHA."
+          } catch {
+            $detail = $_.Exception.Message
+            if (-not [string]::IsNullOrEmpty($token)) { $detail = $detail.Replace($token, '<redacted>') }
+            Write-Output "::error::$detail"
+            throw
+          }

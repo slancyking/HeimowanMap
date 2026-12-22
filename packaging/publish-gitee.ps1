@@ -124,7 +124,7 @@ foreach ($artifact in @($assetPath, $checksumPath, $manifestPath)) {
             -Uri $attachmentsUrl `
             -Headers $headers `
             -Form @{ file = Get-Item -LiteralPath $artifact } `
-            -TimeoutSec 300
+            -TimeoutSec 900
     } catch {
         throw "Unable to upload $fileName to Gitee: $(Get-GiteeErrorMessage $_)"
     }
