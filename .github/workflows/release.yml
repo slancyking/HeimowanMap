@@ -93,7 +93,8 @@ jobs:
               -Repository $env:GITEE_REPO `
               -Token $token `
               -MainRef FETCH_HEAD `
-              -Tag "${{ github.ref_name }}"
+              -Tag "${{ github.ref_name }}" `
+              -ForceMain
             if (-not $?) { throw "sync-gitee-git.ps1 failed." }
           } catch {
             $detail = $_.Exception.Message

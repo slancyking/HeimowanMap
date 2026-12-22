@@ -4,7 +4,10 @@ param(
     [Parameter(Mandatory = $true)][string]$Token,
     [string]$MainRef = "HEAD",
     [string]$Tag = "",
+    [string[]]$AdditionalTags = @(),
     [string[]]$DeleteTags = @(),
+    [switch]$ForceMain,
+    [switch]$ForceTags,
     [int]$MaxAttempts = 5,
     [int]$GitTimeoutSeconds = 90
 )
@@ -87,19 +90,24 @@ function Invoke-GitBounded([string[]]$Arguments, [int]$TimeoutSeconds) {
     }
 }
 
-function Push-GiteeRef([string]$Label, [string]$RefSpec) {
+function Push-GiteeRef([string]$Label, [string]$RefSpec, [switch]$Force) {
     for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
         if (-not (Wait-GiteeReachable)) {
             Write-Warning "${Label}: Gitee is unreachable before attempt $attempt/$MaxAttempts."
         } else {
             Write-Output "$Label (attempt $attempt/$MaxAttempts)"
+            $gitArguments = @(
+                "-c", "credential.helper=",
+                "-c", "http.lowSpeedLimit=1",
+                "-c", "http.lowSpeedTime=30",
+                "push"
+            )
+            if ($Force) {
+                $gitArguments += "--force"
+            }
+            $gitArguments += @($remote, $RefSpec)
             $result = Invoke-GitBounded `
-                -Arguments @(
-                    "-c", "credential.helper=",
-                    "-c", "http.lowSpeedLimit=1",
-                    "-c", "http.lowSpeedTime=30",
-                    "push", $remote, $RefSpec
-                ) `
+                -Arguments $gitArguments `
                 -TimeoutSeconds $GitTimeoutSeconds
             if ($result.ExitCode -eq 0) {
                 if (-not [string]::IsNullOrWhiteSpace($result.Output)) {
@@ -155,10 +163,15 @@ function Get-GiteeRemoteTags {
 }
 
 if (-not [string]::IsNullOrWhiteSpace($MainRef)) {
-    Push-GiteeRef "Push main to Gitee" "$($MainRef):refs/heads/main"
+    Push-GiteeRef "Push main to Gitee" "$($MainRef):refs/heads/main" -Force:$ForceMain
 }
-if (-not [string]::IsNullOrWhiteSpace($Tag)) {
-    Push-GiteeRef "Push tag $Tag to Gitee" "refs/tags/${Tag}:refs/tags/${Tag}"
+$tagsToPush = @(
+    @($Tag) + @($AdditionalTags) |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+        Sort-Object -Unique
+)
+foreach ($syncTag in $tagsToPush) {
+    Push-GiteeRef "Push tag $syncTag to Gitee" "refs/tags/${syncTag}:refs/tags/${syncTag}" -Force:$ForceTags
 }
 $tagsToDelete = @($DeleteTags | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)
 if ($tagsToDelete.Count -gt 0) {

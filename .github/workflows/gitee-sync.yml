@@ -34,7 +34,8 @@ jobs:
               -Owner $env:GITEE_OWNER `
               -Repository $env:GITEE_REPO `
               -Token $token `
-              -MainRef HEAD
+              -MainRef HEAD `
+              -ForceMain
             if (-not $?) { throw 'sync-gitee-git.ps1 failed.' }
             Write-Output "Gitee main synced to $env:GITHUB_SHA."
           } catch {
