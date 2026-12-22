@@ -55,6 +55,7 @@ pub struct GatheringPointView {
     pub cell: Cell,
     pub precision: CoordinatePrecision,
     pub origin: MarkerOrigin,
+    pub place: String,
     pub note: String,
     pub color: [u8; 3],
     pub icon_key: Option<String>,
@@ -170,6 +171,12 @@ pub struct GatheringAreaView {
     pub color: [u8; 3],
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LibrarySearchTarget {
+    GatheringRecord(String),
+    Annotation(String),
+}
+
 #[derive(Clone, Debug)]
 pub struct LibraryMapView {
     pub id: String,
@@ -182,6 +189,7 @@ pub struct LibraryMapView {
     pub gathering_pins: usize,
     pub gathering_ranges: usize,
     pub annotation_matches: Vec<String>,
+    pub search_target: Option<LibrarySearchTarget>,
 }
 
 #[derive(Clone)]
@@ -620,4 +628,25 @@ pub fn direction_arrow(player: Cell, target: Cell) -> &'static str {
     let degrees = delta_east.atan2(delta_south).to_degrees();
     let sector = (degrees / 45.0).round() as i32;
     ARROWS[(sector.rem_euclid(8)) as usize]
+}
+
+/// Returns the final file component for a runtime map path, supporting both
+/// Windows and forward-slash forms even when rendered on another platform.
+pub fn map_file_name(map_path: &str) -> Option<&str> {
+    map_path
+        .rsplit(['\\', '/'])
+        .next()
+        .filter(|name| !name.is_empty())
+}
+
+/// Converts `map\0\1170.dat` (or a catalog id ending in the same file name)
+/// into the short map number used by players.
+pub fn map_file_stem_id(map_path: &str) -> Option<&str> {
+    let name = map_file_name(map_path)?;
+    let extension = name.get(name.len().saturating_sub(4)..)?;
+    if extension.eq_ignore_ascii_case(".dat") && name.len() > 4 {
+        Some(&name[..name.len() - 4])
+    } else {
+        None
+    }
 }

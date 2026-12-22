@@ -1,3 +1,4 @@
+use crate::app::paint_dropdown_arrow;
 use crate::map_view::paint_text_block;
 use crate::theme::Theme;
 use crate::view_model::{
@@ -707,14 +708,14 @@ impl TaskPanelUi {
                     format!("未绑定：{}", target.map_name.trim())
                 }
             });
-        let button = egui::Button::new(format!("{selected_text}  ▾"))
+        let button = egui::Button::new(format!("{selected_text}    "))
             .min_size(egui::vec2(ui.available_width(), 28.0))
             .truncate();
-        if ui
+        let response = ui
             .add(button)
-            .on_hover_text(self.t("点击打开地图搜索面板", view.chinese_script))
-            .clicked()
-        {
+            .on_hover_text(self.t("点击打开地图搜索面板", view.chinese_script));
+        paint_dropdown_arrow(ui, response.rect, true, theme);
+        if response.clicked() {
             self.map_picker = Some(MapPickerState {
                 locator,
                 query: String::new(),
@@ -1086,7 +1087,7 @@ impl TaskPanelUi {
         }
         let viewport = ctx.content_rect();
         let dialog_width = (viewport.width() - 32.0).clamp(440.0, 600.0);
-        let dialog_height = (viewport.height() - 32.0).clamp(300.0, 520.0);
+        let dialog_height = (viewport.height() - 32.0).clamp(300.0, 380.0);
         let dialog_rect = egui::Rect::from_center_size(
             viewport.center(),
             egui::vec2(dialog_width, dialog_height),
@@ -1202,7 +1203,8 @@ impl TaskPanelUi {
                             text_width,
                         );
                         ui.add_space(2.0);
-                        let input_height = (ui.available_height() - 34.0).clamp(72.0, 400.0);
+                        let input_height = (ui.available_height() - 34.0).clamp(84.0, 190.0);
+                        let desired_rows = (input_height / 18.0).ceil().max(4.0) as usize;
                         let input = egui::ScrollArea::vertical()
                             .id_salt("task-import-text-scroll")
                             .min_scrolled_height(input_height)
@@ -1214,7 +1216,7 @@ impl TaskPanelUi {
                                     egui::TextEdit::multiline(&mut import_text)
                                         .code_editor()
                                         .hint_text("在这里粘贴任务分享明文或 JSON…")
-                                        .desired_rows(5)
+                                        .desired_rows(desired_rows)
                                         .desired_width((content_rect.width() - 16.0).max(200.0)),
                                 );
                             });
@@ -1594,6 +1596,7 @@ mod tests {
             let layout = layout.expect("task import dialog must be visible");
             assert!(layout.dialog.width() <= width - 31.0, "{layout:?}");
             assert!(layout.dialog.height() <= height - 31.0, "{layout:?}");
+            assert!(layout.dialog.height() <= 380.5, "{layout:?}");
             assert!(
                 viewport.contains_rect(layout.dialog.expand(0.5)),
                 "{layout:?}"
@@ -1606,6 +1609,11 @@ mod tests {
             assert!(layout.title.max.y <= layout.explanation.min.y, "{layout:?}");
             assert!(layout.explanation.max.y < layout.input.min.y, "{layout:?}");
             assert!(layout.input.max.y <= layout.footer.min.y, "{layout:?}");
+            assert!(layout.input.height() >= 83.5, "{layout:?}");
+            assert!(
+                layout.footer.min.y - layout.input.max.y <= 20.0,
+                "input-to-button gap must stay compact: {layout:?}"
+            );
             assert!(layout.footer.max.y <= inner.max.y + 0.5, "{layout:?}");
             assert!(inner.max.y - layout.footer.max.y <= 12.0, "{layout:?}");
         }

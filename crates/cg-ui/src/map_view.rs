@@ -5,8 +5,8 @@ use crate::app::{
 use crate::icon_cache::GatheringIconCache;
 use crate::theme::Theme;
 use crate::view_model::{
-    AnnotationView, GatheringPointView, GatheringRecordView, MapRouteView, MapScene, UiAction,
-    ViewModel,
+    map_file_stem_id, AnnotationView, GatheringPointView, LibrarySearchTarget, MapRouteView,
+    MapScene, UiAction, ViewModel,
 };
 use cg_core::chinese::{ui_text, ChineseScript};
 use cg_core::Cell;
@@ -18,6 +18,7 @@ use eframe::egui::{
     self, pos2, vec2, Color32, Id, Pos2, RichText, Sense, Shape, Stroke, TextureHandle,
     TextureOptions, ViewportBuilder, ViewportId,
 };
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAP_PACKAGE_EXTENSION: &str = "hmmap";
@@ -65,6 +66,29 @@ struct AnnotationDialogLayout {
     privacy: egui::Rect,
 }
 
+#[derive(Debug)]
+#[allow(dead_code)]
+struct SchemeEditorLayout {
+    dialog: egui::Rect,
+    content: egui::Rect,
+    title: egui::Rect,
+    explanation: egui::Rect,
+    input: egui::Rect,
+    footer: egui::Rect,
+}
+
+#[derive(Debug)]
+#[allow(dead_code)]
+struct MarkerImportLayout {
+    dialog: egui::Rect,
+    content: egui::Rect,
+    title: egui::Rect,
+    explanation: egui::Rect,
+    input: egui::Rect,
+    footer: egui::Rect,
+    privacy: egui::Rect,
+}
+
 struct MarkerImportDialog {
     text: String,
     error: Option<String>,
@@ -93,6 +117,11 @@ struct LibraryRoute {
     approximate: bool,
 }
 
+struct PendingSearchFocus {
+    map_id: String,
+    target: LibrarySearchTarget,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LibraryMapHover {
     Gathering(String),
@@ -110,9 +139,12 @@ pub struct MapLibraryUi {
     blink_epoch: Instant,
     gathering_icons: GatheringIconCache,
     hovered_map_item: Option<LibraryMapHover>,
+    pending_search_focus: Option<PendingSearchFocus>,
     selected_marker: Option<String>,
+    scroll_to_gathering: Option<String>,
     annotation_mode: bool,
     selected_annotation: Option<String>,
+    scroll_to_annotation: Option<String>,
     annotation_draft: Option<AnnotationDraft>,
     annotation_confirm_delete: Option<String>,
     scheme_editor: Option<SchemeEditor>,
@@ -140,9 +172,12 @@ impl Default for MapLibraryUi {
             blink_epoch: Instant::now(),
             gathering_icons: GatheringIconCache::default(),
             hovered_map_item: None,
+            pending_search_focus: None,
             selected_marker: None,
+            scroll_to_gathering: None,
             annotation_mode: false,
             selected_annotation: None,
+            scroll_to_annotation: None,
             annotation_draft: None,
             annotation_confirm_delete: None,
             scheme_editor: None,
@@ -164,6 +199,7 @@ impl MapLibraryUi {
     pub fn show(&mut self, root_ui: &mut egui::Ui, view: &ViewModel, actions: &mut Vec<UiAction>) {
         if !view.library.open {
             self.hovered_map_item = None;
+            self.pending_search_focus = None;
             return;
         }
         let ctx = root_ui.ctx().clone();
@@ -206,8 +242,10 @@ impl MapLibraryUi {
                 self.marker_panel(ui, view, &theme, actions);
                 self.map(ui, view, &theme, actions);
                 let _ = self.show_annotation_dialog(ui.ctx(), view, &theme, actions, viewport_rect);
-                self.show_scheme_editor_dialog(ui.ctx(), view, &theme, actions);
-                self.show_marker_import_dialog(ui.ctx(), view, &theme, actions);
+                let _ =
+                    self.show_scheme_editor_dialog(ui.ctx(), view, &theme, actions, viewport_rect);
+                let _ =
+                    self.show_marker_import_dialog(ui.ctx(), view, &theme, actions, viewport_rect);
                 let _ = self.show_plain_marker_export_dialog(
                     ui.ctx(),
                     view,
@@ -228,7 +266,9 @@ impl MapLibraryUi {
 
     fn select_marker(&mut self, key: &str, cell: Pos2) {
         self.selected_marker = Some(key.to_owned());
+        self.scroll_to_gathering = Some(key.to_owned());
         self.selected_annotation = None;
+        self.scroll_to_annotation = None;
         if self.zoom > 1.001 {
             self.center = cell;
         }
@@ -236,10 +276,140 @@ impl MapLibraryUi {
 
     fn select_annotation(&mut self, id: &str, cell: Pos2) {
         self.selected_annotation = Some(id.to_owned());
+        self.scroll_to_annotation = Some(id.to_owned());
         self.selected_marker = None;
+        self.scroll_to_gathering = None;
         if self.zoom > 1.001 {
             self.center = cell;
         }
+    }
+
+    fn consume_gathering_scroll(&mut self, key: &str) -> bool {
+        if self.scroll_to_gathering.as_deref() == Some(key) {
+            self.scroll_to_gathering = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn consume_annotation_scroll(&mut self, id: &str) -> bool {
+        if self.scroll_to_annotation.as_deref() == Some(id) {
+            self.scroll_to_annotation = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn apply_pending_search_focus(
+        &mut self,
+        selected: &crate::view_model::OfflineMapView,
+        view: &ViewModel,
+        actions: &mut Vec<UiAction>,
+    ) -> bool {
+        const FOCUS_MIN_ZOOM: f32 = 2.0;
+        let Some(pending) = self.pending_search_focus.as_ref() else {
+            return false;
+        };
+        if pending.map_id != selected.id {
+            return false;
+        }
+        let target = pending.target.clone();
+        match &target {
+            LibrarySearchTarget::GatheringRecord(key)
+                if !selected
+                    .gathering_records
+                    .iter()
+                    .any(|record| record.key.as_str() == key.as_str()) =>
+            {
+                // A same-map search may be waiting for the queued filter reset.
+                return false;
+            }
+            LibrarySearchTarget::Annotation(id)
+                if !selected
+                    .all_annotations
+                    .iter()
+                    .any(|annotation| annotation.id.as_str() == id.as_str()) =>
+            {
+                self.pending_search_focus = None;
+                return true;
+            }
+            _ => {}
+        }
+        self.pending_search_focus = None;
+        match target {
+            LibrarySearchTarget::GatheringRecord(key) => {
+                let record = selected
+                    .gathering_records
+                    .iter()
+                    .find(|record| record.key == key)
+                    .expect("pending gathering target was validated");
+                if let Some(cell) = record.cell {
+                    self.zoom = self.zoom.max(FOCUS_MIN_ZOOM);
+                    self.select_marker(
+                        &record.key,
+                        pos2(cell.east as f32 + 0.5, cell.south as f32 + 0.5),
+                    );
+                    self.annotation_mode = false;
+                    self.annotation_draft = None;
+                } else {
+                    self.selected_marker = Some(record.key.clone());
+                    self.scroll_to_gathering = Some(record.key.clone());
+                    self.selected_annotation = None;
+                    self.scroll_to_annotation = None;
+                }
+            }
+            LibrarySearchTarget::Annotation(id) => {
+                let annotation = selected
+                    .all_annotations
+                    .iter()
+                    .find(|annotation| annotation.id == id)
+                    .expect("pending annotation target was validated");
+                self.zoom = self.zoom.max(FOCUS_MIN_ZOOM);
+                self.select_annotation(
+                    &annotation.id,
+                    pos2(
+                        annotation.cell.east as f32 + 0.5,
+                        annotation.cell.south as f32 + 0.5,
+                    ),
+                );
+                self.annotation_mode = false;
+                self.annotation_draft = None;
+                if view.library.selected_annotation_scheme != annotation.scheme_id {
+                    actions.push(UiAction::SelectAnnotationScheme(
+                        annotation.scheme_id.clone(),
+                    ));
+                }
+                if let Some(scheme) = view
+                    .library
+                    .annotation_schemes
+                    .iter()
+                    .find(|scheme| scheme.id == annotation.scheme_id)
+                {
+                    if !scheme.active {
+                        actions.push(UiAction::SetAnnotationSchemeActive {
+                            scheme_id: annotation.scheme_id.clone(),
+                            active: true,
+                        });
+                    }
+                    if let Some(map) = scheme
+                        .maps
+                        .iter()
+                        .find(|map| map.map_key.eq_ignore_ascii_case(&selected.map_key))
+                    {
+                        if !map.active {
+                            actions.push(UiAction::SetAnnotationMapActive {
+                                scheme_id: annotation.scheme_id.clone(),
+                                map_key: map.map_key.clone(),
+                                active: true,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        true
     }
 
     fn start_library_navigation(&mut self) {
@@ -538,21 +708,27 @@ impl MapLibraryUi {
                                 }
                                 let confirming = self.scheme_confirm_delete.as_deref()
                                     == Some(scheme.id.as_str());
-                                if ui
-                                    .small_button(self.t(
-                                        if confirming { "确认删除" } else { "删除" },
-                                        view.chinese_script,
-                                    ))
-                                    .clicked()
-                                {
-                                    if confirming {
+                                if confirming {
+                                    if ui
+                                        .small_button(self.t("取消", view.chinese_script))
+                                        .clicked()
+                                    {
+                                        self.scheme_confirm_delete = None;
+                                    }
+                                    if ui
+                                        .small_button(self.t("确认删除", view.chinese_script))
+                                        .clicked()
+                                    {
                                         actions.push(UiAction::DeleteAnnotationScheme(
                                             scheme.id.clone(),
                                         ));
                                         self.scheme_confirm_delete = None;
-                                    } else {
-                                        self.scheme_confirm_delete = Some(scheme.id.clone());
                                     }
+                                } else if ui
+                                    .small_button(self.t("删除", view.chinese_script))
+                                    .clicked()
+                                {
+                                    self.scheme_confirm_delete = Some(scheme.id.clone());
                                 }
                             }
                             if ui
@@ -632,6 +808,7 @@ impl MapLibraryUi {
                                     }
                                     self.annotation_mode = false;
                                     self.selected_annotation = None;
+                                    self.pending_search_focus = None;
                                 }
                             });
                         }
@@ -672,6 +849,7 @@ impl MapLibraryUi {
                     )
                     .changed()
                 {
+                    self.pending_search_focus = None;
                     actions.push(UiAction::SearchLibrary(self.query.clone()));
                 }
                 ui.add_space(7.0);
@@ -732,10 +910,14 @@ impl MapLibraryUi {
                                     self.t("本机未找到", view.chinese_script)
                                 ));
                             }
+                            let title = library_map_title(
+                                &result.name,
+                                library_map_id(&result.relative_path, &result.id),
+                            );
                             let label = if detail.is_empty() {
-                                result.name.clone()
+                                title
                             } else {
-                                format!("{}\n{}", result.name, detail)
+                                format!("{title}\n{detail}")
                             };
                             let response = ui.add_sized(
                                 [ui.available_width(), 60.0],
@@ -749,6 +931,18 @@ impl MapLibraryUi {
                                 .selected(selected),
                             );
                             if response.clicked() {
+                                let target = result.search_target.clone();
+                                if matches!(
+                                    target.as_ref(),
+                                    Some(LibrarySearchTarget::GatheringRecord(_))
+                                ) {
+                                    actions.push(UiAction::SetLibraryGatheringFilter(None));
+                                }
+                                self.pending_search_focus =
+                                    target.map(|target| PendingSearchFocus {
+                                        map_id: result.id.clone(),
+                                        target,
+                                    });
                                 actions.push(UiAction::OpenLibraryMap(result.id.clone()));
                             }
                         }
@@ -1033,6 +1227,15 @@ impl MapLibraryUi {
                     return;
                 };
                 ui.label(RichText::new(&selected.name).strong().size(17.0));
+                if let Some(map_id) = library_map_id(&selected.map_key, &selected.id) {
+                    ui.label(secondary_text(
+                        theme,
+                        self.t(
+                            &format!("地图 ID：{map_id}"),
+                            view.chinese_script,
+                        ),
+                    ));
+                }
                 ui.label(secondary_text(
                     theme,
                     format!(
@@ -1194,7 +1397,9 @@ impl MapLibraryUi {
                                     annotation.scheme_name,
                                     annotation_kind_label(annotation.kind, view.chinese_script)
                                 ));
-                                if map_highlighted {
+                                let scroll_selected =
+                                    self.consume_annotation_scroll(&annotation.id);
+                                if scroll_selected || map_highlighted {
                                     ui.scroll_to_rect(
                                         response.rect,
                                         Some(egui::Align::Center),
@@ -1358,7 +1563,8 @@ impl MapLibraryUi {
                                     view.chinese_script,
                                 )),
                             };
-                            if map_highlighted {
+                            let scroll_selected = self.consume_gathering_scroll(&record.key);
+                            if scroll_selected || map_highlighted {
                                 ui.scroll_to_rect(response.rect, Some(egui::Align::Center));
                             }
                             if response.clicked() {
@@ -1426,12 +1632,18 @@ impl MapLibraryUi {
                 };
                 let scene = &selected.scene;
                 self.synchronize(scene);
-                if self
-                    .selected_marker
-                    .as_deref()
-                    .is_some_and(|key| !scene.gathering.iter().any(|point| point.key == key))
-                {
+                if self.apply_pending_search_focus(selected, view, actions) {
+                    ctx.request_repaint();
+                }
+                if self.selected_marker.as_deref().is_some_and(|key| {
+                    !scene.gathering.iter().any(|point| point.key == key)
+                        && !selected
+                            .gathering_records
+                            .iter()
+                            .any(|record| record.key == key && record.cell.is_none())
+                }) {
                     self.selected_marker = None;
+                    self.scroll_to_gathering = None;
                 }
                 if self.selected_annotation.as_deref().is_some_and(|id| {
                     !selected
@@ -1440,6 +1652,7 @@ impl MapLibraryUi {
                         .any(|annotation| annotation.id == id)
                 }) {
                     self.selected_annotation = None;
+                    self.scroll_to_annotation = None;
                     self.annotation_confirm_delete = None;
                 }
                 ui.horizontal(|ui| {
@@ -1641,6 +1854,10 @@ impl MapLibraryUi {
                     |east: f32, south: f32| origin + isometric_raw(east, south, cw, ch);
                 let to_screen =
                     |east: i32, south: i32| to_screen_world(east as f32 + 0.5, south as f32 + 0.5);
+                let marker_centers =
+                    overlapping_marker_centers(&scene.gathering, &selected.annotations, |cell| {
+                        to_screen(cell.east, cell.south)
+                    });
                 if let Some(route) = self.library_route.as_ref() {
                     let points: Vec<Pos2> = route
                         .path
@@ -1773,7 +1990,7 @@ impl MapLibraryUi {
                         theme.teleport,
                     );
                 }
-                for point in &scene.gathering {
+                for (index, point) in scene.gathering.iter().enumerate() {
                     let icon_texture = point.icon_path.as_deref().and_then(|path| {
                         self.gathering_icons
                             .texture(&ctx, path)
@@ -1781,20 +1998,19 @@ impl MapLibraryUi {
                     });
                     paint_gathering_icon(
                         &painter,
-                        to_screen(point.cell.east, point.cell.south),
+                        marker_centers.gathering[index],
                         point,
                         self.selected_marker.as_deref() == Some(point.key.as_str()),
                         self.blink_epoch.elapsed().as_millis() / 420,
                         icon_texture,
                     );
                 }
-                if let Some(point) = self.selected_marker.as_deref().and_then(|key| {
-                    scene
-                        .gathering
-                        .iter()
-                        .find(|point| point.key.as_str() == key)
-                }) {
-                    let center = to_screen(point.cell.east, point.cell.south);
+                if let Some(index) = self
+                    .selected_marker
+                    .as_deref()
+                    .and_then(|key| scene.gathering.iter().position(|point| point.key == key))
+                {
+                    let center = marker_centers.gathering[index];
                     let phase = self.blink_epoch.elapsed().as_secs_f32() % 1.0;
                     let radius = 14.0 + phase * 8.0;
                     let alpha = (230.0 * (1.0 - phase) + 45.0) as u8;
@@ -1806,10 +2022,9 @@ impl MapLibraryUi {
                         Stroke::new(1.2, Color32::from_black_alpha(145)),
                     );
                 }
-                let annotation_centers = annotation_screen_centers(&selected.annotations, |cell| {
-                    to_screen(cell.east, cell.south)
-                });
-                for (annotation, center) in selected.annotations.iter().zip(&annotation_centers) {
+                for (annotation, center) in
+                    selected.annotations.iter().zip(&marker_centers.annotations)
+                {
                     paint_annotation_marker(
                         &painter,
                         *center,
@@ -1823,7 +2038,7 @@ impl MapLibraryUi {
                     .and_then(|id| selected.annotations.iter().position(|item| item.id == id))
                 {
                     let annotation = &selected.annotations[index];
-                    let center = annotation_centers[index];
+                    let center = marker_centers.annotations[index];
                     let phase = self.blink_epoch.elapsed().as_secs_f32() % 1.0;
                     let radius = 15.0 + phase * 8.0;
                     let alpha = (235.0 * (1.0 - phase) + 45.0) as u8;
@@ -1865,15 +2080,13 @@ impl MapLibraryUi {
                     selected
                         .annotations
                         .iter()
-                        .zip(&annotation_centers)
+                        .zip(&marker_centers.annotations)
                         .find(|(_, center)| center.distance(cursor) <= 18.0)
                         .map(|(annotation, _)| annotation)
                 });
                 let hovering_gathering = if hovering_annotation.is_none() {
                     cursor.and_then(|cursor| {
-                        hovered_gathering_point(&scene.gathering, cursor, |cell| {
-                            to_screen(cell.east, cell.south)
-                        })
+                        hovered_gathering_point(&scene.gathering, &marker_centers.gathering, cursor)
                     })
                 } else {
                     None
@@ -1936,11 +2149,7 @@ impl MapLibraryUi {
                                 }
                             )
                         } else if let Some(point) = hovering_gathering {
-                            let record = selected
-                                .gathering_records
-                                .iter()
-                                .find(|record| record.key == point.key);
-                            gathering_tooltip_text(point, record, view.chinese_script)
+                            gathering_tooltip_text(point, view.chinese_script)
                         } else if let Some(route) = hovering_route {
                             format!(
                                 "{} · {}\n{}：{}\n{}：{} 个路径点\n{}：{}",
@@ -1995,7 +2204,9 @@ impl MapLibraryUi {
                 scene.pixels.height as f32 * 0.5,
             );
             self.selected_marker = None;
+            self.scroll_to_gathering = None;
             self.selected_annotation = None;
+            self.scroll_to_annotation = None;
             self.hovered_map_item = None;
             self.annotation_mode = false;
             self.annotation_draft = None;
@@ -2267,10 +2478,9 @@ impl MapLibraryUi {
         view: &ViewModel,
         theme: &Theme,
         actions: &mut Vec<UiAction>,
-    ) {
-        let Some(editor) = self.scheme_editor.as_ref() else {
-            return;
-        };
+        viewport_rect: egui::Rect,
+    ) -> Option<SchemeEditorLayout> {
+        let editor = self.scheme_editor.as_ref()?;
         let (editing_id, title, hint, initial_name) = match editor {
             SchemeEditor::Create { name } => (
                 None,
@@ -2302,48 +2512,109 @@ impl MapLibraryUi {
             },
             view.chinese_script,
         );
-        egui::Window::new(title)
-            .id(Id::new("annotation-scheme-editor"))
-            .collapsible(false)
-            .resizable(false)
-            .default_width(410.0)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        let dialog_width = (viewport_rect.width() - 32.0).clamp(340.0, 410.0);
+        let dialog_height = 176.0_f32.min((viewport_rect.height() - 24.0).max(140.0));
+        let dialog_rect =
+            egui::Rect::from_center_size(viewport_rect.center(), vec2(dialog_width, dialog_height));
+        let inner_rect = dialog_rect.shrink(12.0);
+        let mut layout_result = None;
+        egui::Area::new(Id::new("annotation-scheme-editor-fixed"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(dialog_rect.min)
+            .default_size(dialog_rect.size())
+            .constrain(false)
             .show(ctx, |ui| {
-                ui.label(secondary_text(theme, explanation));
-                ui.add_space(7.0);
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut name)
-                        .hint_text(hint)
-                        .desired_width(f32::INFINITY),
+                ui.painter().rect_filled(
+                    dialog_rect.translate(vec2(0.0, 2.0)),
+                    8.0,
+                    Color32::from_black_alpha(45),
                 );
-                // Request focus only when the dialog opens. Re-requesting every frame
-                // interrupts Chinese IME composition and makes the field appear read-only.
-                if request_initial_focus {
-                    response.request_focus();
-                }
-                let submitted =
-                    response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let can_save = !name.trim().is_empty();
-                    if ui
-                        .add_enabled(can_save, egui::Button::new(save_label))
-                        .clicked()
-                        || (submitted && can_save)
-                    {
-                        pending_action = Some(match &editing_id {
-                            Some(id) => UiAction::RenameAnnotationScheme {
-                                id: id.clone(),
-                                name: name.trim().to_owned(),
+                ui.painter().rect(
+                    dialog_rect,
+                    8.0,
+                    theme.panel,
+                    Stroke::new(1.0, theme.muted),
+                    egui::StrokeKind::Inside,
+                );
+                let layout = ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(inner_rect)
+                        .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                    |ui| {
+                        ui.set_clip_rect(dialog_rect);
+                        let text_width = inner_rect.width();
+                        let title_rect = paint_text_block(
+                            ui,
+                            &title,
+                            egui::FontId::proportional(18.0),
+                            theme.accent,
+                            text_width,
+                        );
+                        ui.add_space(4.0);
+                        let explanation_rect = paint_text_block(
+                            ui,
+                            &explanation,
+                            egui::FontId::proportional(14.0),
+                            secondary_color(theme),
+                            text_width,
+                        );
+                        ui.add_space(6.0);
+                        let response = ui.add_sized(
+                            [text_width, 30.0],
+                            egui::TextEdit::singleline(&mut name)
+                                .hint_text(hint)
+                                .desired_width(text_width),
+                        );
+                        // Request focus only when the dialog opens. Re-requesting every
+                        // frame interrupts Chinese IME composition.
+                        if request_initial_focus {
+                            response.request_focus();
+                        }
+                        let submitted = response.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        ui.add_space(6.0);
+                        let footer = ui.allocate_ui_with_layout(
+                            vec2(text_width, 28.0),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                let can_save = !name.trim().is_empty();
+                                if ui
+                                    .add_enabled(can_save, egui::Button::new(save_label))
+                                    .clicked()
+                                    || (submitted && can_save)
+                                {
+                                    pending_action = Some(match &editing_id {
+                                        Some(id) => UiAction::RenameAnnotationScheme {
+                                            id: id.clone(),
+                                            name: name.trim().to_owned(),
+                                        },
+                                        None => UiAction::CreateAnnotationScheme {
+                                            name: name.trim().to_owned(),
+                                        },
+                                    });
+                                }
+                                if ui.button(cancel_label).clicked() {
+                                    cancel = true;
+                                }
                             },
-                            None => UiAction::CreateAnnotationScheme {
-                                name: name.trim().to_owned(),
-                            },
-                        });
-                    }
-                    if ui.button(cancel_label).clicked() {
-                        cancel = true;
-                    }
+                        );
+                        (
+                            ui.min_rect(),
+                            title_rect,
+                            explanation_rect,
+                            response.rect,
+                            footer.response.rect,
+                        )
+                    },
+                );
+                let (content, title, explanation, input, footer) = layout.inner;
+                layout_result = Some(SchemeEditorLayout {
+                    dialog: dialog_rect,
+                    content,
+                    title,
+                    explanation,
+                    input,
+                    footer,
                 });
             });
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -2364,6 +2635,7 @@ impl MapLibraryUi {
                 }
             }
         }
+        layout_result
     }
 
     fn show_marker_import_dialog(
@@ -2372,10 +2644,9 @@ impl MapLibraryUi {
         view: &ViewModel,
         theme: &Theme,
         actions: &mut Vec<UiAction>,
-    ) {
-        if self.scheme_import.is_none() {
-            return;
-        }
+        viewport_rect: egui::Rect,
+    ) -> Option<MarkerImportLayout> {
+        self.scheme_import.as_ref()?;
         let title = self.t("导入标记方案", view.chinese_script);
         let explanation = self.t(
             "可直接粘贴论坛里的 JSON 明文（包括 Markdown 代码块），也可以选择 .hmmark 或 .json 文件。",
@@ -2392,49 +2663,127 @@ impl MapLibraryUi {
         let mut import_text = None;
         let mut choose_file = false;
         let mut cancel = false;
-        egui::Window::new(title)
-            .id(Id::new("annotation-marker-import"))
-            .collapsible(false)
-            .resizable(false)
-            .default_width(560.0)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        let dialog_width = 560.0_f32.min((viewport_rect.width() - 32.0).max(420.0));
+        let dialog_height = 370.0_f32.min((viewport_rect.height() - 32.0).max(280.0));
+        let dialog_rect =
+            egui::Rect::from_center_size(viewport_rect.center(), vec2(dialog_width, dialog_height));
+        let inner_rect = dialog_rect.shrink(12.0);
+        let mut layout_result = None;
+        egui::Area::new(Id::new("annotation-marker-import-fixed"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(dialog_rect.min)
+            .default_size(dialog_rect.size())
+            .constrain(false)
             .show(ctx, |ui| {
-                let Some(dialog) = self.scheme_import.as_mut() else {
-                    return;
-                };
-                ui.label(secondary_text(theme, explanation));
-                ui.add_space(6.0);
-                ui.add(
-                    egui::TextEdit::multiline(&mut dialog.text)
-                        .code_editor()
-                        .hint_text(hint)
-                        .desired_rows(10)
-                        .desired_width(f32::INFINITY),
+                ui.painter().rect_filled(
+                    dialog_rect.translate(vec2(0.0, 2.0)),
+                    8.0,
+                    Color32::from_black_alpha(45),
                 );
-                if let Some(error) = &dialog.error {
-                    ui.label(RichText::new(error).color(theme.route_unknown));
-                }
-                ui.add_space(7.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(cancel_label).clicked() {
-                        cancel = true;
-                    }
-                    if ui.button(file_label).clicked() {
-                        choose_file = true;
-                    }
-                    let can_import = !dialog.text.trim().is_empty();
-                    if ui
-                        .add_enabled(can_import, egui::Button::new(paste_label))
-                        .clicked()
-                    {
-                        import_text = Some(dialog.text.clone());
-                    }
+                ui.painter().rect(
+                    dialog_rect,
+                    8.0,
+                    theme.panel,
+                    Stroke::new(1.0, theme.muted),
+                    egui::StrokeKind::Inside,
+                );
+                let layout = ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(inner_rect)
+                        .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                    |ui| {
+                        ui.set_clip_rect(dialog_rect);
+                        let text_width = inner_rect.width();
+                        let title_rect = paint_text_block(
+                            ui,
+                            &title,
+                            egui::FontId::proportional(18.0),
+                            theme.accent,
+                            text_width,
+                        );
+                        ui.add_space(4.0);
+                        let explanation_rect = paint_text_block(
+                            ui,
+                            &explanation,
+                            egui::FontId::proportional(14.0),
+                            secondary_color(theme),
+                            text_width,
+                        );
+                        ui.add_space(6.0);
+                        let dialog = self
+                            .scheme_import
+                            .as_mut()
+                            .expect("marker import dialog remains open while rendering");
+                        let error_reserve = if dialog.error.is_some() { 22.0 } else { 0.0 };
+                        let input_height =
+                            (ui.available_height() - 84.0 - error_reserve).clamp(110.0, 190.0);
+                        let desired_rows = (input_height / 18.0).ceil().max(4.0) as usize;
+                        let input = egui::ScrollArea::vertical()
+                            .id_salt("marker-import-text-scroll")
+                            .min_scrolled_height(input_height)
+                            .max_height(input_height)
+                            .max_width(text_width)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut dialog.text)
+                                        .code_editor()
+                                        .hint_text(hint)
+                                        .desired_rows(desired_rows)
+                                        .desired_width((text_width - 16.0).max(240.0)),
+                                );
+                            });
+                        if let Some(error) = &dialog.error {
+                            ui.add_space(2.0);
+                            ui.label(RichText::new(error).color(theme.route_unknown));
+                        }
+                        let footer = ui.allocate_ui_with_layout(
+                            vec2(text_width, 28.0),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if ui.button(cancel_label).clicked() {
+                                    cancel = true;
+                                }
+                                if ui.button(file_label).clicked() {
+                                    choose_file = true;
+                                }
+                                let can_import = !dialog.text.trim().is_empty();
+                                if ui
+                                    .add_enabled(can_import, egui::Button::new(paste_label))
+                                    .clicked()
+                                {
+                                    import_text = Some(dialog.text.clone());
+                                }
+                            },
+                        );
+                        ui.add_space(6.0);
+                        let privacy_rect = ui
+                            .label(
+                                RichText::new(privacy)
+                                    .size(13.0)
+                                    .color(secondary_color(theme)),
+                            )
+                            .rect;
+                        (
+                            ui.min_rect(),
+                            title_rect,
+                            explanation_rect,
+                            input.inner_rect,
+                            footer.response.rect,
+                            privacy_rect,
+                        )
+                    },
+                );
+                let (content, title, explanation, input, footer, privacy) = layout.inner;
+                layout_result = Some(MarkerImportLayout {
+                    dialog: dialog_rect,
+                    content,
+                    title,
+                    explanation,
+                    input,
+                    footer,
+                    privacy,
                 });
-                ui.label(
-                    RichText::new(privacy)
-                        .size(13.0)
-                        .color(secondary_color(theme)),
-                );
             });
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             cancel = true;
@@ -2467,6 +2816,7 @@ impl MapLibraryUi {
         } else if cancel {
             self.scheme_import = None;
         }
+        layout_result
     }
 
     fn show_plain_marker_export_dialog(
@@ -2966,6 +3316,17 @@ fn secondary_text(theme: &Theme, text: impl Into<String>) -> RichText {
     RichText::new(text).size(14.0).color(secondary_color(theme))
 }
 
+fn library_map_id<'a>(relative_path: &'a str, stable_id: &'a str) -> Option<&'a str> {
+    map_file_stem_id(relative_path).or_else(|| map_file_stem_id(stable_id))
+}
+
+fn library_map_title(name: &str, map_id: Option<&str>) -> String {
+    match map_id {
+        Some(map_id) => format!("{name} · ID {map_id}"),
+        None => name.to_owned(),
+    }
+}
+
 fn annotation_list_height(available_height: f32) -> f32 {
     let preferred = (available_height * 0.40).max(170.0);
     let ceiling = (available_height - 220.0).max(160.0);
@@ -3097,17 +3458,18 @@ fn point_to_segment_distance(point: Pos2, start: Pos2, end: Pos2) -> f32 {
     point.distance(start + segment * along)
 }
 
-fn hovered_gathering_point(
-    points: &[GatheringPointView],
+fn hovered_gathering_point<'a>(
+    points: &'a [GatheringPointView],
+    centers: &[Pos2],
     cursor: Pos2,
-    to_screen: impl Fn(Cell) -> Pos2,
-) -> Option<&GatheringPointView> {
+) -> Option<&'a GatheringPointView> {
     const HOVER_RADIUS: f32 = 16.0;
+    debug_assert_eq!(points.len(), centers.len());
     let mut closest: Option<(&GatheringPointView, f32)> = None;
     // Later rows are painted above earlier rows, so equal-distance overlaps
     // resolve to the icon the player can actually see on top.
-    for point in points.iter().rev() {
-        let distance = to_screen(point.cell).distance(cursor);
+    for (point, center) in points.iter().zip(centers).rev() {
+        let distance = center.distance(cursor);
         if distance <= HOVER_RADIUS
             && closest.is_none_or(|(_, closest_distance)| distance < closest_distance)
         {
@@ -3117,11 +3479,7 @@ fn hovered_gathering_point(
     closest.map(|(point, _)| point)
 }
 
-fn gathering_tooltip_text(
-    point: &GatheringPointView,
-    record: Option<&GatheringRecordView>,
-    script: ChineseScript,
-) -> String {
+pub(crate) fn gathering_tooltip_text(point: &GatheringPointView, script: ChineseScript) -> String {
     let mut lines = vec![
         format!(
             "{} · {} Lv.{}",
@@ -3143,12 +3501,15 @@ fn gathering_tooltip_text(
             ui_text("位置精度", script),
             ui_text("附近参照，仅供查阅，不可导航", script)
         ));
+    } else if point.precision == CoordinatePrecision::Area {
+        lines.push(format!(
+            "{}：{}",
+            ui_text("位置精度", script),
+            ui_text("范围中心仅供查阅，不可直接导航", script)
+        ));
     }
-    if let Some(place) = record
-        .map(|record| record.place.as_str())
-        .filter(|place| !place.is_empty())
-    {
-        lines.push(format!("{}：{place}", ui_text("位置", script)));
+    if !point.place.is_empty() {
+        lines.push(format!("{}：{}", ui_text("位置", script), point.place));
     }
     lines.push(format!(
         "{}：{}",
@@ -3162,39 +3523,65 @@ fn gathering_tooltip_text(
     lines.join("\n")
 }
 
-/// Keep markers from different active schemes readable when they share a cell.
-pub(crate) fn annotation_screen_centers(
+pub(crate) struct MarkerScreenCenters {
+    pub gathering: Vec<Pos2>,
+    pub annotations: Vec<Pos2>,
+}
+
+const OVERLAP_MARKER_PITCH: f32 = 28.0;
+
+fn compact_marker_offset(count: usize, index: usize) -> egui::Vec2 {
+    if count <= 1 {
+        return egui::Vec2::ZERO;
+    }
+    let columns = (count as f32).sqrt().ceil() as usize;
+    let rows = count.div_ceil(columns);
+    let row = index / columns;
+    let column = index % columns;
+    let columns_in_row = if row + 1 == rows {
+        count - row * columns
+    } else {
+        columns
+    };
+    let x =
+        (column as f32 - (columns_in_row.saturating_sub(1)) as f32 * 0.5) * OVERLAP_MARKER_PITCH;
+    let y = (row as f32 - (rows.saturating_sub(1)) as f32 * 0.5) * OVERLAP_MARKER_PITCH;
+    vec2(x, y)
+}
+
+/// Arranges gathering points and user annotations from the same cell as one
+/// compact, centered cluster. The same centers drive painting and hit testing.
+pub(crate) fn overlapping_marker_centers(
+    gatherings: &[GatheringPointView],
     annotations: &[AnnotationView],
     to_screen: impl Fn(Cell) -> Pos2,
-) -> Vec<Pos2> {
-    let mut centers = Vec::with_capacity(annotations.len());
-    for (index, annotation) in annotations.iter().enumerate() {
-        let same_cell: Vec<usize> = annotations
-            .iter()
-            .enumerate()
-            .filter_map(|(other_index, other)| {
-                (other.cell == annotation.cell).then_some(other_index)
-            })
-            .collect();
-        let mut center = to_screen(annotation.cell);
-        if same_cell.len() > 1 {
-            let slot = same_cell
-                .iter()
-                .position(|other_index| *other_index == index)
-                .unwrap_or(0);
-            if same_cell.len() == 2 {
-                center.x += if slot == 0 { -12.0 } else { 12.0 };
-            } else {
-                let count = same_cell.len() as f32;
-                let radius = if same_cell.len() <= 4 { 13.0 } else { 17.0 };
-                let angle =
-                    std::f32::consts::TAU * slot as f32 / count - std::f32::consts::FRAC_PI_2;
-                center += vec2(angle.cos() * radius, angle.sin() * radius);
-            }
-        }
-        centers.push(center);
+) -> MarkerScreenCenters {
+    let mut counts = BTreeMap::<Cell, usize>::new();
+    for point in gatherings {
+        *counts.entry(point.cell).or_default() += 1;
     }
-    centers
+    for annotation in annotations {
+        *counts.entry(annotation.cell).or_default() += 1;
+    }
+    let mut next_slot = BTreeMap::<Cell, usize>::new();
+    let mut position = |cell: Cell| {
+        let slot = next_slot.entry(cell).or_default();
+        let offset = compact_marker_offset(counts[&cell], *slot);
+        *slot += 1;
+        to_screen(cell) + offset
+    };
+    let gathering_centers = gatherings
+        .iter()
+        .map(|point| position(point.cell))
+        .collect();
+    let annotation_centers = annotations
+        .iter()
+        .map(|annotation| position(annotation.cell))
+        .collect();
+    MarkerScreenCenters {
+        gathering: gathering_centers,
+        annotations: annotation_centers,
+    }
 }
 
 pub(crate) fn paint_annotation_marker(
@@ -3246,6 +3633,7 @@ pub(crate) fn paint_annotation_marker(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn default_package_name_uses_our_compressed_extension() {
@@ -3257,6 +3645,18 @@ mod tests {
                 .and_then(|value| value.to_str()),
             Some(MAP_PACKAGE_EXTENSION)
         );
+    }
+
+    #[test]
+    fn library_titles_use_the_short_game_map_id() {
+        let map_id = library_map_id(r"map\0\1170.dat", "bluecg:map/0/1170.dat");
+        assert_eq!(map_id, Some("1170"));
+        assert_eq!(library_map_title("测试地图", map_id), "测试地图 · ID 1170");
+        assert_eq!(
+            library_map_id("", "learned:map\\1\\2\\1170.dat"),
+            Some("1170")
+        );
+        assert_eq!(library_map_title("无编号地图", None), "无编号地图");
     }
 
     #[test]
@@ -3481,6 +3881,159 @@ mod tests {
     }
 
     #[test]
+    fn scheme_editor_dialogs_use_compact_content_sized_rectangles() {
+        for viewport in [
+            egui::Rect::from_min_size(Pos2::ZERO, vec2(780.0, 540.0)),
+            egui::Rect::from_min_size(Pos2::ZERO, vec2(1120.0, 760.0)),
+        ] {
+            for editor in [
+                SchemeEditor::Create {
+                    name: String::new(),
+                },
+                SchemeEditor::Rename {
+                    id: "personal".to_owned(),
+                    name: "我的标注".to_owned(),
+                },
+            ] {
+                let context = egui::Context::default();
+                let theme = Theme::for_dark_mode(false);
+                let view = ViewModel::default();
+                let mut state = MapLibraryUi {
+                    scheme_editor: Some(editor),
+                    ..MapLibraryUi::default()
+                };
+                let mut layout = None;
+                for _ in 0..2 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(viewport),
+                        viewports: [(
+                            ViewportId::ROOT,
+                            egui::ViewportInfo {
+                                inner_rect: Some(viewport),
+                                outer_rect: Some(viewport),
+                                native_pixels_per_point: Some(1.0),
+                                focused: Some(true),
+                                ..Default::default()
+                            },
+                        )]
+                        .into_iter()
+                        .collect(),
+                        ..Default::default()
+                    };
+                    let _ = context.run_ui(input, |root_ui| {
+                        layout = state.show_scheme_editor_dialog(
+                            &root_ui.ctx().clone(),
+                            &view,
+                            &theme,
+                            &mut Vec::new(),
+                            root_ui.max_rect(),
+                        );
+                    });
+                }
+                let layout = layout.expect("scheme editor must render");
+                assert!(
+                    viewport.contains_rect(layout.dialog.expand(0.5)),
+                    "{layout:?}"
+                );
+                assert!(layout.dialog.width() <= 410.5, "{layout:?}");
+                assert!(layout.dialog.height() <= 176.5, "{layout:?}");
+                let inner = layout.dialog.shrink(12.0);
+                assert!(
+                    inner.expand(0.5).contains_rect(layout.content),
+                    "{layout:?}"
+                );
+                assert!(layout.title.max.y <= layout.explanation.min.y, "{layout:?}");
+                assert!(layout.explanation.max.y < layout.input.min.y, "{layout:?}");
+                assert!(layout.input.max.y <= layout.footer.min.y, "{layout:?}");
+                assert!(
+                    layout.input.min.y - layout.explanation.max.y <= 20.0,
+                    "{layout:?}"
+                );
+                assert!(
+                    layout.footer.min.y - layout.input.max.y <= 20.0,
+                    "{layout:?}"
+                );
+                assert!(inner.max.y - layout.footer.max.y <= 28.0, "{layout:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn marker_import_dialog_fits_small_library_without_large_vertical_gaps() {
+        for viewport in [
+            egui::Rect::from_min_size(Pos2::ZERO, vec2(780.0, 540.0)),
+            egui::Rect::from_min_size(Pos2::ZERO, vec2(1120.0, 760.0)),
+        ] {
+            for error in [
+                None,
+                Some("导入内容不是有效的标记方案，请检查 JSON 格式".to_owned()),
+            ] {
+                let has_error = error.is_some();
+                let context = egui::Context::default();
+                let theme = Theme::for_dark_mode(true);
+                let view = ViewModel::default();
+                let mut state = MapLibraryUi {
+                    scheme_import: Some(MarkerImportDialog {
+                        text: "很长的标记方案明文\n".repeat(400),
+                        error,
+                    }),
+                    ..MapLibraryUi::default()
+                };
+                let mut layout = None;
+                for _ in 0..2 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(viewport),
+                        viewports: [(
+                            ViewportId::ROOT,
+                            egui::ViewportInfo {
+                                inner_rect: Some(viewport),
+                                outer_rect: Some(viewport),
+                                native_pixels_per_point: Some(1.0),
+                                focused: Some(true),
+                                ..Default::default()
+                            },
+                        )]
+                        .into_iter()
+                        .collect(),
+                        ..Default::default()
+                    };
+                    let _ = context.run_ui(input, |root_ui| {
+                        layout = state.show_marker_import_dialog(
+                            &root_ui.ctx().clone(),
+                            &view,
+                            &theme,
+                            &mut Vec::new(),
+                            root_ui.max_rect(),
+                        );
+                    });
+                }
+                let layout = layout.expect("marker import dialog must render");
+                assert!(
+                    viewport.contains_rect(layout.dialog.expand(0.5)),
+                    "{layout:?}"
+                );
+                assert!(layout.dialog.width() <= 560.5, "{layout:?}");
+                assert!(layout.dialog.height() <= 370.5, "{layout:?}");
+                let inner = layout.dialog.shrink(12.0);
+                assert!(
+                    inner.expand(0.5).contains_rect(layout.content),
+                    "{layout:?}"
+                );
+                assert!(layout.title.max.y <= layout.explanation.min.y, "{layout:?}");
+                assert!(layout.explanation.max.y < layout.input.min.y, "{layout:?}");
+                assert!(layout.input.height() >= 109.5, "{layout:?}");
+                let input_to_footer = layout.footer.min.y - layout.input.max.y;
+                assert!(
+                    input_to_footer <= if has_error { 54.0 } else { 24.0 },
+                    "input-to-button gap must stay compact: {layout:?}"
+                );
+                assert!(layout.footer.max.y <= layout.privacy.min.y, "{layout:?}");
+                assert!(inner.bottom() >= layout.privacy.max.y - 0.5, "{layout:?}");
+            }
+        }
+    }
+
+    #[test]
     fn markers_from_different_schemes_do_not_fully_cover_each_other() {
         let annotation = |id: &str, cell| AnnotationView {
             id: id.into(),
@@ -3498,13 +4051,80 @@ mod tests {
             annotation("c", Cell::new(3, 4)),
             annotation("nearby", Cell::new(4, 4)),
         ];
-        let centers = annotation_screen_centers(&annotations, |cell| {
+        let centers = overlapping_marker_centers(&[], &annotations, |cell| {
             pos2(cell.east as f32, cell.south as f32)
-        });
+        })
+        .annotations;
         assert!(centers[0].distance(centers[1]) > 18.0);
         assert!(centers[0].distance(centers[2]) > 18.0);
         assert!(centers[1].distance(centers[2]) > 18.0);
         assert_eq!(centers[3], pos2(4.0, 4.0));
+    }
+
+    #[test]
+    fn compact_marker_grid_keeps_every_overlapping_icon_separate() {
+        for count in 1..=12 {
+            let offsets: Vec<_> = (0..count)
+                .map(|index| compact_marker_offset(count, index))
+                .collect();
+            for left in 0..count {
+                for right in left + 1..count {
+                    assert!(
+                        (offsets[left] - offsets[right]).length() >= OVERLAP_MARKER_PITCH - 0.01,
+                        "count={count}, left={left}, right={right}, offsets={offsets:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(compact_marker_offset(2, 0), vec2(-14.0, 0.0));
+        assert_eq!(compact_marker_offset(2, 1), vec2(14.0, 0.0));
+        assert_eq!(compact_marker_offset(3, 2), vec2(0.0, 14.0));
+        assert_eq!(compact_marker_offset(4, 0), vec2(-14.0, -14.0));
+        assert_eq!(compact_marker_offset(4, 3), vec2(14.0, 14.0));
+    }
+
+    #[test]
+    fn gathering_points_and_user_annotations_share_one_centered_cluster() {
+        let point = |key: &str, cell| GatheringPointView {
+            key: key.to_owned(),
+            item_id: format!("item:{key}"),
+            name: key.to_owned(),
+            level: 1,
+            cell,
+            precision: CoordinatePrecision::Exact,
+            origin: cg_guide::MarkerOrigin::BuiltIn,
+            place: String::new(),
+            note: String::new(),
+            color: [224, 74, 70],
+            icon_key: None,
+            icon_path: None,
+        };
+        let annotation = AnnotationView {
+            id: "user-marker".to_owned(),
+            scheme_id: "personal".to_owned(),
+            scheme_name: "我的标注".to_owned(),
+            scheme_color: [30, 120, 190],
+            kind: AnnotationKind::Location,
+            cell: Cell::new(3, 4),
+            name: "入口".to_owned(),
+            note: String::new(),
+        };
+        let gatherings = vec![
+            point("same-a", Cell::new(3, 4)),
+            point("same-b", Cell::new(3, 4)),
+            point("neighbor", Cell::new(4, 4)),
+        ];
+        let annotations = vec![annotation];
+        let to_screen = |cell: Cell| pos2(cell.east as f32 * 10.0, cell.south as f32 * 10.0);
+        let centers = overlapping_marker_centers(&gatherings, &annotations, to_screen);
+
+        assert_eq!(centers.gathering[0], pos2(16.0, 26.0));
+        assert_eq!(centers.gathering[1], pos2(44.0, 26.0));
+        assert_eq!(centers.gathering[2], pos2(40.0, 40.0));
+        assert_eq!(centers.annotations[0], pos2(30.0, 54.0));
+        assert!(centers.gathering[0].distance(centers.gathering[1]) >= 28.0);
+        assert!(centers.gathering[0].distance(centers.annotations[0]) >= 28.0);
+        assert!(centers.gathering[1].distance(centers.annotations[0]) >= 28.0);
     }
 
     #[test]
@@ -3517,36 +4137,25 @@ mod tests {
             cell,
             precision: CoordinatePrecision::Nearby,
             origin: cg_guide::MarkerOrigin::BuiltIn,
+            place: String::new(),
             note: "酸甜\n可多吃".to_owned(),
             color: [224, 74, 70],
             icon_key: None,
             icon_path: None,
         };
-        let points = vec![
+        let mut points = vec![
             point("back", "后排", Cell::new(42, 17)),
             point("tomato", "番茄", Cell::new(42, 17)),
             point("neighbor", "邻近采集点", Cell::new(43, 17)),
         ];
+        points[1].place = "索奇亚 (100,200 ~ 120,220)".to_owned();
         let to_screen = |cell: Cell| pos2(cell.east as f32 * 10.0, cell.south as f32 * 10.0);
-        let hit = hovered_gathering_point(&points, pos2(424.0, 174.0), to_screen).unwrap();
+        let centers = overlapping_marker_centers(&points, &[], to_screen).gathering;
+        let hit = hovered_gathering_point(&points, &centers, pos2(434.0, 174.0)).unwrap();
         assert_eq!(hit.key, "tomato");
 
-        let record = GatheringRecordView {
-            key: "tomato".to_owned(),
-            item_id: "item:tomato".to_owned(),
-            name: "番茄".to_owned(),
-            level: 1,
-            cell: Some(Cell::new(42, 17)),
-            precision: CoordinatePrecision::Nearby,
-            origin: cg_guide::MarkerOrigin::BuiltIn,
-            place: "索奇亚 (100,200 ~ 120,220)".to_owned(),
-            note: "酸甜\n可多吃".to_owned(),
-            color: [224, 74, 70],
-            icon_key: None,
-            icon_path: None,
-        };
         assert_eq!(
-            gathering_tooltip_text(hit, Some(&record), ChineseScript::Simplified),
+            gathering_tooltip_text(hit, ChineseScript::Simplified),
             "采集物 · 番茄 Lv.1\n东 42, 南 17\n位置精度：附近参照，仅供查阅，不可导航\n位置：索奇亚 (100,200 ~ 120,220)\n备注：酸甜\n可多吃"
         );
     }
@@ -3616,6 +4225,154 @@ mod tests {
         ui.select_marker("gold", pos2(53.5, 9.5));
         assert_eq!(ui.selected_marker.as_deref(), Some("gold"));
         assert_eq!(ui.center, pos2(53.5, 9.5));
+    }
+
+    #[test]
+    fn selected_list_scroll_requests_are_consumed_only_once() {
+        let mut ui = MapLibraryUi::default();
+
+        ui.select_marker("iron", pos2(16.5, 12.5));
+        assert!(ui.consume_gathering_scroll("iron"));
+        assert!(!ui.consume_gathering_scroll("iron"));
+        assert_eq!(ui.selected_marker.as_deref(), Some("iron"));
+
+        ui.select_annotation("npc:1", pos2(20.5, 8.5));
+        assert!(ui.consume_annotation_scroll("npc:1"));
+        assert!(!ui.consume_annotation_scroll("npc:1"));
+        assert_eq!(ui.selected_annotation.as_deref(), Some("npc:1"));
+    }
+
+    #[test]
+    fn pending_search_focus_centers_and_selects_gathering_and_annotation_targets() {
+        use crate::view_model::{
+            AnnotationSchemeMapView, AnnotationSchemeView, GatheringRecordView, OfflineMapView,
+        };
+        use cg_guide::AnnotationSchemeOrigin;
+
+        let map = cg_map::MapData {
+            width: 4,
+            height: 4,
+            ground: vec![1; 16],
+            objects: vec![0; 16],
+            flags: vec![0xC000; 16],
+        };
+        let terrain = Arc::new(cg_map::TerrainMap::classify(
+            &map,
+            &cg_map::GraphicCatalog::new(),
+        ));
+        let scene = Arc::new(MapScene {
+            revision: 1,
+            key: "library:bluecg:map/0/59500.dat".to_owned(),
+            pixels: Arc::new(cg_map::MapPixels {
+                width: 4,
+                height: 4,
+                rgba: vec![220; 4 * 4 * 4],
+            }),
+            terrain,
+            stairs: Vec::new(),
+            teleports: Vec::new(),
+            npcs: Vec::new(),
+            clues: Vec::new(),
+            gathering: Vec::new(),
+        });
+        let annotation = AnnotationView {
+            id: "annotation:target".to_owned(),
+            scheme_id: "scheme:task".to_owned(),
+            scheme_name: "任务标注".to_owned(),
+            scheme_color: [40, 120, 190],
+            kind: AnnotationKind::Npc,
+            cell: Cell::new(3, 1),
+            name: "目标 NPC".to_owned(),
+            note: String::new(),
+        };
+        let selected = OfflineMapView {
+            id: "bluecg:map/0/59500.dat".to_owned(),
+            map_key: r"map\0\59500.dat".to_owned(),
+            name: "测试地图".to_owned(),
+            category: "城镇".to_owned(),
+            scene,
+            gathering_records: vec![GatheringRecordView {
+                key: "gather:target".to_owned(),
+                item_id: "mining:target".to_owned(),
+                name: "目标矿点".to_owned(),
+                level: 4,
+                cell: Some(Cell::new(1, 2)),
+                precision: CoordinatePrecision::Exact,
+                origin: cg_guide::MarkerOrigin::BuiltIn,
+                place: "测试地图".to_owned(),
+                note: String::new(),
+                color: [180, 120, 40],
+                icon_key: None,
+                icon_path: None,
+            }],
+            annotations: Vec::new(),
+            routes: Vec::new(),
+            all_annotations: vec![annotation],
+        };
+        let mut view = ViewModel::default();
+        view.library.selected = Some(selected.clone());
+        view.library.selected_annotation_scheme = "personal".to_owned();
+        view.library.annotation_schemes = vec![AnnotationSchemeView {
+            id: "scheme:task".to_owned(),
+            name: "任务标注".to_owned(),
+            origin: AnnotationSchemeOrigin::Local,
+            active: false,
+            total_count: 1,
+            total_routes: 0,
+            map_count: 1,
+            current_map_count: 1,
+            current_map_routes: 0,
+            maps: vec![AnnotationSchemeMapView {
+                map_key: r"map\0\59500.dat".to_owned(),
+                map_id: Some("bluecg:map/0/59500.dat".to_owned()),
+                name: "测试地图".to_owned(),
+                marker_count: 1,
+                route_count: 0,
+                active: false,
+                is_current_map: true,
+            }],
+            color: [40, 120, 190],
+        }];
+        let mut ui = MapLibraryUi {
+            pending_search_focus: Some(PendingSearchFocus {
+                map_id: selected.id.clone(),
+                target: LibrarySearchTarget::GatheringRecord("gather:target".to_owned()),
+            }),
+            ..MapLibraryUi::default()
+        };
+        let mut actions = Vec::new();
+        assert!(ui.apply_pending_search_focus(&selected, &view, &mut actions));
+        assert_eq!(ui.selected_marker.as_deref(), Some("gather:target"));
+        assert_eq!(ui.zoom, 2.0);
+        assert_eq!(ui.center, pos2(1.5, 2.5));
+        assert!(actions.is_empty());
+
+        ui.zoom = 1.0;
+        ui.center = pos2(2.0, 2.0);
+        ui.selected_marker = None;
+        ui.pending_search_focus = Some(PendingSearchFocus {
+            map_id: selected.id.clone(),
+            target: LibrarySearchTarget::Annotation("annotation:target".to_owned()),
+        });
+        assert!(ui.apply_pending_search_focus(&selected, &view, &mut actions));
+        assert_eq!(ui.selected_annotation.as_deref(), Some("annotation:target"));
+        assert_eq!(ui.zoom, 2.0);
+        assert_eq!(ui.center, pos2(3.5, 1.5));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            UiAction::SelectAnnotationScheme(id) if id == "scheme:task"
+        )));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            UiAction::SetAnnotationSchemeActive { scheme_id, active: true }
+                if scheme_id == "scheme:task"
+        )));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            UiAction::SetAnnotationMapActive { scheme_id, map_key, active: true }
+                if scheme_id == "scheme:task" && map_key == r"map\0\59500.dat"
+        )));
+        assert!(ui.pending_search_focus.is_none());
     }
 
     #[test]

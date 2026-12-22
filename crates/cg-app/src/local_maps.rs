@@ -17,7 +17,7 @@ use cg_map::{GraphicCatalogCache, MapPixels};
 use cg_ui::view_model::{
     AnnotationSchemeMapView, AnnotationSchemeView, AnnotationView, GatheringItemView,
     GatheringLocationView, GatheringPointView, GatheringRecordView, GatheringView, LibraryMapView,
-    MapRouteView, MapScene, OfflineMapView, StairPoint,
+    LibrarySearchTarget, MapRouteView, MapScene, OfflineMapView, StairPoint,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -1152,6 +1152,7 @@ impl GuideState {
         let gathering_counts = self.library.counts_by_map(self.library_gathering_filter);
         let mut entries: Vec<&MapEntry> = self.catalog.search(&self.library_query);
         let mut annotation_matches: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        let mut search_targets: BTreeMap<&str, LibrarySearchTarget> = BTreeMap::new();
         let query = self.library_query.trim().to_lowercase();
         let folded_query = game_text(&query, ChineseScript::Simplified).to_lowercase();
         if !query.is_empty() {
@@ -1182,6 +1183,23 @@ impl GuideState {
                         if let Some(entry) = self.catalog.entry(&location.map_id) {
                             if !entries.iter().any(|existing| existing.id == entry.id) {
                                 entries.push(entry);
+                            }
+                            let replace_target = match search_targets.get(entry.id.as_str()) {
+                                None => true,
+                                Some(LibrarySearchTarget::GatheringRecord(existing)) => {
+                                    self.library
+                                        .location(existing)
+                                        .and_then(|existing_location| existing_location.cell())
+                                        .is_none()
+                                        && location.cell().is_some()
+                                }
+                                Some(LibrarySearchTarget::Annotation(_)) => false,
+                            };
+                            if replace_target {
+                                search_targets.insert(
+                                    entry.id.as_str(),
+                                    LibrarySearchTarget::GatheringRecord(location.id.clone()),
+                                );
                             }
                         }
                     }
@@ -1227,6 +1245,9 @@ impl GuideState {
                 if !entries.iter().any(|existing| existing.id == entry.id) {
                     entries.push(entry);
                 }
+                search_targets
+                    .entry(entry.id.as_str())
+                    .or_insert_with(|| LibrarySearchTarget::Annotation(annotation.id.clone()));
                 let names = annotation_matches.entry(entry.id.as_str()).or_default();
                 if !names.iter().any(|existing| existing == &annotation.name) {
                     names.push(annotation.name.clone());
@@ -1249,6 +1270,7 @@ impl GuideState {
                         .get(entry.id.as_str())
                         .cloned()
                         .unwrap_or_default(),
+                    search_targets.get(entry.id.as_str()).cloned(),
                     script,
                 )
             })
@@ -1537,6 +1559,7 @@ fn map_result(
     data_dir: &Path,
     gathering: (usize, usize, usize),
     annotation_matches: Vec<String>,
+    search_target: Option<LibrarySearchTarget>,
     script: ChineseScript,
 ) -> LibraryMapView {
     let relative_path = entry.binding_for_profile("bluecg").unwrap_or("").to_owned();
@@ -1555,6 +1578,7 @@ fn map_result(
         gathering_pins,
         gathering_ranges,
         annotation_matches,
+        search_target,
     }
 }
 
@@ -1609,6 +1633,7 @@ fn gathering_point_from_record(record: &GatheringRecordView) -> Option<Gathering
         cell: record.cell?,
         precision: record.precision,
         origin: record.origin,
+        place: record.place.clone(),
         note: record.note.clone(),
         color: record.color,
         icon_key: record.icon_key.clone(),
@@ -1835,6 +1860,11 @@ mod tests {
             .iter()
             .any(|entry| entry.name == "维诺亚洞穴 地下1楼"));
         assert!(!results.iter().any(|entry| entry.name == "盖雷布伦森林"));
+        let target = results
+            .iter()
+            .find_map(|entry| entry.search_target.as_ref())
+            .expect("a gathering-result map must carry its focus target");
+        assert!(matches!(target, LibrarySearchTarget::GatheringRecord(id) if !id.is_empty()));
     }
 
     #[test]
@@ -2226,6 +2256,10 @@ mod tests {
             .annotation_matches
             .iter()
             .any(|name| name == "雨夜神秘商人"));
+        assert!(matches!(
+            forest.search_target.as_ref(),
+            Some(LibrarySearchTarget::Annotation(id)) if id.starts_with("annotation:100:")
+        ));
     }
 
     #[test]

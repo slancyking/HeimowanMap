@@ -2,14 +2,15 @@
 
 use crate::icon_cache::GatheringIconCache;
 use crate::map_view::{
-    annotation_color, annotation_glyph, annotation_kind_label, annotation_screen_centers,
-    paint_annotation_marker, paint_saved_route, route_style_color, MapLibraryUi,
+    annotation_color, annotation_glyph, annotation_kind_label, gathering_tooltip_text,
+    overlapping_marker_centers, paint_annotation_marker, paint_saved_route, route_style_color,
+    MapLibraryUi,
 };
 use crate::task_panel::TaskPanelUi;
 use crate::theme::Theme;
 use crate::view_model::{
-    direction_arrow, ConnectionStatus, GatheringAreaView, GatheringItemView, GatheringLocationView,
-    GatheringPointView, MapScene, StairPoint, UiAction, ViewModel,
+    direction_arrow, map_file_name, ConnectionStatus, GatheringAreaView, GatheringItemView,
+    GatheringLocationView, GatheringPointView, MapScene, StairPoint, UiAction, ViewModel,
 };
 use cg_clues::parse_coordinate;
 use cg_core::chinese::{ui_text, ChineseScript};
@@ -23,13 +24,12 @@ use eframe::egui::{
     RichText, Sense, Shape, Stroke, TextureHandle, TextureOptions, Vec2,
 };
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [640.0, 500.0];
 pub const MIN_WINDOW_SIZE: [f32; 2] = [520.0, 360.0];
 pub const WINDOW_LAYOUT_VERSION: u8 = 1;
 
-const COMPACT_BREAKPOINT: f32 = 1040.0;
 const COMPACT_DRAWER_MIN_WIDTH: f32 = 200.0;
 const COMPACT_DRAWER_MAX_WIDTH: f32 = 256.0;
 const WINDOW_PICKER_CHROME_HEIGHT: f32 = 104.0;
@@ -41,14 +41,118 @@ const GATHERING_SOURCE_FORUM_URL: &str =
 const GATHERING_SOURCE_WIKI_URL: &str =
     "https://wiki.biligame.com/bluecg/%E7%8B%A9%E7%8C%8E%E8%B0%83%E6%9F%A5";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GamePeriod {
+    Dawn,
+    Day,
+    Dusk,
+    Night,
+}
+
+impl GamePeriod {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Dawn => "清晨",
+            Self::Day => "白天",
+            Self::Dusk => "黄昏",
+            Self::Night => "夜晚",
+        }
+    }
+
+    const fn next(self) -> Self {
+        match self {
+            Self::Dawn => Self::Day,
+            Self::Day => Self::Dusk,
+            Self::Dusk => Self::Night,
+            Self::Night => Self::Dawn,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GameTimeInfo {
+    period: GamePeriod,
+    remaining_seconds: u32,
+    next_period: GamePeriod,
+    next_transition_minute: u32,
+}
+
+impl GameTimeInfo {
+    fn next_transition_label(self) -> String {
+        format!(
+            "{:02}:{:02}",
+            self.next_transition_minute / 60,
+            self.next_transition_minute % 60
+        )
+    }
+
+    fn display_label(self) -> String {
+        format!(
+            "{} · 剩余 {}分{}秒",
+            self.period.label(),
+            self.remaining_seconds / 60,
+            self.remaining_seconds % 60
+        )
+    }
+}
+
+fn game_time_at_unix(unix_seconds: u64) -> GameTimeInfo {
+    const UTC8_OFFSET_SECONDS: u64 = 8 * 60 * 60;
+    const CYCLE_SECONDS: u64 = 2 * 60 * 60;
+    let utc8_second_of_day = unix_seconds
+        .wrapping_add(UTC8_OFFSET_SECONDS)
+        .rem_euclid(24 * 60 * 60);
+    let cycle = utc8_second_of_day % CYCLE_SECONDS;
+    let (period, remaining_seconds) = if cycle < 2 * 60 {
+        (GamePeriod::Dawn, 2 * 60 - cycle)
+    } else if cycle < 47 * 60 {
+        (GamePeriod::Day, 47 * 60 - cycle)
+    } else if cycle < 62 * 60 {
+        (GamePeriod::Dusk, 62 * 60 - cycle)
+    } else if cycle < 107 * 60 {
+        (GamePeriod::Night, 107 * 60 - cycle)
+    } else {
+        // The final Dawn segment crosses the even-hour cycle boundary.
+        (GamePeriod::Dawn, CYCLE_SECONDS + 2 * 60 - cycle)
+    };
+    let next_second_of_day = (utc8_second_of_day + remaining_seconds).rem_euclid(24 * 60 * 60);
+    GameTimeInfo {
+        period,
+        remaining_seconds: remaining_seconds as u32,
+        next_period: period.next(),
+        next_transition_minute: (next_second_of_day / 60) as u32,
+    }
+}
+
+fn current_game_time() -> GameTimeInfo {
+    let unix_seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    game_time_at_unix(unix_seconds)
+}
+
+fn game_period_color(period: GamePeriod, theme: &Theme) -> Color32 {
+    match (period, theme.dark) {
+        (GamePeriod::Dawn, false) => Color32::from_rgb(35, 125, 139),
+        (GamePeriod::Dawn, true) => Color32::from_rgb(111, 202, 211),
+        (GamePeriod::Day, false) => Color32::from_rgb(164, 108, 0),
+        (GamePeriod::Day, true) => Color32::from_rgb(247, 203, 92),
+        (GamePeriod::Dusk, false) => Color32::from_rgb(186, 84, 36),
+        (GamePeriod::Dusk, true) => Color32::from_rgb(244, 146, 91),
+        (GamePeriod::Night, false) => Color32::from_rgb(76, 88, 171),
+        (GamePeriod::Night, true) => Color32::from_rgb(158, 173, 246),
+    }
+}
+
 const GUIDE_SECTIONS: [(&str, &str); 8] = [
     (
         "快速开始",
-        "1. 打开右上角“设置”，点击“选择文件夹…”，手动选择包含 bluecg.exe 和 map 文件夹的 BlueCG 根目录。\n2. 在顶部“游戏窗口”下拉框中选择要读取的角色，再点击“开始读取”。程序只读运行中的地图与实体数据，不会操作角色。\n3. 首次进入地图时显示角色周围区域，走过后会补全已探明区域。窄窗口可在地图底部使用坐标、NPC、跟随、楼梯提示和图例快捷入口。\n4. 不启动游戏也可以打开“地图库”查看固定地图。设置、标记方案、任务攻略、地图缓存和日志都保存在程序所在目录。",
+        "1. 打开右上角“设置”，点击“选择文件夹…”，手动选择包含 bluecg.exe 和 map 文件夹的 BlueCG 根目录。\n2. 在顶部“游戏窗口”下拉框中选择要读取的角色，再点击“开始读取”。程序只读运行中的地图与实体数据，不会操作角色。\n3. 首次进入地图时显示角色周围区域，走过后会补全已探明区域。所有窗口尺寸都使用紧凑布局，可在地图底部使用坐标、NPC、跟随、楼梯提示和图例快捷入口。底栏依次显示地图文件名、角色位置和水蓝魔力时段倒计时。\n4. 不启动游戏也可以打开“地图库”查看固定地图。设置、标记方案、任务攻略、地图缓存和日志都保存在程序所在目录。",
     ),
     (
         "导航与提示",
-        "• 双击地图目标格；或单击楼梯、出口、传送点、NPC、道具坐标和玩家标注即可导航。\n• 按 Ctrl+Q 打开“坐标定位”，支持 123 123、123,123、全角数字，也能直接粘贴“NPC(561,387)”这类攻略片段。按 Esc 取消导航。\n• 优先在已探明通路中选择实际距离最近的路线；只有不存在完整已探明路线时才穿越未知区域，整条显示为红色虚线。\n• 开启“楼梯方向提示”后，靠近楼梯、洞口、传送石或传送点会显示方向、剩余格数和高亮圈；点击提示条可直接导航。",
+        "• 双击地图目标格；或单击楼梯、出口、传送点、NPC、精确采集坐标、道具坐标和玩家标注即可导航。\n• 按 Ctrl+Q 打开“坐标定位”，支持 123 123、123,123、全角数字，也能直接粘贴“NPC(561,387)”这类攻略片段。按 Esc 取消导航。\n• 优先在已探明通路中选择实际距离最近的路线；只有不存在完整已探明路线时才穿越未知区域，整条显示为红色虚线。\n• 开启“楼梯方向提示”后，靠近楼梯、洞口、传送石或传送点会显示方向、剩余格数和高亮圈；点击提示条可直接导航。",
     ),
     (
         "地图库与地图包",
@@ -130,6 +234,13 @@ struct NearbyGuidance {
     arrow: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HoveredMarkerKind {
+    Standard,
+    Annotation,
+    Gathering,
+}
+
 struct HoveredMapMarker {
     key: String,
     cell: Cell,
@@ -137,6 +248,24 @@ struct HoveredMapMarker {
     radius: f32,
     priority: u8,
     tooltip: Option<String>,
+    kind: HoveredMarkerKind,
+    navigates_on_click: bool,
+}
+
+impl HoveredMapMarker {
+    fn click_action(&self) -> UiAction {
+        match self.kind {
+            HoveredMarkerKind::Gathering => UiAction::NavigateGathering {
+                location_id: self.key.clone(),
+            },
+            HoveredMarkerKind::Standard | HoveredMarkerKind::Annotation => {
+                UiAction::NavigateMarker {
+                    key: self.key.clone(),
+                    cell: self.cell,
+                }
+            }
+        }
+    }
 }
 
 impl NearbyGuidance {
@@ -222,6 +351,17 @@ impl Default for MapperUi {
 impl MapperUi {
     fn t(&self, text: &str) -> String {
         ui_text(text, self.script)
+    }
+
+    fn game_time_tooltip(&self, info: GameTimeInfo) -> String {
+        self.t(&format!(
+            "水蓝魔力时间（UTC+8，按本机现实时间换算）\n当前：{}\n剩余：{}分{}秒\n下一次：{} 转为{}",
+            info.period.label(),
+            info.remaining_seconds / 60,
+            info.remaining_seconds % 60,
+            info.next_transition_label(),
+            info.next_period.label()
+        ))
     }
 
     pub fn install_fonts(ctx: &egui::Context) {
@@ -621,6 +761,7 @@ impl MapperUi {
                     }
                     let window_button = window_button
                         .on_hover_text(self.window_selector_hover(view, &selected_text));
+                    paint_dropdown_arrow(ui, window_button.rect, !view.detection_running, theme);
                     if view.detection_running {
                         self.window_picker_open = false;
                     } else if self.window_picker_open {
@@ -835,6 +976,7 @@ impl MapperUi {
             }
             let window_button =
                 window_button.on_hover_text(self.window_selector_hover(view, &selected_text));
+            paint_dropdown_arrow(ui, window_button.rect, !view.detection_running, theme);
             if view.detection_running {
                 self.window_picker_open = false;
             } else if self.window_picker_open {
@@ -868,7 +1010,7 @@ impl MapperUi {
                 self.t("停止后可切换")
             )
         } else {
-            format!("{}：{selected_text}  ▾", self.t("游戏窗口"))
+            format!("{}：{selected_text}    ", self.t("游戏窗口"))
         }
     }
 
@@ -1975,8 +2117,18 @@ impl MapperUi {
                 let to_screen = |cell: Cell| {
                     to_screen_world(cell.east as f32 + 0.5, cell.south as f32 + 0.5)
                 };
-                let mut hover_markers =
-                    Vec::with_capacity(scene.stairs.len() + scene.teleports.len() + scene.npcs.len());
+                let marker_centers = overlapping_marker_centers(
+                    &scene.gathering,
+                    &view.live_annotations,
+                    to_screen,
+                );
+                let mut hover_markers = Vec::with_capacity(
+                    scene.stairs.len()
+                        + scene.teleports.len()
+                        + scene.npcs.len()
+                        + scene.gathering.len()
+                        + view.live_annotations.len(),
+                );
                 for point in &scene.stairs {
                     let name = self.t(marker_name(point.kind));
                     hover_markers.push(HoveredMapMarker {
@@ -1989,6 +2141,8 @@ impl MapperUi {
                             "{name} · 东 {}, 南 {}",
                             point.cell.east, point.cell.south
                         )),
+                        kind: HoveredMarkerKind::Standard,
+                        navigates_on_click: true,
                     });
                 }
                 for teleport in &scene.teleports {
@@ -2004,6 +2158,8 @@ impl MapperUi {
                             teleport.anchor.east,
                             teleport.anchor.south
                         )),
+                        kind: HoveredMarkerKind::Standard,
+                        navigates_on_click: true,
                     });
                 }
                 if view.npc_visible {
@@ -2018,6 +2174,8 @@ impl MapperUi {
                                 "NPC · {} · 东 {}, 南 {}",
                                 npc.name, npc.cell.east, npc.cell.south
                             )),
+                            kind: HoveredMarkerKind::Standard,
+                            navigates_on_click: true,
                         });
                     }
                 }
@@ -2035,22 +2193,56 @@ impl MapperUi {
                             clue.cell.east,
                             clue.cell.south
                         )),
+                        kind: HoveredMarkerKind::Standard,
+                        navigates_on_click: true,
                     });
                 }
-                let annotation_centers =
-                    annotation_screen_centers(&view.live_annotations, to_screen);
+                for (index, point) in scene.gathering.iter().enumerate() {
+                    let position = marker_centers.gathering[index];
+                    hover_markers.push(HoveredMapMarker {
+                        key: point.key.clone(),
+                        cell: point.cell,
+                        position,
+                        radius: 16.0,
+                        priority: 25,
+                        tooltip: Some(gathering_tooltip_text(point, self.script)),
+                        kind: HoveredMarkerKind::Gathering,
+                        navigates_on_click: point.precision == CoordinatePrecision::Exact,
+                    });
+                }
                 for (annotation, position) in view
                     .live_annotations
                     .iter()
-                    .zip(&annotation_centers)
+                    .zip(&marker_centers.annotations)
                 {
+                    let kind = annotation_kind_label(annotation.kind, self.script);
+                    let tooltip = if annotation.note.is_empty() {
+                        format!(
+                            "{kind} · {}\n方案：{}\n东 {}, 南 {}\n备注：无",
+                            annotation.name,
+                            annotation.scheme_name,
+                            annotation.cell.east,
+                            annotation.cell.south
+                        )
+                    } else {
+                        format!(
+                            "{kind} · {}\n方案：{}\n东 {}, 南 {}\n备注：{}",
+                            annotation.name,
+                            annotation.scheme_name,
+                            annotation.cell.east,
+                            annotation.cell.south,
+                            annotation.note
+                        )
+                    };
                     hover_markers.push(HoveredMapMarker {
                         key: annotation.id.clone(),
                         cell: annotation.cell,
                         position: *position,
                         radius: 18.0,
                         priority: 50,
-                        tooltip: None,
+                        tooltip: Some(tooltip),
+                        kind: HoveredMarkerKind::Annotation,
+                        navigates_on_click: true,
                     });
                 }
                 let hovered_marker = response
@@ -2065,10 +2257,7 @@ impl MapperUi {
                 if let Some(marker) = hovered_marker {
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                     if response.clicked() && !response.double_clicked() {
-                        actions.push(UiAction::NavigateMarker {
-                            key: marker.key.clone(),
-                            cell: marker.cell,
-                        });
+                        actions.push(marker.click_action());
                     }
                 } else if response.double_clicked() && !pointer_on_map_chrome {
                     if let Some(cell) = self.hover_cell {
@@ -2118,17 +2307,7 @@ impl MapperUi {
                     painter.circle_filled(center, 5.5, theme.teleport);
                 }
                 for (index, point) in scene.gathering.iter().enumerate() {
-                    let mut center = to_screen(point.cell);
-                    let overlap = scene
-                        .gathering
-                        .iter()
-                        .take(index)
-                        .filter(|other| other.cell == point.cell)
-                        .count();
-                    if overlap > 0 {
-                        let direction = if overlap.is_multiple_of(2) { 1.0 } else { -1.0 };
-                        center += vec2(direction * 8.0 * overlap.div_ceil(2) as f32, -7.0);
-                    }
+                    let center = marker_centers.gathering[index];
                     let icon_texture = point.icon_path.as_deref().and_then(|path| {
                         self.gathering_icons
                             .texture(&ctx, path)
@@ -2146,7 +2325,7 @@ impl MapperUi {
                 for (annotation, center) in view
                     .live_annotations
                     .iter()
-                    .zip(&annotation_centers)
+                    .zip(&marker_centers.annotations)
                 {
                     paint_annotation_marker(
                         &painter,
@@ -2263,56 +2442,18 @@ impl MapperUi {
                     );
                 }
                 if let (Some(cursor), Some(cell)) = (response.hover_pos(), self.hover_cell) {
-                    let hover_radius = 14.0_f32.max(10.0 + self.zoom * 2.0);
-                    let hovering_annotation = view
-                        .live_annotations
-                        .iter()
-                        .zip(&annotation_centers)
-                        .find(|(_, center)| center.distance(cursor) <= 18.0)
-                        .map(|(annotation, _)| annotation);
-                    let hovering_gathering = scene
-                        .gathering
-                        .iter()
-                        .find(|point| to_screen(point.cell).distance(cursor) <= hover_radius);
-                    let mut raw = if let Some(annotation) = hovering_annotation {
-                        let kind = annotation_kind_label(annotation.kind, self.script);
-                        if annotation.note.is_empty() {
-                            format!(
-                                "{kind} · {}\n方案：{}\n东 {}, 南 {}\n备注：无",
-                                annotation.name,
-                                annotation.scheme_name,
-                                annotation.cell.east,
-                                annotation.cell.south
-                            )
-                        } else {
-                            format!(
-                                "{kind} · {}\n方案：{}\n东 {}, 南 {}\n备注：{}",
-                                annotation.name,
-                                annotation.scheme_name,
-                                annotation.cell.east,
-                                annotation.cell.south,
-                                annotation.note
-                            )
-                        }
-                    } else if let Some(tooltip) =
-                        hovered_marker.and_then(|marker| marker.tooltip.as_ref())
-                    {
-                        tooltip.clone()
-                    } else {
-                        match hovering_gathering {
-                            Some(point) => format!(
-                                "{} Lv.{} · 东 {}, 南 {}",
-                                point.name, point.level, cell.east, cell.south
-                            ),
-                            None => format!("东 {}, 南 {}", cell.east, cell.south),
-                        }
-                    };
-                    if hovered_marker.is_some() {
+                    let mut raw = hovered_marker
+                        .and_then(|marker| marker.tooltip.as_ref())
+                        .cloned()
+                        .unwrap_or_else(|| format!("东 {}, 南 {}", cell.east, cell.south));
+                    if hovered_marker.is_some_and(|marker| marker.navigates_on_click) {
                         raw.push_str("\n单击导航");
                     }
                     let text = ui_text(&raw, view.chinese_script);
                     let text_color = theme.text;
-                    let tooltip_size = if hovering_annotation.is_some() {
+                    let tooltip_size = if hovered_marker
+                        .is_some_and(|marker| marker.kind == HoveredMarkerKind::Annotation)
+                    {
                         14.5
                     } else {
                         13.5
@@ -2414,6 +2555,9 @@ impl MapperUi {
         actions: &mut Vec<UiAction>,
         compact: bool,
     ) {
+        let game_time = current_game_time();
+        let game_time_color = game_period_color(game_time.period, theme);
+        let game_time_tooltip = self.game_time_tooltip(game_time);
         let root_rect = root_ui.max_rect();
         let bottom_panel = egui::Panel::bottom("bottom-status")
             .exact_size(42.0)
@@ -2433,6 +2577,12 @@ impl MapperUi {
                             )
                             .on_hover_text(error);
                         } else {
+                            if let Some(path) = &view.map_path {
+                                let file_name = map_file_name(path).unwrap_or(path.as_str());
+                                ui.label(RichText::new(file_name).strong().color(theme.accent))
+                                    .on_hover_text(path);
+                                ui.separator();
+                            }
                             let position = if let Some(player) = view.player {
                                 ui.label(self.t(&format!("角色位置 {}", format_cell(player))))
                             } else {
@@ -2441,6 +2591,13 @@ impl MapperUi {
                             if let Some(path) = &view.map_path {
                                 position.on_hover_text(path);
                             }
+                            ui.separator();
+                            ui.label(
+                                RichText::new(self.t(&game_time.display_label()))
+                                    .strong()
+                                    .color(game_time_color),
+                            )
+                            .on_hover_text(game_time_tooltip.clone());
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button(self.t("关于")).clicked() {
@@ -2461,15 +2618,24 @@ impl MapperUi {
                     return;
                 }
                 ui.horizontal(|ui| {
+                    if let Some(path) = &view.map_path {
+                        let file_name = map_file_name(path).unwrap_or(path.as_str());
+                        ui.label(RichText::new(file_name).strong().color(theme.accent))
+                            .on_hover_text(path);
+                        ui.separator();
+                    }
                     if let Some(player) = view.player {
                         ui.label(self.t(&format!("角色位置 {}", format_cell(player))));
                     } else {
                         ui.label(RichText::new(self.t("角色位置 --")).color(theme.muted));
                     }
-                    if let Some(path) = &view.map_path {
-                        ui.separator();
-                        ui.label(RichText::new(path).small().color(theme.muted));
-                    }
+                    ui.separator();
+                    ui.label(
+                        RichText::new(self.t(&game_time.display_label()))
+                            .strong()
+                            .color(game_time_color),
+                    )
+                    .on_hover_text(game_time_tooltip.clone());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(self.t("关于")).clicked() {
                             self.modal = Some(Modal::About);
@@ -2588,8 +2754,7 @@ impl MapperUi {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(self.t("坐标定位")).strong().size(16.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button("✕")
+                        if close_icon_button(ui)
                             .on_hover_text(self.t("关闭 Esc"))
                             .clicked()
                         {
@@ -2985,6 +3150,44 @@ fn theme_toggle_button(ui: &mut egui::Ui, theme: &Theme, dark_mode: bool) -> egu
     response
 }
 
+pub(crate) fn paint_dropdown_arrow(ui: &egui::Ui, rect: Rect, enabled: bool, theme: &Theme) {
+    let color = if enabled {
+        theme.muted
+    } else {
+        theme.muted.gamma_multiply(0.45)
+    };
+    let center = pos2(rect.right() - 15.0, rect.center().y);
+    let stroke = Stroke::new(1.7, color);
+    let painter = ui.painter();
+    painter.line_segment([center + vec2(-4.0, -2.0), center + vec2(0.0, 2.0)], stroke);
+    painter.line_segment([center + vec2(0.0, 2.0), center + vec2(4.0, -2.0)], stroke);
+}
+
+fn close_icon_button(ui: &mut egui::Ui) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    let visuals = ui.visuals();
+    let background = if response.is_pointer_button_down_on() {
+        visuals.widgets.active.bg_fill
+    } else if response.hovered() {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, 5.0, background);
+    let center = rect.center();
+    let color = if response.hovered() {
+        visuals.widgets.hovered.fg_stroke.color
+    } else {
+        visuals.widgets.inactive.fg_stroke.color
+    };
+    let stroke = Stroke::new(1.6, color);
+    ui.painter()
+        .line_segment([center + vec2(-4.0, -4.0), center + vec2(4.0, 4.0)], stroke);
+    ui.painter()
+        .line_segment([center + vec2(4.0, -4.0), center + vec2(-4.0, 4.0)], stroke);
+    response
+}
+
 fn tab_button(ui: &mut egui::Ui, current: &mut RightTab, value: RightTab, text: &str) {
     if ui.selectable_label(*current == value, text).clicked() {
         *current = value;
@@ -3358,8 +3561,8 @@ fn is_valid_game_directory(directory: &str) -> bool {
         && path.join("map").is_dir()
 }
 
-fn is_compact_layout(width: f32) -> bool {
-    width < COMPACT_BREAKPOINT
+fn is_compact_layout(_width: f32) -> bool {
+    true
 }
 
 fn compact_drawer_width(width: f32) -> f32 {
@@ -3606,10 +3809,13 @@ mod tests {
     }
 
     #[test]
-    fn compact_layout_keeps_a_usable_map_and_bounded_drawer() {
-        assert!(is_compact_layout(DEFAULT_WINDOW_SIZE[0]));
-        assert!(is_compact_layout(900.0));
-        assert!(!is_compact_layout(COMPACT_BREAKPOINT));
+    fn every_window_width_uses_the_compact_layout() {
+        for width in [520.0, DEFAULT_WINDOW_SIZE[0], 900.0, 1040.0, 1440.0, 2560.0] {
+            assert!(
+                is_compact_layout(width),
+                "width {width} must keep the compact layout"
+            );
+        }
 
         let drawer = compact_drawer_width(DEFAULT_WINDOW_SIZE[0]);
         let map_width = DEFAULT_WINDOW_SIZE[0] - drawer;
@@ -3694,13 +3900,14 @@ mod tests {
         assert_eq!(selected, "露比 I · 小黑-A");
         assert!(normal.contains(&mapper.t("游戏窗口")));
         assert!(normal.contains(&selected));
-        assert!(normal.contains('▾'));
+        assert!(normal.ends_with("    "));
+        assert!(!normal.contains('▾'));
 
         view.detection_running = true;
         let locked = mapper.window_selector_text(&view, &selected);
         assert!(locked.contains(&mapper.t("游戏窗口")));
         assert!(locked.contains(&mapper.t("停止后可切换")));
-        assert!(!locked.contains('▾'));
+        assert!(!locked.ends_with("    "));
         assert!(mapper
             .window_selector_hover(&view, &selected)
             .contains(&mapper.t("停止读取后可切换")));
@@ -4037,6 +4244,8 @@ mod tests {
                 radius: 12.0,
                 priority: 10,
                 tooltip: None,
+                kind: HoveredMarkerKind::Standard,
+                navigates_on_click: true,
             },
             HoveredMapMarker {
                 key: "npc:10:10".to_owned(),
@@ -4045,6 +4254,8 @@ mod tests {
                 radius: 14.0,
                 priority: 30,
                 tooltip: None,
+                kind: HoveredMarkerKind::Standard,
+                navigates_on_click: true,
             },
         ];
 
@@ -4053,6 +4264,90 @@ mod tests {
             Some("npc:10:10")
         );
         assert!(hovered_marker_at(pos2(130.0, 100.0), &markers).is_none());
+    }
+
+    #[test]
+    fn map_hover_click_routes_gatherings_and_user_annotations_to_navigation() {
+        let gathering = HoveredMapMarker {
+            key: "mining:gold:location".to_owned(),
+            cell: Cell::new(10, 12),
+            position: pos2(100.0, 120.0),
+            radius: 16.0,
+            priority: 25,
+            tooltip: Some("采集物".to_owned()),
+            kind: HoveredMarkerKind::Gathering,
+            navigates_on_click: true,
+        };
+        assert!(matches!(
+            gathering.click_action(),
+            UiAction::NavigateGathering { location_id } if location_id == "mining:gold:location"
+        ));
+
+        let annotation = HoveredMapMarker {
+            key: "annotation:task-npc".to_owned(),
+            cell: Cell::new(20, 21),
+            position: pos2(200.0, 210.0),
+            radius: 18.0,
+            priority: 50,
+            tooltip: Some("NPC 标注".to_owned()),
+            kind: HoveredMarkerKind::Annotation,
+            navigates_on_click: true,
+        };
+        assert!(matches!(
+            annotation.click_action(),
+            UiAction::NavigateMarker { key, cell }
+                if key == "annotation:task-npc" && cell == Cell::new(20, 21)
+        ));
+    }
+
+    #[test]
+    fn bluecg_game_clock_uses_the_utc8_period_boundaries() {
+        let at_utc8 = |hour: u64, minute: u64, second: u64| {
+            let local_seconds = hour * 3600 + minute * 60 + second;
+            game_time_at_unix((local_seconds + 86_400 - 8 * 3600) % 86_400)
+        };
+
+        let cases = [
+            (0, 0, 0, GamePeriod::Dawn, 120, GamePeriod::Day, 2),
+            (0, 1, 59, GamePeriod::Dawn, 1, GamePeriod::Day, 2),
+            (0, 2, 0, GamePeriod::Day, 2700, GamePeriod::Dusk, 47),
+            (0, 46, 59, GamePeriod::Day, 1, GamePeriod::Dusk, 47),
+            (0, 47, 0, GamePeriod::Dusk, 900, GamePeriod::Night, 62),
+            (1, 1, 59, GamePeriod::Dusk, 1, GamePeriod::Night, 62),
+            (1, 2, 0, GamePeriod::Night, 2700, GamePeriod::Dawn, 107),
+            (1, 46, 59, GamePeriod::Night, 1, GamePeriod::Dawn, 107),
+            (1, 47, 0, GamePeriod::Dawn, 900, GamePeriod::Day, 122),
+            (1, 59, 59, GamePeriod::Dawn, 121, GamePeriod::Day, 122),
+            (2, 0, 0, GamePeriod::Dawn, 120, GamePeriod::Day, 122),
+            (23, 47, 0, GamePeriod::Dawn, 900, GamePeriod::Day, 2),
+        ];
+
+        for (hour, minute, second, period, remaining, next, transition) in cases {
+            let info = at_utc8(hour, minute, second);
+            assert_eq!(
+                (
+                    info.period,
+                    info.remaining_seconds,
+                    info.next_period,
+                    info.next_transition_minute
+                ),
+                (period, remaining, next, transition),
+                "UTC+8 {hour:02}:{minute:02}:{second:02}"
+            );
+        }
+    }
+
+    #[test]
+    fn game_clock_labels_show_remaining_duration_and_next_change() {
+        let local_seconds = 18 * 3600 + 52 * 60 + 28;
+        let info = game_time_at_unix((local_seconds + 86_400 - 8 * 3600) % 86_400);
+
+        assert_eq!(info.period, GamePeriod::Dusk);
+        assert_eq!(info.next_period, GamePeriod::Night);
+        assert_eq!(info.next_transition_label(), "19:02");
+        assert_eq!(info.display_label(), "黄昏 · 剩余 9分32秒");
+        let whole_minute = game_time_at_unix(((18 * 60 + 52) - 8 * 60) * 60);
+        assert_eq!(whole_minute.display_label(), "黄昏 · 剩余 10分0秒");
     }
 
     #[test]

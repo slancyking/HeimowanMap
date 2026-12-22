@@ -2249,6 +2249,25 @@ mod tests {
     }
 
     #[test]
+    fn single_clicking_a_user_annotation_starts_navigation() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+
+        controller.apply(UiAction::NavigateMarker {
+            key: "annotation:task-npc".to_owned(),
+            cell: Cell::new(2, 2),
+        });
+
+        assert_eq!(controller.tracker.target(), Some(Cell::new(2, 2)));
+        assert_eq!(controller.selected_cell, Some(Cell::new(2, 2)));
+        assert_eq!(
+            controller.tracker.selected_item(),
+            Some("annotation:task-npc")
+        );
+        assert!(controller.route.is_some());
+    }
+
+    #[test]
     fn double_click_navigation_clears_the_list_selection() {
         let temp = TempDir::new().unwrap();
         let mut controller = controller_with_map(&temp);
