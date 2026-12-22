@@ -1,4 +1,4 @@
-name: Gitee Connectivity Check
+name: Gitee Release Backfill
 
 on:
   push:
@@ -11,88 +11,72 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  backfill:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Check Gitee token and push permission
+        with:
+          fetch-depth: 0
+      - name: Backfill Gitee mirror and v0.2.22 release
         shell: pwsh
         env:
           GITEE_OWNER: ${{ secrets.GITEE_OWNER }}
           GITEE_REPO: ${{ secrets.GITEE_REPO }}
           GITEE_ACCESS_TOKEN: ${{ secrets.GITEE_ACCESS_TOKEN }}
         run: |
-          function Get-ErrorDetail($record) {
-            $status = $record.Exception.Response.StatusCode.value__
-            $detail = $record.ErrorDetails.Message
-            if ([string]::IsNullOrWhiteSpace($detail)) { $detail = $record.Exception.Message }
-            return "HTTP $status : $detail"
-          }
-          function Invoke-GitAttempt([string]$Name, [string[]]$GitArgs) {
-            Write-Host "--- $Name ---"
-            $oldPreference = $ErrorActionPreference
-            $ErrorActionPreference = 'Continue'
-            $lines = @(& git @GitArgs 2>&1 | ForEach-Object { "$_" })
-            $code = $LASTEXITCODE
-            $ErrorActionPreference = $oldPreference
-            $text = $lines -join "`n"
-            foreach ($secret in $script:redactions) {
-              if (-not [string]::IsNullOrEmpty($secret)) {
-                $text = $text.Replace($secret, '<redacted>')
-              }
-            }
-            if (-not [string]::IsNullOrWhiteSpace($text)) { Write-Host $text.Trim() }
-            Write-Host "exit code: $code"
-            $script:lastAttemptText = ($text -replace "`r", '' -replace "`n", ' | ').Trim()
-            return $code
-          }
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $owner = $env:GITEE_OWNER
+          $repository = $env:GITEE_REPO
+          $token = $env:GITEE_ACCESS_TOKEN
+          $tag = 'v0.2.22'
+          $version = '0.2.22'
           try {
-            if ([string]::IsNullOrWhiteSpace($env:GITEE_ACCESS_TOKEN)) { throw "GITEE_ACCESS_TOKEN is empty" }
-            $headers = @{ Authorization = "Bearer $($env:GITEE_ACCESS_TOKEN)"; Accept = 'application/json'; 'User-Agent' = 'HeimowanMap-GitHub-Actions' }
-            $user = Invoke-RestMethod -Uri 'https://gitee.com/api/v5/user' -Headers $headers -TimeoutSec 30
-            Write-Output "Gitee token user: $($user.login)"
-            $repo = Invoke-RestMethod -Uri "https://gitee.com/api/v5/repos/$($env:GITEE_OWNER)/$($env:GITEE_REPO)" -Headers $headers -TimeoutSec 30
-            Write-Output "Gitee repository: $($repo.full_name)"
-            $credential = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($env:GITEE_OWNER):$($env:GITEE_ACCESS_TOKEN)"))
-            $escapedToken = [uri]::EscapeDataString($env:GITEE_ACCESS_TOKEN)
-            $script:redactions = @($env:GITEE_ACCESS_TOKEN, $credential, $escapedToken)
-            $env:GIT_TERMINAL_PROMPT = '0'
-            $env:GCM_INTERACTIVE = 'never'
-            $remote = "https://gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
-            $refspec = 'HEAD:refs/heads/codex-connectivity-check'
-            $passed = $false
-
-            git config --local http.https://gitee.com/.extraheader "AUTHORIZATION: basic $credential"
-            $code = Invoke-GitAttempt 'Basic header owner:token' @('-c', 'credential.helper=', 'push', '--dry-run', $remote, $refspec)
-            Write-Output "::notice title=GiteeAuth::BASIC_HEADER exit=$code $($script:lastAttemptText)"
-            git config --local --unset-all http.https://gitee.com/.extraheader
-            if ($code -eq 0) { $passed = $true }
-
-            if (-not $passed) {
-              git config --local http.https://gitee.com/.extraheader "Authorization: Bearer $($env:GITEE_ACCESS_TOKEN)"
-              $code = Invoke-GitAttempt 'Bearer header' @('-c', 'credential.helper=', 'push', '--dry-run', $remote, $refspec)
-              Write-Output "::notice title=GiteeAuth::BEARER_HEADER exit=$code $($script:lastAttemptText)"
-              git config --local --unset-all http.https://gitee.com/.extraheader
-              if ($code -eq 0) { $passed = $true }
+            if ([string]::IsNullOrWhiteSpace($owner) -or
+                [string]::IsNullOrWhiteSpace($repository) -or
+                [string]::IsNullOrWhiteSpace($token)) {
+              throw 'GITEE_OWNER, GITEE_REPO and GITEE_ACCESS_TOKEN secrets are required.'
             }
 
-            if (-not $passed) {
-              $oauthRemote = "https://oauth2:$escapedToken@gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
-              $code = Invoke-GitAttempt 'URL oauth2:token' @('-c', 'credential.helper=', 'push', '--dry-run', $oauthRemote, $refspec)
-              Write-Output "::notice title=GiteeAuth::OAUTH2_URL exit=$code $($script:lastAttemptText)"
-              if ($code -eq 0) { $passed = $true }
-            }
+            $escapedToken = [uri]::EscapeDataString($token)
+            $remote = "https://oauth2:$escapedToken@gitee.com/$owner/$repository.git"
 
-            if (-not $passed) {
-              $userRemote = "https://$($env:GITEE_OWNER):$escapedToken@gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
-              $code = Invoke-GitAttempt 'URL owner:token' @('-c', 'credential.helper=', 'push', '--dry-run', $userRemote, $refspec)
-              Write-Output "::notice title=GiteeAuth::USER_URL exit=$code $($script:lastAttemptText)"
-              if ($code -eq 0) { $passed = $true }
-            }
+            git fetch --no-tags origin main
+            if ($LASTEXITCODE -ne 0) { throw "git fetch origin main failed with exit code $LASTEXITCODE" }
+            git push $remote 'FETCH_HEAD:refs/heads/main'
+            if ($LASTEXITCODE -ne 0) { throw "git push to Gitee main failed with exit code $LASTEXITCODE" }
 
-            if (-not $passed) { throw 'All Gitee git push authentication methods failed' }
-            Write-Output 'Gitee git push dry-run succeeded'
+            git fetch --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
+            if ($LASTEXITCODE -ne 0) { throw "git fetch tag $tag failed with exit code $LASTEXITCODE" }
+            git push $remote "refs/tags/${tag}:refs/tags/${tag}"
+            if ($LASTEXITCODE -ne 0) { throw "git push tag $tag to Gitee failed with exit code $LASTEXITCODE" }
+            Write-Output "Synced main and $tag to Gitee."
+
+            $asset = "heimowan-map-$version-win-x64.zip"
+            New-Item -ItemType Directory -Force -Path dist | Out-Null
+            $downloadBase = "https://github.com/slancyking/HeimowanMap/releases/download/$tag"
+            Invoke-WebRequest -Uri "$downloadBase/$asset" -OutFile "dist/$asset" -TimeoutSec 300
+            Invoke-WebRequest -Uri "$downloadBase/$asset.sha256" -OutFile "dist/$asset.sha256" -TimeoutSec 60
+
+            $checksumLine = (Get-Content -Raw -LiteralPath "dist/$asset.sha256").Trim()
+            $expectedHash = ($checksumLine -split '\s+')[0].ToLowerInvariant()
+            $actualHash = (Get-FileHash -LiteralPath "dist/$asset" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -ne $expectedHash) {
+              throw "Downloaded GitHub asset hash mismatch: expected $expectedHash, got $actualHash"
+            }
+            Write-Output "Verified GitHub asset SHA-256: $actualHash"
+
+            & ./packaging/publish-gitee.ps1 `
+              -Owner $owner `
+              -Repository $repository `
+              -Token $token `
+              -Tag $tag `
+              -DistDir dist
+            if (-not $?) { throw 'publish-gitee.ps1 failed.' }
+            Write-Output "Gitee backfill completed for $tag."
           } catch {
-            Write-Output "::error::$(Get-ErrorDetail $_)"
+            $detail = $_.Exception.Message
+            if (-not [string]::IsNullOrEmpty($token)) { $detail = $detail.Replace($token, '<redacted>') }
+            Write-Output "::error::$detail"
             throw
           }

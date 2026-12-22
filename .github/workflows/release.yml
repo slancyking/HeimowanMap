@@ -14,6 +14,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - name: Verify release tag matches Cargo version
         if: github.ref_type == 'tag'
         shell: pwsh
@@ -79,20 +81,14 @@ jobs:
               [string]::IsNullOrWhiteSpace($env:GITEE_ACCESS_TOKEN)) {
             throw "GITEE_OWNER, GITEE_REPO and GITEE_ACCESS_TOKEN secrets are required."
           }
-          $credential = [Convert]::ToBase64String(
-            [Text.Encoding]::ASCII.GetBytes("$($env:GITEE_OWNER):$($env:GITEE_ACCESS_TOKEN)")
-          )
-          git config --local http.https://gitee.com/.extraheader "AUTHORIZATION: basic $credential"
-          try {
-            $remote = "https://gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
-            git remote add gitee $remote
-            git push gitee HEAD:refs/heads/main
-            if ($LASTEXITCODE -ne 0) { throw "git push to Gitee main failed with exit code $LASTEXITCODE" }
-            git push gitee "refs/tags/${{ github.ref_name }}:refs/tags/${{ github.ref_name }}"
-            if ($LASTEXITCODE -ne 0) { throw "git push to Gitee tag failed with exit code $LASTEXITCODE" }
-          } finally {
-            git config --local --unset-all http.https://gitee.com/.extraheader
-          }
+          $escapedToken = [uri]::EscapeDataString($env:GITEE_ACCESS_TOKEN)
+          $remote = "https://oauth2:$escapedToken@gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
+          git fetch --no-tags origin main
+          if ($LASTEXITCODE -ne 0) { throw "git fetch origin main failed with exit code $LASTEXITCODE" }
+          git push $remote "FETCH_HEAD:refs/heads/main"
+          if ($LASTEXITCODE -ne 0) { throw "git push to Gitee main failed with exit code $LASTEXITCODE" }
+          git push $remote "refs/tags/${{ github.ref_name }}:refs/tags/${{ github.ref_name }}"
+          if ($LASTEXITCODE -ne 0) { throw "git push to Gitee tag failed with exit code $LASTEXITCODE" }
       - name: Publish Gitee Release
         if: github.ref_type == 'tag'
         shell: pwsh
