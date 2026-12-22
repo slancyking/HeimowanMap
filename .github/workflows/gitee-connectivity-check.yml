@@ -1,0 +1,47 @@
+name: Gitee Connectivity Check
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/gitee-connectivity-check.yml
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check Gitee token and push permission
+        shell: pwsh
+        env:
+          GITEE_OWNER: ${{ secrets.GITEE_OWNER }}
+          GITEE_REPO: ${{ secrets.GITEE_REPO }}
+          GITEE_ACCESS_TOKEN: ${{ secrets.GITEE_ACCESS_TOKEN }}
+        run: |
+          function Get-ErrorDetail($record) {
+            $status = $record.Exception.Response.StatusCode.value__
+            $detail = $record.ErrorDetails.Message
+            if ([string]::IsNullOrWhiteSpace($detail)) { $detail = $record.Exception.Message }
+            return "HTTP $status : $detail"
+          }
+          try {
+            if ([string]::IsNullOrWhiteSpace($env:GITEE_ACCESS_TOKEN)) { throw "GITEE_ACCESS_TOKEN is empty" }
+            $headers = @{ Authorization = "Bearer $($env:GITEE_ACCESS_TOKEN)"; Accept = 'application/json'; 'User-Agent' = 'HeimowanMap-GitHub-Actions' }
+            $user = Invoke-RestMethod -Uri 'https://gitee.com/api/v5/user' -Headers $headers -TimeoutSec 30
+            Write-Output "Gitee token user: $($user.login)"
+            $repo = Invoke-RestMethod -Uri "https://gitee.com/api/v5/repos/$($env:GITEE_OWNER)/$($env:GITEE_REPO)" -Headers $headers -TimeoutSec 30
+            Write-Output "Gitee repository: $($repo.full_name)"
+            $credential = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($env:GITEE_OWNER):$($env:GITEE_ACCESS_TOKEN)"))
+            git config --local http.https://gitee.com/.extraheader "AUTHORIZATION: basic $credential"
+            git remote add gitee "https://gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
+            git push --dry-run gitee HEAD:refs/heads/codex-connectivity-check
+            if ($LASTEXITCODE -ne 0) { throw "Gitee git push dry-run failed with exit code $LASTEXITCODE" }
+            Write-Output 'Gitee git push dry-run succeeded'
+          } catch {
+            Write-Output "::error::$(Get-ErrorDetail $_)"
+            throw
+          }

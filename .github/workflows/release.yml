@@ -87,7 +87,9 @@ jobs:
             $remote = "https://gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
             git remote add gitee $remote
             git push gitee HEAD:refs/heads/main
+            if ($LASTEXITCODE -ne 0) { throw "git push to Gitee main failed with exit code $LASTEXITCODE" }
             git push gitee "refs/tags/${{ github.ref_name }}:refs/tags/${{ github.ref_name }}"
+            if ($LASTEXITCODE -ne 0) { throw "git push to Gitee tag failed with exit code $LASTEXITCODE" }
           } finally {
             git config --local --unset-all http.https://gitee.com/.extraheader
           }
@@ -99,9 +101,14 @@ jobs:
           GITEE_REPO: ${{ secrets.GITEE_REPO }}
           GITEE_ACCESS_TOKEN: ${{ secrets.GITEE_ACCESS_TOKEN }}
         run: |
-          ./packaging/publish-gitee.ps1 `
-            -Owner $env:GITEE_OWNER `
-            -Repository $env:GITEE_REPO `
-            -Token $env:GITEE_ACCESS_TOKEN `
-            -Tag "${{ github.ref_name }}" `
-            -DistDir dist
+          try {
+            ./packaging/publish-gitee.ps1 `
+              -Owner $env:GITEE_OWNER `
+              -Repository $env:GITEE_REPO `
+              -Token $env:GITEE_ACCESS_TOKEN `
+              -Tag "${{ github.ref_name }}" `
+              -DistDir dist
+          } catch {
+            Write-Output "::error::$($_.Exception.Message)"
+            throw
+          }
