@@ -212,14 +212,6 @@ impl GuideState {
         self.library_gathering_filter = filter;
     }
 
-    pub fn gathering_skill(&self) -> GatheringSkill {
-        self.gathering_skill
-    }
-
-    pub fn gathering_item(&self) -> Option<&str> {
-        self.gathering_item.as_deref()
-    }
-
     pub fn set_gathering_open(&mut self, open: bool) {
         self.gathering_open = open;
         self.gathering_message = None;
@@ -1719,7 +1711,7 @@ mod tests {
                 forest.gathering_pins,
                 forest.gathering_ranges
             ),
-            (4, 4, 0)
+            (5, 5, 0)
         );
         write_map(&temp.path().join("map/0/59500.dat"), 399, 399);
         guide
@@ -1730,6 +1722,34 @@ mod tests {
             .unwrap();
         assert_eq!(view.scene.pixels.width, 399);
         assert!(view.scene.gathering.is_empty());
+    }
+
+    #[test]
+    fn runtime_client_name_overrides_a_conflicting_bundled_map_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut guide = GuideState::load(temp.path().join("guide"));
+        assert_eq!(
+            guide.catalog.entry("bluecg:map/0/15568.dat").unwrap().name,
+            "大风穴山顶"
+        );
+
+        guide.learn_runtime_map(None, r"map\0\15568.dat", "大風洞山頂", 100);
+
+        let entry = guide.catalog.entry("bluecg:map/0/15568.dat").unwrap();
+        assert_eq!(entry.name, "大风洞山顶");
+        assert!(entry.aliases.iter().any(|alias| alias == "大风穴山顶"));
+        assert_eq!(
+            guide.catalog.map_id_for_path(Path::new(r"map\0\15568.dat")),
+            Some("bluecg:map/0/15568.dat")
+        );
+        assert!(
+            guide
+                .learned_entries()
+                .iter()
+                .find(|map| map.relative_path.eq_ignore_ascii_case(r"map\0\15568.dat"))
+                .unwrap()
+                .runtime_confirmed
+        );
     }
 
     #[test]
@@ -1754,6 +1774,52 @@ mod tests {
             guide.gathering_navigation_target(star_sand, None),
             Err(GatheringNavError::NoCurrentMap)
         ));
+    }
+
+    #[test]
+    fn global_gathering_entries_remain_readable_without_becoming_map_points() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut guide = GuideState::load(temp.path().join("guide"));
+        guide.set_gathering_skill(GatheringSkill::Hunting);
+        let map_id = "bluecg:map/0/100.dat";
+        let view = guide.gathering_view(Some(map_id), ChineseScript::Simplified);
+        let tomato = view
+            .items
+            .iter()
+            .find(|item| item.id == "hunting:tomato")
+            .unwrap();
+        assert_eq!(tomato.aliases, ["番茄"]);
+        let current: Vec<_> = tomato
+            .locations
+            .iter()
+            .filter(|location| location.is_current_map)
+            .collect();
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].precision, CoordinatePrecision::Area);
+        assert!(!current[0].can_navigate);
+        assert!(current[0].place.contains("全域"));
+
+        let points = gathering_points(
+            guide.gathering(),
+            temp.path(),
+            map_id,
+            Some(GatheringSkill::Hunting),
+            Some("hunting:tomato"),
+            ChineseScript::Simplified,
+        );
+        assert!(points.is_empty());
+        let records = gathering_records(
+            guide.gathering(),
+            temp.path(),
+            map_id,
+            Some(GatheringSkill::Hunting),
+            Some("hunting:tomato"),
+            ChineseScript::Simplified,
+        );
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].cell, None);
+        assert_eq!(records[0].precision, CoordinatePrecision::Area);
+        assert!(records[0].place.contains("全域"));
     }
 
     #[test]
@@ -1865,13 +1931,13 @@ mod tests {
                 kur.gathering_pins,
                 kur.gathering_ranges
             ),
-            (22, 22, 0)
+            (34, 33, 1)
         );
         let all_scene = guide
             .offline_view(true, None, ChineseScript::Traditional)
             .unwrap();
-        assert_eq!(all_scene.scene.gathering.len(), 22);
-        assert_eq!(all_scene.gathering_records.len(), 22);
+        assert_eq!(all_scene.scene.gathering.len(), 33);
+        assert_eq!(all_scene.gathering_records.len(), 34);
         let fantasy = all_scene
             .gathering_records
             .iter()
@@ -1884,7 +1950,7 @@ mod tests {
         let mandrake: Vec<_> = all_scene
             .gathering_records
             .iter()
-            .filter(|record| record.item_id == "logging:mandrake")
+            .filter(|record| record.item_id == "logging:mandrake" && record.place.contains('~'))
             .map(|record| record.cell.unwrap())
             .collect();
         assert_eq!(mandrake, [Cell::new(585, 500), Cell::new(665, 573)]);
@@ -1902,7 +1968,7 @@ mod tests {
                 hunting.gathering_pins,
                 hunting.gathering_ranges
             ),
-            (13, 13, 0)
+            (18, 17, 1)
         );
         let hunting_scene = guide
             .offline_view(
@@ -1911,12 +1977,16 @@ mod tests {
                 ChineseScript::Traditional,
             )
             .unwrap();
-        assert_eq!(hunting_scene.scene.gathering.len(), 13);
-        assert_eq!(hunting_scene.gathering_records.len(), 13);
-        assert!(hunting_scene
-            .gathering_records
-            .iter()
-            .all(|record| record.cell.is_some()));
+        assert_eq!(hunting_scene.scene.gathering.len(), 17);
+        assert_eq!(hunting_scene.gathering_records.len(), 18);
+        assert_eq!(
+            hunting_scene
+                .gathering_records
+                .iter()
+                .filter(|record| record.cell.is_none())
+                .count(),
+            1
+        );
         let onion = hunting_scene
             .gathering_records
             .iter()
@@ -2027,8 +2097,8 @@ mod tests {
             .offline_view(true, None, ChineseScript::Traditional)
             .unwrap();
         assert!(!shown.scene.gathering.is_empty());
-        assert_eq!(shown.scene.gathering.len(), 22);
-        assert_eq!(shown.gathering_records.len(), 22);
+        assert_eq!(shown.scene.gathering.len(), 33);
+        assert_eq!(shown.gathering_records.len(), 34);
     }
 
     #[test]

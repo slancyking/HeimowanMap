@@ -426,7 +426,7 @@ pub fn record_imported_maps(
     observed_at: i64,
 ) -> Result<(), PackageError> {
     for map in maps {
-        learned.observe(
+        learned.observe_imported(
             &map.relative_path,
             &map.name,
             observed_at,

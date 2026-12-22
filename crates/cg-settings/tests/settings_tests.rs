@@ -24,13 +24,32 @@ fn missing_file_loads_defaults_without_creating_file() {
 fn gathering_overlay_defaults_to_hidden_and_round_trips() {
     let settings: Settings = serde_json::from_str("{}").unwrap();
     assert!(!settings.gathering_visible);
+    assert!(settings.gathering_mining_visible);
+    assert!(settings.gathering_hunting_visible);
+    assert!(settings.gathering_logging_visible);
+    assert!(settings.gathering_cutting_visible);
     let enabled = Settings {
         gathering_visible: true,
+        gathering_hunting_visible: false,
+        gathering_cutting_visible: false,
         ..Settings::default()
     };
     let encoded = serde_json::to_string(&enabled).unwrap();
     let decoded: Settings = serde_json::from_str(&encoded).unwrap();
     assert!(decoded.gathering_visible);
+    assert!(decoded.gathering_mining_visible);
+    assert!(!decoded.gathering_hunting_visible);
+    assert!(decoded.gathering_logging_visible);
+    assert!(!decoded.gathering_cutting_visible);
+
+    // Existing files written before category filters existed keep the old
+    // checked master switch and gain the new full-display defaults.
+    let migrated: Settings = serde_json::from_str(r#"{"gathering_visible":true}"#).unwrap();
+    assert!(migrated.gathering_visible);
+    assert!(migrated.gathering_mining_visible);
+    assert!(migrated.gathering_hunting_visible);
+    assert!(migrated.gathering_logging_visible);
+    assert!(migrated.gathering_cutting_visible);
 }
 
 #[test]

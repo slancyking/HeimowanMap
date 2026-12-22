@@ -64,15 +64,19 @@ struct MapExtrasFile {
 impl MapCatalog {
     pub fn bundled() -> Result<Self, serde_json::Error> {
         let mut catalog = Self::from_json(include_str!("../data/bluecg_maps.json"))?;
-        let extra: MapExtrasFile =
-            serde_json::from_str(include_str!("../data/bluecg_wiki_maps.json"))?;
-        for entry in extra.maps {
-            if !catalog
-                .entries
-                .iter()
-                .any(|existing| existing.id == entry.id)
-            {
-                catalog.entries.push(entry);
+        for source in [
+            include_str!("../data/bluecg_wiki_maps.json"),
+            include_str!("../data/gmsv_maps.json"),
+        ] {
+            let extra: MapExtrasFile = serde_json::from_str(source)?;
+            for entry in extra.maps {
+                if !catalog
+                    .entries
+                    .iter()
+                    .any(|existing| existing.id == entry.id)
+                {
+                    catalog.entries.push(entry);
+                }
             }
         }
         catalog.rebuild_indexes();
@@ -179,7 +183,26 @@ impl MapCatalog {
                 continue;
             }
             let normalized = normalize_path(&learned_entry.relative_path);
-            if merged.path_index.contains_key(&normalized) {
+            if let Some(index) = merged.path_index.get(&normalized).copied() {
+                if learned_entry.runtime_confirmed && !learned_entry.name.trim().is_empty() {
+                    let confirmed_name = convert(
+                        learned_entry.name.trim(),
+                        ChineseScript::Traditional,
+                        ChineseScript::Simplified,
+                    );
+                    let entry = &mut merged.entries[index];
+                    if entry.name != confirmed_name {
+                        let previous_name = entry.name.clone();
+                        if !entry.aliases.contains(&previous_name) {
+                            entry.aliases.push(previous_name);
+                        }
+                        entry.name = confirmed_name;
+                    }
+                    let original_name = learned_entry.name.trim().to_owned();
+                    if original_name != entry.name && !entry.aliases.contains(&original_name) {
+                        entry.aliases.push(original_name);
+                    }
+                }
                 continue;
             }
             let entry = MapEntry {
@@ -252,6 +275,11 @@ pub struct LearnedMap {
     pub file_size: Option<u64>,
     #[serde(default)]
     pub imported: bool,
+    /// True only when the name was observed from the running BlueCG client.
+    /// Imported package names and automatic `地图 <id>` placeholders are not
+    /// authoritative enough to overwrite a bundled or hand-reviewed name.
+    #[serde(default)]
+    pub runtime_confirmed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -276,7 +304,18 @@ impl LearnedMapStore {
             .unwrap_or_default();
         Self {
             path,
-            entries: file.maps,
+            entries: file
+                .maps
+                .into_iter()
+                .map(|mut entry| {
+                    // Entries written by older versions without this field were
+                    // runtime observations unless they had been marked imported.
+                    if !entry.imported {
+                        entry.runtime_confirmed = true;
+                    }
+                    entry
+                })
+                .collect(),
         }
     }
 
@@ -301,6 +340,27 @@ impl LearnedMapStore {
         name: &str,
         observed_at: i64,
         map_info: Option<(i32, i32, u64)>,
+    ) -> bool {
+        self.observe_with_origin(relative_path, name, observed_at, map_info, true)
+    }
+
+    pub fn observe_imported(
+        &mut self,
+        relative_path: &str,
+        name: &str,
+        observed_at: i64,
+        map_info: Option<(i32, i32, u64)>,
+    ) -> bool {
+        self.observe_with_origin(relative_path, name, observed_at, map_info, false)
+    }
+
+    fn observe_with_origin(
+        &mut self,
+        relative_path: &str,
+        name: &str,
+        observed_at: i64,
+        map_info: Option<(i32, i32, u64)>,
+        runtime_confirmed: bool,
     ) -> bool {
         if !is_runtime_map_path(relative_path) || name.trim().is_empty() {
             return false;
@@ -327,7 +387,14 @@ impl LearnedMapStore {
                 existing.last_seen_at = observed_at;
                 changed = true;
             }
-            if existing.name != name {
+            if runtime_confirmed && !existing.runtime_confirmed {
+                existing.runtime_confirmed = true;
+                changed = true;
+            }
+            // A name observed from the running client wins.  Imported names
+            // may fill an unknown map or an unconfirmed legacy entry, but must
+            // not replace a client-confirmed or curated name.
+            if existing.name != name && (runtime_confirmed || !existing.runtime_confirmed) {
                 existing.name = name.to_owned();
                 existing.learned_at = observed_at;
                 changed = true;
@@ -353,6 +420,7 @@ impl LearnedMapStore {
             height,
             file_size,
             imported: false,
+            runtime_confirmed,
         });
         true
     }

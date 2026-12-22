@@ -165,6 +165,13 @@ const ITEM_DEFINITIONS = {
   "cutting|開米士羊毛": ["cutting:camel-wool", [206, 190, 158]],
 };
 
+// Common spellings that differ from the reviewed guide text.  These are kept
+// separate from the display name so the guide wording and source provenance
+// stay intact while search accepts both forms.
+const ITEM_SEARCH_ALIASES = {
+  "hunting:tomato": ["番茄"],
+};
+
 // Width/height from the fixed map headers.  A coordinate is accepted only for
 // a map whose bounds contain it (the coordinate itself remains untouched).
 const MAP_DIMENSIONS = {
@@ -185,6 +192,7 @@ const MAP_DIMENSIONS = {
   15000: [30, 50],
   15001: [50, 100],
   15006: [50, 100],
+  15568: [100, 100],
   15593: [100, 30],
   30001: [700, 700],
   30002: [500, 400],
@@ -483,9 +491,11 @@ function mapCandidates(raw) {
     return [];
   }
   if (has("海峽通道")) return [34013];
-  // The summit is the northern part of map 13001 (角笛／洪恩大風穴).  The
-  // guide's reviewed cell is walkable there; 13001 is the catalogue map.
-  if (has("大風穴山頂")) return [13001];
+  // GMSV MapTransName.txt maps 15564-15567 to 風之洞窟 floors and
+  // 15568_hone to 大風穴山頂.  13001 is 角笛大風穴 and 13009 is 流星山丘之頂.
+  if (has("風之洞窟頂層", "大風穴山頂", "大風洞山頂", "大风穴山顶", "大风洞山顶")) {
+    return [15568];
+  }
   // The guide's nearby reference point is the plain outside Fire Cave on Freyja;
   // the earlier reviewed row used for the same coordinate identifies it as 100.
   if (has("炎洞")) return [100];
@@ -593,6 +603,7 @@ function build(sourceDirectory) {
     const [id, color] = definition;
     if (usedIds.has(id)) throw new Error(`duplicate item id ${id}`);
     usedIds.add(id);
+    const aliases = [...new Set([...record.aliases, ...(ITEM_SEARCH_ALIASES[id] ?? [])])];
     const order = (perSkillOrder.get(record.skill) ?? 0) + 1;
     perSkillOrder.set(record.skill, order);
     items.push({
@@ -602,7 +613,7 @@ function build(sourceDirectory) {
       level: record.level,
       level_label: record.levelLabel,
       order,
-      ...(record.aliases.length ? { aliases: record.aliases } : {}),
+      ...(aliases.length ? { aliases } : {}),
       color,
       source_id: record.source,
     });

@@ -33,7 +33,7 @@ jobs:
           $stage = "dist/staging"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/cg-app.exe "$stage/heimowan-map.exe"
-          Copy-Item README.md,PRIVACY.md,LICENSE,NOTICE.md,PROVENANCE.md,packaging/README.txt $stage
+          Copy-Item README.md,USER_GUIDE.md,CHANGELOG.md,PRIVACY.md,LICENSE,NOTICE.md,PROVENANCE.md,packaging/README.txt $stage
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/$asset" -CompressionLevel Optimal
           $hash = (Get-FileHash "dist/$asset" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $asset" | Set-Content "dist/$asset.sha256" -Encoding ascii

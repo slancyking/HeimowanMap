@@ -230,10 +230,7 @@
       "name": "洪恩大风穴",
       "aliases": [
         "角笛大風穴",
-        "洪恩大風穴",
-        "角笛大風穴山頂",
-        "洪恩大風穴山頂",
-        "大風穴山頂"
+        "洪恩大風穴"
       ],
       "category": "洞窟",
       "region": "索奇亚岛",
@@ -383,6 +380,25 @@
         {
           "profile": "bluecg",
           "relative_path": "map\\0\\15303.dat"
+        }
+      ]
+    },
+    {
+      "id": "bluecg:map/0/15568.dat",
+      "name": "大风穴山顶",
+      "aliases": [
+        "大風穴山頂",
+        "大风洞山顶",
+        "大風洞山頂",
+        "风之洞窟顶层",
+        "風之洞窟頂層"
+      ],
+      "category": "洞窟",
+      "region": "索奇亚岛",
+      "bindings": [
+        {
+          "profile": "bluecg",
+          "relative_path": "map\\0\\15568.dat"
         }
       ]
     },

@@ -148,7 +148,16 @@ pub enum PackError {
 
 impl GatheringPack {
     pub fn bundled() -> Result<Self, PackError> {
-        Self::from_json(include_str!("../data/gathering.json"))
+        let mut pack = Self::from_json(include_str!("../data/gathering.json"))?;
+        let supplement = Self::from_json(include_str!("../data/bluecg_hunting.json"))?;
+        pack.sources.extend(supplement.sources);
+        pack.items.extend(supplement.items);
+        pack.locations.extend(supplement.locations);
+        let collect = Self::from_json(include_str!("../data/bluecg_wiki_gathering.json"))?;
+        pack.sources.extend(collect.sources);
+        pack.items.extend(collect.items);
+        pack.locations.extend(collect.locations);
+        Ok(pack)
     }
 
     pub fn from_json(text: &str) -> Result<Self, PackError> {

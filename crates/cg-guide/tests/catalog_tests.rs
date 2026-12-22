@@ -18,7 +18,9 @@ fn gathering_guides_resolve_their_reviewed_map_names_and_variants() {
         ("哈拿可半島", "bluecg:map/0/30002.dat"),
         ("哈那可半島", "bluecg:map/0/30002.dat"),
         ("普雷德島", "bluecg:map/0/65200.dat"),
-        ("大風穴山頂", "bluecg:map/0/13001.dat"),
+        ("大风穴山顶", "bluecg:map/0/15568.dat"),
+        ("大风洞山顶", "bluecg:map/0/15568.dat"),
+        ("風之洞窟頂層", "bluecg:map/0/15568.dat"),
         ("通往摩頓村的通道", "bluecg:map/0/32505.dat"),
         ("地底湖 地下2樓", "bluecg:map/0/4457.dat"),
         ("地底湖 地下1樓", "bluecg:map/0/4456.dat"),
@@ -30,6 +32,46 @@ fn gathering_guides_resolve_their_reviewed_map_names_and_variants() {
                 .any(|entry| entry.id == expected),
             "{query} should resolve to {expected}"
         );
+    }
+    let summit = catalog.search("大風穴山頂");
+    assert_eq!(summit[0].id, "bluecg:map/0/15568.dat");
+    assert!(summit
+        .iter()
+        .all(|entry| entry.id != "bluecg:map/0/13001.dat" && entry.id != "bluecg:map/0/13009.dat"));
+}
+
+#[test]
+fn gmsv_shared_names_expand_the_classic_map_catalog_without_overwriting_curation() {
+    let catalog = MapCatalog::bundled().unwrap();
+    assert!(catalog.entries().len() > 1200);
+    for (id, name, relative_path) in [
+        ("bluecg:map/0/101.dat", "巴洛斯", r"map\0\101.dat"),
+        ("bluecg:map/0/301.dat", "阿卡斯", r"map\0\301.dat"),
+        ("bluecg:map/0/302.dat", "契约的海道", r"map\0\302.dat"),
+        ("bluecg:map/0/33100.dat", "阿凯鲁法城", r"map\0\33100.dat"),
+        ("bluecg:map/0/43110.dat", "医院", r"map\0\43110.dat"),
+    ] {
+        let entry = catalog.entry(id).unwrap_or_else(|| panic!("missing {id}"));
+        assert_eq!(entry.name, name);
+        assert_eq!(entry.binding_for_profile("bluecg"), Some(relative_path));
+    }
+
+    // Hand-reviewed bindings win over the bulk import, including the expanded
+    // fox-pelt correction and the BlueCG name observed at runtime for 13001.
+    assert_eq!(
+        catalog.entry("bluecg:map/0/15568.dat").unwrap().name,
+        "大风穴山顶"
+    );
+    assert_eq!(
+        catalog.entry("bluecg:map/0/13001.dat").unwrap().name,
+        "洪恩大风穴"
+    );
+    for technical in [
+        "bluecg:map/0/11111.dat",
+        "bluecg:map/0/33001.dat",
+        "bluecg:map/0/59511.dat",
+    ] {
+        assert!(catalog.entry(technical).is_none(), "{technical}");
     }
 }
 
@@ -54,13 +96,14 @@ fn unbound_maps_are_not_guessed_from_their_file_name() {
 }
 
 #[test]
-fn learned_names_are_persisted_and_never_replace_bundled_bindings() {
+fn client_observed_names_override_bundled_names_but_import_placeholders_do_not() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("learned_maps.json");
     let mut store = LearnedMapStore::load(&path);
     assert!(store.learn(r"map\0\32000.dat", "多拉村", 100));
     assert!(store.learn(r"map\1\3\40000.dat", "随机迷宫", 101));
-    assert!(store.learn(r"map\0\11013.dat", "错误覆盖", 102));
+    assert!(store.learn(r"map\0\11013.dat", "客户端实测名称", 102));
+    assert!(store.learn(r"map\0\15568.dat", "大風洞山頂", 103));
     store.save().unwrap();
 
     let mut loaded = LearnedMapStore::load(&path);
@@ -73,19 +116,57 @@ fn learned_names_are_persisted_and_never_replace_bundled_bindings() {
         .eq_ignore_ascii_case(r"map\1\3\40000.dat")));
     let catalog = MapCatalog::bundled().unwrap().with_learned(&loaded);
     assert_eq!(catalog.search("多拉村").len(), 1);
-    assert_eq!(
-        catalog.search("国营第24坑道 地下1楼")[0].id,
-        "bluecg:map/0/11013.dat"
-    );
+
+    // The actual name read from the running BlueCG client wins for the same
+    // fixed map path.  Previously bundled names remain searchable aliases.
+    let observed = catalog.entry("bluecg:map/0/11013.dat").unwrap();
+    assert_eq!(observed.name, "客户端实测名称");
+    assert!(observed
+        .aliases
+        .iter()
+        .any(|alias| alias == "国营第24坑道 地下1楼"));
     assert_eq!(
         catalog.map_id_for_path(Path::new(r"map\0\11013.dat")),
         Some("bluecg:map/0/11013.dat")
     );
+    let renamed = catalog.entry("bluecg:map/0/15568.dat").unwrap();
+    assert_eq!(renamed.name, "大风洞山顶");
+    assert!(renamed.aliases.iter().any(|alias| alias == "大风穴山顶"));
+    assert!(renamed.aliases.iter().any(|alias| alias == "大風洞山頂"));
+
+    // An imported map package carries names from another snapshot and may use
+    // automatic placeholders.  It must not replace a client-confirmed name.
+    assert!(loaded.observe_imported(r"map\0\11013.dat", "旧导入名称", 200, Some((50, 50, 1234)),));
+    assert_eq!(
+        loaded
+            .entries()
+            .iter()
+            .find(|entry| entry.relative_path == r"map\0\11013.dat")
+            .unwrap()
+            .name,
+        "客户端实测名称"
+    );
+    assert!(loaded.mark_imported(r"map\0\15568.dat"));
+    assert!(!loaded.observe_imported(r"map\0\15568.dat", "地图 15568", 201, None));
+    assert_eq!(
+        loaded
+            .entries()
+            .iter()
+            .find(|entry| entry.relative_path == r"map\0\15568.dat")
+            .unwrap()
+            .name,
+        "大風洞山頂"
+    );
+    let after_import = MapCatalog::bundled().unwrap().with_learned(&loaded);
+    assert_eq!(
+        after_import.entry("bluecg:map/0/15568.dat").unwrap().name,
+        "大风洞山顶"
+    );
+
     assert_eq!(
         catalog.map_id_for_path(Path::new(r"map\1\3\40000.dat")),
         None
     );
-
     assert!(loaded.mark_imported(r"map\1\3\40000.dat"));
     assert!(!loaded.mark_imported(r"map\1\3\40000.dat"));
     let imported_catalog = MapCatalog::bundled().unwrap().with_learned(&loaded);

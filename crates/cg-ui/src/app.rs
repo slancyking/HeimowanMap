@@ -8,7 +8,7 @@ use crate::map_view::{
 use crate::task_panel::TaskPanelUi;
 use crate::theme::Theme;
 use crate::view_model::{
-    direction_arrow, ConnectionStatus, GatheringItemView, GatheringLocationView,
+    direction_arrow, ConnectionStatus, GatheringAreaView, GatheringItemView, GatheringLocationView,
     GatheringPointView, MapScene, StairPoint, UiAction, ViewModel,
 };
 use cg_clues::parse_coordinate;
@@ -36,6 +36,41 @@ const WINDOW_PICKER_CHROME_HEIGHT: f32 = 104.0;
 const COMPACT_MAP_DOCK_HEIGHT: f32 = 33.0;
 const COMPACT_MAP_DOCK_WIDTH: f32 = 297.0;
 const COMPACT_MAP_LEGEND_WIDTH: f32 = 236.0;
+
+const GUIDE_SECTIONS: [(&str, &str); 8] = [
+    (
+        "快速开始",
+        "1. 打开右上角“设置”，点击“选择文件夹…”，手动选择包含 bluecg.exe 和 map 文件夹的 BlueCG 根目录。\n2. 在顶部“游戏窗口”下拉框中选择要读取的角色，再点击“开始读取”。程序只读运行中的地图与实体数据，不会操作角色。\n3. 首次进入地图时显示角色周围区域，走过后会补全已探明区域。窄窗口可在地图底部使用坐标、NPC、跟随、楼梯提示和图例快捷入口。\n4. 不启动游戏也可以打开“地图库”查看固定地图。设置、标记方案、任务攻略、地图缓存和日志都保存在程序所在目录。",
+    ),
+    (
+        "导航与提示",
+        "• 双击地图目标格；或单击楼梯、出口、传送点、NPC、道具坐标和玩家标注即可导航。\n• 按 Ctrl+Q 打开“坐标定位”，支持 123 123、123,123、全角数字，也能直接粘贴“NPC(561,387)”这类攻略片段。按 Esc 取消导航。\n• 优先在已探明通路中选择实际距离最近的路线；只有不存在完整已探明路线时才穿越未知区域，整条显示为红色虚线。\n• 开启“楼梯方向提示”后，靠近楼梯、洞口、传送石或传送点会显示方向、剩余格数和高亮圈；点击提示条可直接导航。",
+    ),
+    (
+        "地图库与地图包",
+        "• “地图库”是独立窗口，不要求开始游戏检测。已经打开但被最小化或遮挡时，再次点击主窗口“地图库”会恢复并激活它。\n• 可按名称、繁简别名、编号、采集物或玩家标注名搜索固定地图；点击“导航”后依次点击起点、终点可查看离线路线。\n• “导出地图包”会生成本机全部地图的 .hmmap 文件；“导入地图包”把地图保存到程序目录的 shared_maps，不修改游戏目录。大文件在后台处理。\n• 地图库窗口的关闭不会卸载已保存的标记方案或删除地图；需要再次查看时从主窗口重新打开。",
+    ),
+    (
+        "标记方案与路线",
+        "• 标记按“方案 → 地图 → 标记 / 路线”组织。方案是顶层单位，例如“任务 A”和“任务 B”可以同时加载并在同一张地图叠加。\n• 在地图库左侧“标记方案”中新建方案；勾选方案会加载整个方案，展开后可查看或暂时隐藏其中的地图。\n• 点标记有 NPC、采集、怪物 / 战斗、特殊事件、地点 / 入口五类；独立路线按点击顺序连成折线，可设置推荐 / 备选 / 危险样式、方向箭头、名称和备注。\n• 展开方案后可导出 UTF-8 JSON 明文，可选择整个方案或仅当前地图。复制到论坛代码块即可分享，也可保存为 .hmmark 文件；导入支持粘贴含代码围栏的明文或选择 .json / .hmmark，不会覆盖同名方案。\n• 明文包含坐标、名称和备注，分享前请检查隐私内容。",
+    ),
+    (
+        "采集资料",
+        "• 点击顶部“采集”，按技能和等级选择物品，再展开物品查看位置。\n• 当前地图的精确坐标可以直接点击或双击交给现有寻路；跨地图、附近、全域等范围资料只供查阅，不会误导航。当前地图有范围或全域资料时，地图左上方会显示“本图范围采集”提示。\n• 设置中的“显示采集坐标”是主地图总开关，开启后默认显示挖掘、狩猎、伐木、剪取四类全部采集点；可分别勾选分类，右侧选中某个物品只用于聚焦闪烁，不会隐藏其他已启用分类。该开关不改变采集资料数量。",
+    ),
+    (
+        "任务与 Wiki",
+        "• 点击顶部“任务”打开任务攻略。可手动新建，也可用“Wiki 链接”或“粘贴明文”导入；当前支持 Gamerch 水蓝魔力攻略的 BlueCG 数字任务页。\n• 解析会读取编号步骤、坐标表格、嵌套攻略框以及 10a / 10b / 10c 多分支，并先进入可编辑预览。未确定地图或坐标的步骤只保留文字，不开放寻路。\n• 一个任务可以覆盖多张地图和多个步骤。正文中的坐标会高亮，点击当前地图坐标即可导航；其他地图目标会记录为待处理并准备对应固定地图。\n• 点击“固定”后，当前步骤会叠加到实时地图。完成、跳过、撤销和重新开始都由玩家手动操作，进入地图不会自动完成。\n• “复制分享明文”得到可贴进论坛的 Markdown，不包含完成进度、固定状态或待处理目标。任务保存在 task_library/<任务名>/ 下的 task.json 和 share.md。",
+    ),
+    (
+        "更新与数据",
+        "• 设置修改后立即生效并自动保存，没有“保存 / 取消”。游戏目录、简体 / 繁体、采集坐标和五类玩家标注开关都可即时调整。\n• 启动后会在后台检查 GitHub 官方 Release，也可在设置中手动检查。新版下载、SHA-256 校验、解压、替换和确认启动均在后台完成并显示阶段。\n• 更新只替换程序，不删除设置、标记方案、任务攻略、地图学习记录或导入缓存。替换失败会回滚并显示原因，更新时请保持窗口打开。\n• 所有持久数据只保存在程序目录，不写入 APPDATA 或 LOCALAPPDATA。程序目录不可写时会提示保存失败；旧 APPDATA 数据只会在首次启动时只读复制迁移。",
+    ),
+    (
+        "常见问题",
+        "• 无法检测：确认选择的是 BlueCG 窗口；若游戏以管理员身份运行，本程序也要使用相同权限。\n• 地图无法读取：在设置中确认目录包含 bluecg.exe 和 map 文件夹。\n• 路线经过黑色区域：表示该区域尚未探明，接近后会自动更新；红色虚线表示未知路线或仅有方向。\n• Wiki 读取失败：确认网络可以访问 Gamerch、链接属于 BlueCG 数字任务页；也可以改用“粘贴明文”。\n• 更新失败：查看界面显示的阶段与原因，检查网络和代理后重试；旧程序会被保留或自动恢复。\n• 软件不会写进程内存、注入 DLL、创建远程线程、调用游戏函数或自动操作角色。",
+    ),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Modal {
@@ -1725,6 +1760,29 @@ impl MapperUi {
                 } else {
                     None
                 };
+                let gathering_areas = current_map_gathering_areas(view);
+                let gathering_area_text = (!gathering_areas.is_empty()).then(|| {
+                    gathering_area_notice_text(&gathering_areas, view.chinese_script)
+                });
+                let gathering_area_color = gathering_areas
+                    .first()
+                    .map(|item| item.color)
+                    .unwrap_or([90, 132, 168]);
+                let gathering_area_width = gathering_area_notice_width(canvas.width());
+                let gathering_area_galley = gathering_area_text.as_ref().map(|text| {
+                    painter.layout(
+                        text.clone(),
+                        egui::FontId::proportional(12.5),
+                        theme.text,
+                        gathering_area_width - 34.0,
+                    )
+                });
+                let gathering_area_rect = gathering_area_galley.as_ref().map(|galley| {
+                    Rect::from_min_size(
+                        pos2(canvas.left() + 12.0, badge_rect.bottom() + 8.0),
+                        vec2(gathering_area_width, galley.size().y + 14.0),
+                    )
+                });
                 let guidance_is_route = nearby_guidance.is_some_and(|guidance| {
                     view.route
                         .as_ref()
@@ -1748,15 +1806,15 @@ impl MapperUi {
                             - 40.0)
                             .max(canvas.top() + 8.0)
                     } else {
-                        let default_top = canvas.top() + 8.0;
-                        let badge_overlaps =
-                            canvas.center().x - width * 0.5 < badge_rect.right() + 8.0
-                                && default_top < badge_rect.bottom() + 8.0;
-                        if badge_overlaps {
-                            badge_rect.bottom() + 8.0
-                        } else {
-                            default_top
+                        let mut top = canvas.top() + 8.0;
+                        for obstacle in std::iter::once(badge_rect).chain(gathering_area_rect) {
+                            if canvas.center().x - width * 0.5 < obstacle.right() + 8.0
+                                && top < obstacle.bottom() + 8.0
+                            {
+                                top = obstacle.bottom() + 8.0;
+                            }
                         }
+                        top
                     };
                     Rect::from_min_size(
                         pos2(canvas.center().x - width * 0.5, top),
@@ -1782,6 +1840,9 @@ impl MapperUi {
                     .is_some_and(|pointer| badge_rect.contains(pointer));
                 let pointer_on_map_chrome = pointer_on_guidance
                     || pointer_on_map_name
+                    || response
+                        .hover_pos()
+                        .is_some_and(|pointer| gathering_area_rect.is_some_and(|rect| rect.contains(pointer)))
                     || response.hover_pos().is_some_and(|pointer| {
                         dock_rect.contains(pointer)
                             || legend_rect.is_some_and(|rect| rect.contains(pointer))
@@ -1892,6 +1953,7 @@ impl MapperUi {
                 if let Some(hover) = response.hover_pos().filter(|pointer| {
                     !pointer_on_map_chrome
                         && !guidance_rect.is_some_and(|rect| rect.contains(*pointer))
+                        && !gathering_area_rect.is_some_and(|rect| rect.contains(*pointer))
                 }) {
                     let map_position = isometric_inverse(hover - origin, cw, ch);
                     let east = map_position.x.floor() as i32;
@@ -2185,6 +2247,17 @@ impl MapperUi {
                     badge_name,
                     theme,
                 );
+                if let (Some(galley), Some(rect)) =
+                    (&gathering_area_galley, gathering_area_rect)
+                {
+                    paint_gathering_area_notice(
+                        &painter,
+                        rect,
+                        galley,
+                        gathering_area_color,
+                        theme,
+                    );
+                }
                 if let (Some(cursor), Some(cell)) = (response.hover_pos(), self.hover_cell) {
                     let hover_radius = 14.0_f32.max(10.0 + self.zoom * 2.0);
                     let hovering_annotation = view
@@ -2578,16 +2651,8 @@ impl MapperUi {
     }
 
     fn guide_modal(&mut self, ui: &mut egui::Ui) {
-        let sections = [
-            "快速开始",
-            "导航与路线",
-            "地图库与采集",
-            "NPC 与地图标记",
-            "登出与恢复",
-            "常见问题",
-        ];
         ui.horizontal_wrapped(|ui| {
-            for (index, title) in sections.iter().enumerate() {
+            for (index, (title, _)) in GUIDE_SECTIONS.iter().enumerate() {
                 if ui
                     .selectable_label(self.guide_section == index, self.t(title))
                     .clicked()
@@ -2597,14 +2662,10 @@ impl MapperUi {
             }
         });
         ui.separator();
-        let text = match self.guide_section {
-            0 => "1. 打开右上角“设置”，点击“选择文件夹…”，手动选择包含 bluecg.exe 和 map 文件夹的 BlueCG 根目录。\n2. 在顶部“游戏窗口”下拉框中选择要读取的角色，再点击“开始读取”。\n3. 程序只读运行中的地图与实体数据，不会操作角色。\n4. 首次进入地图时直接显示角色周围区域，走过后会补全已探明区域。",
-            1 => "• 双击地图任意格，或点击“坐标定位”（Ctrl+Q）。\n• 坐标框也能直接粘贴“NPC(561,387)说话”这类攻略片段。\n• 优先在已探明通路中选择实际距离最近的路线；只有无已探明通路时才穿越未知区域，并整条显示为红色虚线。\n• 勾选左侧“楼梯方向提示”后，靠近楼梯、洞口、传送石或传送点时会显示粗方向箭头、剩余格数和高亮圈；点击提示条可直接导航。关闭它不会影响出口、楼梯标记和原有寻路。\n• 按 Esc 取消当前导航。",
-            2 => "• “地图库”会在独立窗口打开，不需要开始检测，也不会停止实时地图。可按名称、别名、编号或采集物搜索固定地图。\n• 顶部“采集”会把右侧列表切到采集资料。选择技能、等级和物品后可查看各位置；当前地图的精确坐标可以双击导航。\n• 跨地图或“附近”“全域”等模糊位置只作说明。设置中的“显示采集坐标”控制地图上的图标。",
-            3 => "• 勾选“显示 NPC”后，运行时 map_unit 实体表中的 NPC 会以青色圆点显示。\n• 楼梯、传送点和道具坐标使用不同颜色与形状。\n• 右侧“全部”聚合所有坐标并按距角色从近到远排序，可搜索名称或坐标；再次选择同一项即可停止闪烁。",
-            4 => "登出后程序不会停止检测，而是显示“等待登入”并继续轮询。重新登入同一张地图时会保留导航目标；只有切换地图才清除旧目标。换账号后窗口下拉项会更新为新的“线路名 · 角色名”。",
-            _ => "• 无法检测：确认选择的是 BlueCG 窗口，必要时以相同权限运行本程序。\n• 地图无法读取：在设置中确认游戏目录正确。\n• 路线经过黑色区域：表示该区域尚未探明，接近后会自动更新。\n• 软件不会注入 DLL、写进程内存或调用游戏函数。",
-        };
+        let text = GUIDE_SECTIONS
+            .get(self.guide_section)
+            .map(|(_, text)| *text)
+            .unwrap_or(GUIDE_SECTIONS[0].1);
         ui.add_space(6.0);
         ui.label(self.t(text));
     }
@@ -2614,7 +2675,9 @@ impl MapperUi {
         ui.label(format!("{} v{}", self.t("版本"), env!("CARGO_PKG_VERSION")));
         ui.label(self.t("免费、只读的本地地图助手"));
         ui.separator();
-        ui.label(self.t("提供地图库、采集资料、玩家标注、离线导航与只读实时定位。"));
+        ui.label(self.t(
+            "提供只读实时地图、地图库与地图包、采集资料、任务攻略、标记方案与路线、离线寻路和明文分享。",
+        ));
         ui.label(self.t("许可证：MIT"));
         ui.label(self.t("隐私：不上传数据，不包含遥测，只读取用户选择的游戏进程与本地文件。"));
         ui.label(self.t("只读声明：不写进程内存、不注入 DLL、不创建远程线程、不自动操作。"));
@@ -2748,9 +2811,31 @@ impl MapperUi {
             actions.push(UiAction::SetGatheringVisible(gathering_visible));
         }
         ui.label(
-            RichText::new(self.t("开启后按当前技能和选中的采集物，在地图上显示具体采集图标。"))
+            RichText::new(self.t(
+                "总开关打开后，主地图同时显示下面已勾选分类的全部采集点；右侧选中的物品只用于聚焦和闪烁。",
+            ))
                 .small(),
         );
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(self.t("主地图显示分类：")).small());
+            for (skill, label) in [
+                (GatheringSkill::Mining, "挖掘"),
+                (GatheringSkill::Hunting, "狩猎"),
+                (GatheringSkill::Logging, "伐木"),
+                (GatheringSkill::Cutting, "剪取"),
+            ] {
+                let mut visible = view.gathering_visibility.is_visible(skill);
+                if ui
+                    .add_enabled(
+                        gathering_visible,
+                        egui::Checkbox::new(&mut visible, self.t(label)),
+                    )
+                    .changed()
+                {
+                    actions.push(UiAction::SetGatheringSkillVisible(skill, visible));
+                }
+            }
+        });
         ui.add_space(8.0);
         ui.separator();
         ui.label(RichText::new(self.t("主地图显示玩家标注")).strong());
@@ -2804,7 +2889,10 @@ impl MapperUi {
             }
         });
         ui.label(
-            RichText::new(self.t("更新只替换程序，不会删除设置、标注或本机地图资料。")).small(),
+            RichText::new(
+                self.t("更新只替换程序，不会删除设置、标记方案、任务攻略或本机地图资料。"),
+            )
+            .small(),
         );
         ui.add_space(4.0);
         ui.separator();
@@ -3407,6 +3495,60 @@ fn paint_current_map_badge(
     );
 }
 
+fn current_map_gathering_areas(view: &ViewModel) -> Vec<&GatheringAreaView> {
+    if !view.gathering_visible {
+        return Vec::new();
+    }
+    view.gathering_areas.iter().collect()
+}
+
+fn gathering_area_notice_text(items: &[&GatheringAreaView], script: ChineseScript) -> String {
+    let entries = items
+        .iter()
+        .map(|item| format!("{} {}", item.name, item.level_label))
+        .collect::<Vec<_>>()
+        .join("、");
+    format!("{}：{entries}", ui_text("本图范围采集", script))
+}
+
+fn gathering_area_notice_width(canvas_width: f32) -> f32 {
+    (canvas_width * 0.46)
+        .clamp(190.0, 300.0)
+        .min((canvas_width - 24.0).max(120.0))
+}
+
+fn paint_gathering_area_notice(
+    painter: &egui::Painter,
+    rect: Rect,
+    galley: &Arc<egui::Galley>,
+    color: [u8; 3],
+    theme: &Theme,
+) {
+    let accent = Color32::from_rgb(color[0], color[1], color[2]);
+    painter.rect_filled(
+        rect.translate(vec2(0.0, 2.0)),
+        8.0,
+        Color32::from_black_alpha(45),
+    );
+    painter.rect_filled(
+        rect,
+        8.0,
+        Color32::from_rgba_unmultiplied(theme.panel.r(), theme.panel.g(), theme.panel.b(), 232),
+    );
+    painter.rect_stroke(
+        rect,
+        8.0,
+        Stroke::new(1.0, accent.gamma_multiply(0.72)),
+        egui::StrokeKind::Inside,
+    );
+    painter.circle_filled(pos2(rect.left() + 14.0, rect.center().y), 3.8, accent);
+    painter.galley(
+        pos2(rect.left() + 24.0, rect.top() + 7.0),
+        Arc::clone(galley),
+        theme.text,
+    );
+}
+
 fn point_label(view: &ViewModel, cell: Cell, text: &str) -> String {
     match view.player {
         Some(player) if player == cell => format!("●  {text}  {}", format_cell(cell)),
@@ -3447,6 +3589,28 @@ mod tests {
         assert!(map_width >= 384.0);
         assert_eq!(compact_drawer_width(520.0), COMPACT_DRAWER_MIN_WIDTH);
         assert_eq!(compact_drawer_width(1000.0), COMPACT_DRAWER_MAX_WIDTH);
+    }
+
+    #[test]
+    fn in_app_guide_covers_current_major_workflows() {
+        let guide = GUIDE_SECTIONS
+            .iter()
+            .map(|(title, body)| format!("{title}\n{body}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for topic in [
+            "地图包",
+            "方案 → 地图 → 标记 / 路线",
+            "UTF-8 JSON",
+            "采集资料",
+            "Wiki",
+            "多分支",
+            "task_library",
+            "SHA-256",
+            "APPDATA",
+        ] {
+            assert!(guide.contains(topic), "in-app guide is missing {topic}");
+        }
     }
 
     #[test]
@@ -3653,6 +3817,44 @@ mod tests {
         assert_eq!(guidance_banner_width(400.0), 384.0);
         assert_eq!(guidance_banner_width(240.0), 224.0);
         assert!(guidance_banner_width(240.0) < 240.0);
+    }
+
+    #[test]
+    fn area_only_gatherings_are_visible_as_notices_without_point_markers() {
+        let mut view = ViewModel {
+            gathering_visible: true,
+            chinese_script: ChineseScript::Simplified,
+            gathering_areas: vec![GatheringAreaView {
+                item_id: "hunting:tomato".to_owned(),
+                name: "蕃茄".to_owned(),
+                level_label: "1A".to_owned(),
+                color: [224, 74, 70],
+            }],
+            ..ViewModel::default()
+        };
+
+        let areas = current_map_gathering_areas(&view);
+        assert_eq!(
+            areas
+                .iter()
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>(),
+            ["蕃茄"]
+        );
+        assert_eq!(
+            gathering_area_notice_text(&areas, view.chinese_script),
+            "本图范围采集：蕃茄 1A"
+        );
+
+        // Selecting an unrelated item focuses that item but no longer hides
+        // range records from the other enabled gathering categories.
+        view.gathering.selected_item = Some("hunting:egg".to_owned());
+        assert_eq!(current_map_gathering_areas(&view).len(), 1);
+        view.gathering_visible = false;
+        assert!(current_map_gathering_areas(&view).is_empty());
+        view.gathering_visible = true;
+        view.gathering_areas.clear();
+        assert!(current_map_gathering_areas(&view).is_empty());
     }
 
     #[test]

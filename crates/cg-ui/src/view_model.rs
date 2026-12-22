@@ -132,6 +132,44 @@ pub struct GatheringView {
     pub message: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GatheringVisibility {
+    pub mining: bool,
+    pub hunting: bool,
+    pub logging: bool,
+    pub cutting: bool,
+}
+
+impl Default for GatheringVisibility {
+    fn default() -> Self {
+        Self {
+            mining: true,
+            hunting: true,
+            logging: true,
+            cutting: true,
+        }
+    }
+}
+
+impl GatheringVisibility {
+    pub fn is_visible(self, skill: GatheringSkill) -> bool {
+        match skill {
+            GatheringSkill::Mining => self.mining,
+            GatheringSkill::Hunting => self.hunting,
+            GatheringSkill::Logging => self.logging,
+            GatheringSkill::Cutting => self.cutting,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GatheringAreaView {
+    pub item_id: String,
+    pub name: String,
+    pub level_label: String,
+    pub color: [u8; 3],
+}
+
 #[derive(Clone, Debug)]
 pub struct LibraryMapView {
     pub id: String,
@@ -399,6 +437,8 @@ pub struct ViewModel {
     pub cg_dir: Option<String>,
     pub status_error: Option<String>,
     pub gathering_visible: bool,
+    pub gathering_visibility: GatheringVisibility,
+    pub gathering_areas: Vec<GatheringAreaView>,
     pub gathering: GatheringView,
     pub library: MapLibraryView,
     pub tasks: TaskView,
@@ -437,6 +477,7 @@ pub enum UiAction {
     SetFollow(bool),
     SetStairGuidance(bool),
     SetGatheringVisible(bool),
+    SetGatheringSkillVisible(GatheringSkill, bool),
     SetDarkMode(bool),
     SetTopMost(bool),
     SetZoom(f32),

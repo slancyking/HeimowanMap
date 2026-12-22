@@ -23,17 +23,17 @@ fn only_location<'a>(
 }
 
 #[test]
-fn bundled_guides_replace_the_wiki_pack_and_keep_the_four_skills() {
+fn bundled_guides_and_hunting_supplement_keep_the_four_skills() {
     let pack = GatheringPack::bundled().unwrap();
     assert_eq!(pack.schema_version(), 1);
-    assert_eq!(pack.items().len(), 93);
-    assert_eq!(pack.locations().len(), 161);
+    assert_eq!(pack.items().len(), 109);
+    assert_eq!(pack.locations().len(), 274);
 
     for (skill, item_count, location_count) in [
-        (GatheringSkill::Mining, 19, 34),
-        (GatheringSkill::Hunting, 37, 59),
-        (GatheringSkill::Logging, 26, 44),
-        (GatheringSkill::Cutting, 11, 24),
+        (GatheringSkill::Mining, 20, 72),
+        (GatheringSkill::Hunting, 52, 96),
+        (GatheringSkill::Logging, 26, 80),
+        (GatheringSkill::Cutting, 11, 26),
     ] {
         let items = pack.items_by_skill(skill);
         assert_eq!(items.len(), item_count, "{skill:?} item count");
@@ -62,23 +62,160 @@ fn bundled_guides_replace_the_wiki_pack_and_keep_the_four_skills() {
             "guide-flowers",
             "guide-wood",
             "guide-hunting",
-            "guide-cutting"
+            "guide-cutting",
+            "bluecg-wiki-hunting",
+            "bluecg-wiki-mining",
+            "bluecg-wiki-wood",
+            "bluecg-wiki-flowers",
+            "bluecg-wiki-textile"
         ]
     );
     assert!(pack.items().iter().all(|item| !item.special));
-    for removed in [
-        "冰凍愛麗絲",
-        "孟宗竹",
-        "竹子",
-        "鋼騎之礦",
-        "蝙蝠",
-        "太古的道具",
-    ] {
+    for removed in ["冰凍愛麗絲", "孟宗竹", "竹子", "鋼騎之礦", "太古的道具"] {
         assert!(
             pack.items().iter().all(|item| item.name != removed),
             "old Wiki-only item {removed} leaked into the replacement pack"
         );
     }
+}
+
+#[test]
+fn bluecg_wiki_supplement_adds_task_items_and_missed_cooking_coordinates() {
+    let pack = GatheringPack::bundled().unwrap();
+    assert!(pack
+        .items_by_skill(GatheringSkill::Hunting)
+        .iter()
+        .any(|item| item.id == "hunting:soybean" && item.name == "大豆"));
+    for (item, map, east, south) in [
+        ("peach-striped-snake", 45001, 27, 30),
+        ("peach-mite", 45002, 27, 30),
+        ("peach-crest", 45003, 27, 30),
+        ("black-bream", 33000, 674, 387),
+        ("moss-lizard", 300, 528, 326),
+        ("devil-fish", 300, 282, 404),
+        ("well-frog", 13001, 135, 5),
+        ("sesame-doll", 59502, 198, 128),
+        ("giant-black-shrimp", 59500, 170, 150),
+        ("salmon", 59502, 173, 134),
+    ] {
+        let location = only_location(
+            &pack,
+            &format!("hunting:{item}"),
+            &format!("bluecg:map/0/{map}.dat"),
+        );
+        assert_eq!((location.east, location.south), (Some(east), Some(south)));
+        assert_eq!(location.precision, CoordinatePrecision::Exact);
+    }
+
+    let mackerel: Vec<_> = locations(&pack, "hunting:horse-mackerel")
+        .into_iter()
+        .map(|location| location.cell().unwrap())
+        .collect();
+    assert_eq!(
+        mackerel,
+        [
+            Cell::new(608, 308),
+            Cell::new(514, 196),
+            Cell::new(547, 14),
+            Cell::new(683, 76),
+            Cell::new(644, 61),
+        ]
+    );
+    let apple = only_location(&pack, "hunting:love-apple", "bluecg:map/0/400.dat");
+    assert_eq!(apple.precision, CoordinatePrecision::Nearby);
+    assert_eq!(apple.cell(), Some(Cell::new(267, 558)));
+    assert!(!apple.can_navigate());
+    let bat = only_location(&pack, "hunting:bat", "bluecg:map/0/1152.dat");
+    assert_eq!(bat.precision, CoordinatePrecision::Area);
+    assert_eq!(bat.cell(), None);
+    assert!(bat.note.contains("變身卡製作配方"));
+    let wyrm = only_location(&pack, "hunting:wyrm", "bluecg:map/0/100.dat");
+    assert_eq!(wyrm.precision, CoordinatePrecision::Area);
+    assert_eq!(wyrm.place, "芙蕾雅島全域");
+
+    let soybean = only_location(&pack, "hunting:soybean", "bluecg:map/0/59510.dat");
+    assert_eq!(soybean.cell(), Some(Cell::new(111, 54)));
+    let egg = only_location(&pack, "hunting:egg", "bluecg:map/0/15203.dat");
+    assert_eq!(egg.cell(), Some(Cell::new(80, 38)));
+    let butter = only_location(&pack, "hunting:premium-butter", "bluecg:map/0/43000.dat");
+    assert_eq!(butter.cell(), Some(Cell::new(467, 669)));
+    let onion: Vec<_> = locations(&pack, "hunting:onion-special")
+        .into_iter()
+        .filter(|location| location.map_id == "bluecg:map/0/43000.dat")
+        .collect();
+    assert_eq!(onion.len(), 2);
+    assert!(onion
+        .iter()
+        .any(|location| location.precision == CoordinatePrecision::Area));
+    assert!(pack.source("bluecg-wiki-hunting").is_some());
+}
+
+#[test]
+fn bluecg_wiki_collect_supplement_adds_mining_logging_and_textile_rows() {
+    let pack = GatheringPack::bundled().unwrap();
+    let dragon = only_location(&pack, "mining:blue-dragon-scale", "bluecg:map/0/4409.dat");
+    assert_eq!(dragon.cell(), Some(Cell::new(63, 36)));
+    assert!(dragon.note.contains("魔法大學的測驗"));
+    assert!(dragon.note.contains("彩葉原之戀"));
+
+    for (item, map, cell) in [
+        ("mining:iron", 11004, Cell::new(48, 10)),
+        ("mining:pure-silver", 11022, Cell::new(50, 53)),
+        ("mining:damascus-ore", 46015, Cell::new(78, 35)),
+        ("mining:crimson-ore", 34002, Cell::new(17, 4)),
+        ("logging:yellow-moon", 100, Cell::new(625, 133)),
+        ("logging:red-pine", 100, Cell::new(400, 550)),
+        ("logging:cedar", 43000, Cell::new(433, 698)),
+        ("logging:single-wood", 43000, Cell::new(501, 443)),
+        ("cutting:wool", 30001, Cell::new(147, 348)),
+        ("cutting:yarn", 30001, Cell::new(292, 574)),
+    ] {
+        assert!(
+            locations(&pack, item)
+                .into_iter()
+                .any(
+                    |location| location.map_id == format!("bluecg:map/0/{map}.dat")
+                        && location.cell() == Some(cell)
+                ),
+            "{item} missing ({},{}) on {map}",
+            cell.east,
+            cell.south
+        );
+    }
+
+    for (item, map, cell) in [
+        ("logging:lemongrass", 100, Cell::new(632, 169)),
+        ("logging:peachwood", 100, Cell::new(522, 126)),
+        ("logging:thyme", 59503, Cell::new(150, 268)),
+        ("logging:horse-chestnut", 59505, Cell::new(125, 189)),
+        ("logging:fantasy-flower", 400, Cell::new(667, 320)),
+        ("logging:fantasy-flower", 33000, Cell::new(623, 408)),
+        ("logging:mandrake", 43000, Cell::new(607, 764)),
+    ] {
+        assert!(locations(&pack, item).into_iter().any(|location| {
+            location.map_id == format!("bluecg:map/0/{map}.dat") && location.cell() == Some(cell)
+        }));
+    }
+
+    let bridge = locations(&pack, "mining:mythril")
+        .into_iter()
+        .find(|location| {
+            location.map_id == "bluecg:map/0/59503.dat"
+                && location.cell() == Some(Cell::new(189, 130))
+        })
+        .unwrap();
+    assert!(bridge.note.contains("混合幻之銀"));
+    assert_eq!(
+        locations(&pack, "mining:iron")
+            .into_iter()
+            .filter(|location| location.map_id == "bluecg:map/0/11000.dat")
+            .count(),
+        2
+    );
+    assert!(pack.source("bluecg-wiki-mining").is_some());
+    assert!(pack.source("bluecg-wiki-wood").is_some());
+    assert!(pack.source("bluecg-wiki-flowers").is_some());
+    assert!(pack.source("bluecg-wiki-textile").is_some());
 }
 
 #[test]
@@ -155,8 +292,8 @@ fn guide_level_labels_and_cloth_aliases_are_preserved() {
     assert_eq!(
         mining_labels,
         [
-            "1A", "1B", "2", "3A", "3B", "3C", "4", "5A", "5B", "6", "7", "8A", "8B", "8C", "9A",
-            "9B", "10A", "10B", "11"
+            "1A", "1B", "2", "3A", "3B", "3C", "4", "5A", "5B", "6", "7", "8A", "8B", "8C", "8",
+            "9A", "9B", "10A", "10B", "11"
         ]
     );
     let cutting = pack.items_by_skill(GatheringSkill::Cutting);
@@ -192,10 +329,11 @@ fn guide_notes_cover_independent_and_vertically_shared_cells() {
     assert_eq!(apple_mint[1].note, "由玩家提供 可回補");
 
     let hemlock = locations(&pack, "logging:hemlock");
-    assert_eq!(hemlock.len(), 3);
+    assert_eq!(hemlock.len(), 4);
     assert_eq!(hemlock[0].note, "兩者距離、量產相近");
     assert_eq!(hemlock[1].note, "兩者距離、量產相近");
     assert_eq!(hemlock[2].note, "由玩家推薦 產量高");
+    assert_eq!(hemlock[3].note, "");
 
     let eel = locations(&pack, "hunting:conger-eel");
     assert_eq!(eel.len(), 2);
@@ -219,15 +357,16 @@ fn guide_notes_cover_independent_and_vertically_shared_cells() {
         ]
     );
 
-    let fox = only_location(&pack, "hunting:fox-pelt", "bluecg:map/0/13001.dat");
+    let fox = only_location(&pack, "hunting:fox-pelt", "bluecg:map/0/15568.dat");
     assert_eq!(fox.note.lines().count(), 8);
     assert!(fox.note.starts_with("混合腐欄的樹枝\n需持有米摩沙的弦樂器"));
+    assert!(fox.note.contains("米摩沙的弦樂器可以放入BBS"));
     assert_eq!(
         pack.locations()
             .iter()
             .filter(|location| !location.note.is_empty())
             .count(),
-        111
+        142
     );
 }
 
@@ -321,13 +460,11 @@ fn reviewed_range_points_are_navigation_ready() {
             .into_iter()
             .filter(|location| location.map_id == map_id)
             .collect();
-        if expected_cells.len() == 1 {
-            // Hemlock and bamboo also have other locations on different maps.
-            found.retain(|location| location.precision == CoordinatePrecision::Exact);
-            if item_id == "hunting:onion-special" {
-                found.truncate(1);
-            }
-        }
+        // This regression covers authored ranges converted to walkable centers;
+        // ordinary exact points imported from the Wiki are intentionally excluded.
+        found.retain(|location| {
+            location.precision == CoordinatePrecision::Exact && location.place.contains('~')
+        });
         let actual: Vec<_> = found
             .iter()
             .map(|location| location.cell().unwrap())
@@ -348,14 +485,21 @@ fn reviewed_range_points_are_navigation_ready() {
             .iter()
             .filter(|location| location.precision == CoordinatePrecision::Exact)
             .count(),
-        148
+        246
     );
     assert_eq!(
         pack.locations()
             .iter()
             .filter(|location| location.precision == CoordinatePrecision::Area)
             .count(),
-        5
+        18
+    );
+    assert_eq!(
+        pack.locations()
+            .iter()
+            .filter(|location| location.precision == CoordinatePrecision::Nearby)
+            .count(),
+        10
     );
 }
 
@@ -371,7 +515,13 @@ fn nearby_routes_and_unbounded_ranges_never_become_navigation_targets() {
         Err(NavigationRejection::Imprecise)
     );
 
-    let stairs = only_location(&pack, "mining:iron", "bluecg:map/0/11000.dat");
+    let stairs = locations(&pack, "mining:iron")
+        .into_iter()
+        .find(|location| {
+            location.map_id == "bluecg:map/0/11000.dat"
+                && location.precision == CoordinatePrecision::Area
+        })
+        .unwrap();
     assert_eq!(stairs.precision, CoordinatePrecision::Area);
     assert_eq!(stairs.cell(), None);
     assert_eq!(stairs.note, "非礦工限定");
@@ -423,8 +573,13 @@ fn reviewed_place_names_bind_to_the_correct_map_files() {
     assert_eq!((egg.east, egg.south), (Some(173), Some(134)));
     assert_eq!(egg.note, "法術系建議採點 不受傷");
 
-    let fox = only_location(&pack, "hunting:fox-pelt", "bluecg:map/0/13001.dat");
+    let fox = only_location(&pack, "hunting:fox-pelt", "bluecg:map/0/15568.dat");
     assert_eq!((fox.east, fox.south), (Some(65), Some(21)));
+    assert_eq!(fox.place, "風之洞窟頂層 大風穴山頂(65.21)");
+    assert!(pack
+        .locations_for_item("hunting:fox-pelt")
+        .iter()
+        .all(|location| location.map_id == "bluecg:map/0/15568.dat"));
 
     let melon = only_location(&pack, "hunting:abanis-melon", "bluecg:map/0/4400.dat");
     assert_eq!((melon.east, melon.south), (Some(88), Some(76)));
@@ -438,7 +593,13 @@ fn reviewed_place_names_bind_to_the_correct_map_files() {
         .iter()
         .all(|location| location.map_id == "bluecg:map/0/4457.dat"));
 
-    let onion = only_location(&pack, "hunting:onion-special", "bluecg:map/0/43000.dat");
+    let onion = locations(&pack, "hunting:onion-special")
+        .into_iter()
+        .find(|location| {
+            location.map_id == "bluecg:map/0/43000.dat"
+                && location.precision == CoordinatePrecision::Exact
+        })
+        .unwrap();
     assert_eq!(onion.place, "庫魯克斯島 (740,555 ~ 750,565)");
 
     let crimson = only_location(&pack, "mining:crimson-ore", "bluecg:map/0/46014.dat");
@@ -455,6 +616,7 @@ fn reviewed_place_names_bind_to_the_correct_map_files() {
 
     let mandrake_places: Vec<_> = locations(&pack, "logging:mandrake")
         .into_iter()
+        .filter(|location| location.place.contains('~'))
         .map(|location| location.place.as_str())
         .collect();
     assert_eq!(
@@ -466,6 +628,7 @@ fn reviewed_place_names_bind_to_the_correct_map_files() {
     );
     assert!(locations(&pack, "logging:mandrake")
         .iter()
+        .filter(|location| location.place.contains('~'))
         .all(|location| location.map_id == "bluecg:map/0/43000.dat"));
 
     let bamboo = only_location(&pack, "hunting:bamboo-shoot", "bluecg:map/0/30001.dat");

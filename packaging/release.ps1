@@ -25,6 +25,8 @@ try {
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $root "target\x86_64-pc-windows-msvc\release\cg-app.exe") (Join-Path $stage "heimowan-map.exe")
     Copy-Item -LiteralPath (Join-Path $root "README.md") $stage
+    Copy-Item -LiteralPath (Join-Path $root "USER_GUIDE.md") $stage
+    Copy-Item -LiteralPath (Join-Path $root "CHANGELOG.md") $stage
     Copy-Item -LiteralPath (Join-Path $root "PRIVACY.md") $stage
     Copy-Item -LiteralPath (Join-Path $root "LICENSE") $stage
     Copy-Item -LiteralPath (Join-Path $root "NOTICE.md") $stage

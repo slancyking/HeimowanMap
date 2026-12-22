@@ -311,6 +311,9 @@
       "level": 1,
       "level_label": "1A",
       "order": 1,
+      "aliases": [
+        "番茄"
+      ],
       "color": [
         224,
         74,
@@ -2499,9 +2502,9 @@
       "source_id": "guide-hunting"
     },
     {
-      "id": "hunting:fox-pelt:r039:1:13001:65:21",
+      "id": "hunting:fox-pelt:r039:1:15568:65:21",
       "item_id": "hunting:fox-pelt",
-      "map_id": "bluecg:map/0/13001.dat",
+      "map_id": "bluecg:map/0/15568.dat",
       "place": "風之洞窟頂層 大風穴山頂(65.21)",
       "east": 65,
       "south": 21,

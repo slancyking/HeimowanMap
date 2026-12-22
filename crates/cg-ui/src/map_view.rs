@@ -4,7 +4,9 @@ use crate::app::{
 };
 use crate::icon_cache::GatheringIconCache;
 use crate::theme::Theme;
-use crate::view_model::{AnnotationView, MapScene, UiAction, ViewModel};
+use crate::view_model::{
+    AnnotationView, GatheringPointView, GatheringRecordView, MapScene, UiAction, ViewModel,
+};
 use cg_core::chinese::{ui_text, ChineseScript};
 use cg_core::Cell;
 use cg_guide::{
@@ -1812,6 +1814,14 @@ impl MapLibraryUi {
                         .zip(&annotation_centers)
                         .find(|(_, center)| center.distance(cursor) <= 18.0)
                         .map(|(annotation, _)| annotation);
+                    let hovering_gathering = hovering_annotation
+                        .is_none()
+                        .then(|| {
+                            hovered_gathering_point(&scene.gathering, cursor, |cell| {
+                                to_screen(cell.east, cell.south)
+                            })
+                        })
+                        .flatten();
                     let map_position = isometric_inverse(cursor - origin, cw, ch);
                     let east = map_position.x.floor() as i32;
                     let south = map_position.y.floor() as i32;
@@ -1836,6 +1846,12 @@ impl MapLibraryUi {
                                     annotation.note.clone()
                                 }
                             )
+                        } else if let Some(point) = hovering_gathering {
+                            let record = selected
+                                .gathering_records
+                                .iter()
+                                .find(|record| record.key == point.key);
+                            gathering_tooltip_text(point, record, view.chinese_script)
                         } else {
                             self.t(&format!("东 {}, 南 {}", east, south), view.chinese_script)
                         };
@@ -1843,7 +1859,11 @@ impl MapLibraryUi {
                             text,
                             egui::FontId::proportional(13.0),
                             theme.text,
-                            280.0,
+                            if hovering_gathering.is_some() {
+                                300.0
+                            } else {
+                                280.0
+                            },
                         );
                         let tooltip =
                             hover_tooltip_rect(cursor, galley.size() + vec2(14.0, 8.0), canvas);
@@ -2930,6 +2950,71 @@ pub(crate) fn annotation_glyph(kind: AnnotationKind) -> &'static str {
     }
 }
 
+fn hovered_gathering_point(
+    points: &[GatheringPointView],
+    cursor: Pos2,
+    to_screen: impl Fn(Cell) -> Pos2,
+) -> Option<&GatheringPointView> {
+    const HOVER_RADIUS: f32 = 16.0;
+    let mut closest: Option<(&GatheringPointView, f32)> = None;
+    // Later rows are painted above earlier rows, so equal-distance overlaps
+    // resolve to the icon the player can actually see on top.
+    for point in points.iter().rev() {
+        let distance = to_screen(point.cell).distance(cursor);
+        if distance <= HOVER_RADIUS
+            && closest.is_none_or(|(_, closest_distance)| distance < closest_distance)
+        {
+            closest = Some((point, distance));
+        }
+    }
+    closest.map(|(point, _)| point)
+}
+
+fn gathering_tooltip_text(
+    point: &GatheringPointView,
+    record: Option<&GatheringRecordView>,
+    script: ChineseScript,
+) -> String {
+    let mut lines = vec![
+        format!(
+            "{} · {} Lv.{}",
+            ui_text("采集物", script),
+            point.name,
+            point.level
+        ),
+        format!(
+            "{} {}, {} {}",
+            ui_text("东", script),
+            point.cell.east,
+            ui_text("南", script),
+            point.cell.south
+        ),
+    ];
+    if point.precision == CoordinatePrecision::Nearby {
+        lines.push(format!(
+            "{}：{}",
+            ui_text("位置精度", script),
+            ui_text("附近参照，仅供查阅，不可导航", script)
+        ));
+    }
+    if let Some(place) = record
+        .map(|record| record.place.as_str())
+        .filter(|place| !place.is_empty())
+    {
+        lines.push(format!("{}：{place}", ui_text("位置", script)));
+    }
+    lines.push(format!(
+        "{}：{}",
+        ui_text("备注", script),
+        if point.note.is_empty() {
+            ui_text("无", script)
+        } else {
+            point.note.clone()
+        }
+    ));
+    lines.join("\n")
+}
+
 /// Keep markers from different active schemes readable when they share a cell.
 pub(crate) fn annotation_screen_centers(
     annotations: &[AnnotationView],
@@ -3273,6 +3358,50 @@ mod tests {
         assert!(centers[0].distance(centers[2]) > 18.0);
         assert!(centers[1].distance(centers[2]) > 18.0);
         assert_eq!(centers[3], pos2(4.0, 4.0));
+    }
+
+    #[test]
+    fn hovering_gathering_point_shows_name_coordinates_place_and_multiline_note() {
+        let point = |key: &str, name: &str, cell| GatheringPointView {
+            key: key.to_owned(),
+            item_id: format!("item:{key}"),
+            name: name.to_owned(),
+            level: 1,
+            cell,
+            precision: CoordinatePrecision::Nearby,
+            origin: cg_guide::MarkerOrigin::BuiltIn,
+            note: "酸甜\n可多吃".to_owned(),
+            color: [224, 74, 70],
+            icon_key: None,
+            icon_path: None,
+        };
+        let points = vec![
+            point("back", "后排", Cell::new(42, 17)),
+            point("tomato", "番茄", Cell::new(42, 17)),
+            point("neighbor", "邻近采集点", Cell::new(43, 17)),
+        ];
+        let to_screen = |cell: Cell| pos2(cell.east as f32 * 10.0, cell.south as f32 * 10.0);
+        let hit = hovered_gathering_point(&points, pos2(424.0, 174.0), to_screen).unwrap();
+        assert_eq!(hit.key, "tomato");
+
+        let record = GatheringRecordView {
+            key: "tomato".to_owned(),
+            item_id: "item:tomato".to_owned(),
+            name: "番茄".to_owned(),
+            level: 1,
+            cell: Some(Cell::new(42, 17)),
+            precision: CoordinatePrecision::Nearby,
+            origin: cg_guide::MarkerOrigin::BuiltIn,
+            place: "索奇亚 (100,200 ~ 120,220)".to_owned(),
+            note: "酸甜\n可多吃".to_owned(),
+            color: [224, 74, 70],
+            icon_key: None,
+            icon_path: None,
+        };
+        assert_eq!(
+            gathering_tooltip_text(hit, Some(&record), ChineseScript::Simplified),
+            "采集物 · 番茄 Lv.1\n东 42, 南 17\n位置精度：附近参照，仅供查阅，不可导航\n位置：索奇亚 (100,200 ~ 120,220)\n备注：酸甜\n可多吃"
+        );
     }
 
     #[test]

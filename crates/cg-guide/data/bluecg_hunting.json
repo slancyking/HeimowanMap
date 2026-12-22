@@ -1,0 +1,633 @@
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "id": "bluecg-wiki-hunting",
+      "title": "水藍魔力 WIKI · 狩獵調查",
+      "url": "https://wiki.biligame.com/bluecg/%E7%8B%A9%E7%8C%8E%E8%B0%83%E6%9F%A5",
+      "retrieved_at": "2026-12-22",
+      "attribution": "補齊 ODT 指南未收錄的料理材料座標與任務狩獵道具；地圖綁定依 BlueCG 用戶端與 GMSV MapTransName.txt 核對。"
+    }
+  ],
+  "items": [
+    {
+      "id": "hunting:soybean",
+      "name": "大豆",
+      "skill": "hunting",
+      "level": 1,
+      "level_label": "1",
+      "order": 101,
+      "color": [
+        186,
+        168,
+        92
+      ],
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:bat",
+      "name": "蝙蝠",
+      "skill": "hunting",
+      "level": 1,
+      "level_label": "1",
+      "order": 102,
+      "color": [
+        126,
+        104,
+        162
+      ],
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:peach-striped-snake",
+      "name": "桃連蛇",
+      "skill": "hunting",
+      "level": 2,
+      "level_label": "2",
+      "order": 103,
+      "color": [
+        214,
+        112,
+        142
+      ],
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:peach-mite",
+      "name": "桃茂",
+      "skill": "hunting",
+      "level": 2,
+      "level_label": "2",
+      "order": 104,
+      "color": [
+        226,
+        136,
+        154
+      ],
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:peach-crest",
+      "name": "桃冠",
+      "skill": "hunting",
+      "level": 2,
+      "level_label": "2",
+      "order": 105,
+      "color": [
+        236,
+        162,
+        174
+      ],
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:black-bream",
+      "name": "石鯛魚",
+      "skill": "hunting",
+      "level": 2,
+      "level_label": "2",
+      "order": 106,
+      "color": [
+        104,
+        144,
+        164
+      ],
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:horse-mackerel",
+      "name": "竹筴魚",
+      "skill": "hunting",
+      "level": 4,
+      "level_label": "4",
+      "order": 107,
+      "color": [
+        74,
+        148,
+        148
+      ],
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:moss-lizard",
+      "name": "摩斯蜥蜴",
+      "skill": "hunting",
+      "level": 4,
+      "level_label": "4",
+      "order": 108,
+      "color": [
+        112,
+        150,
+        96
+      ],
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:devil-fish",
+      "name": "惡魔魚",
+      "skill": "hunting",
+      "level": 4,
+      "level_label": "4",
+      "order": 109,
+      "color": [
+        109,
+        112,
+        158
+      ],
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:well-frog",
+      "name": "井底蛙",
+      "skill": "hunting",
+      "level": 4,
+      "level_label": "4",
+      "order": 110,
+      "color": [
+        72,
+        146,
+        126
+      ],
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:sesame-doll",
+      "name": "芝麻娃娃",
+      "skill": "hunting",
+      "level": 5,
+      "level_label": "5",
+      "order": 111,
+      "color": [
+        192,
+        158,
+        108
+      ],
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:love-apple",
+      "name": "戀愛蘋果",
+      "skill": "hunting",
+      "level": 5,
+      "level_label": "5",
+      "order": 112,
+      "color": [
+        216,
+        88,
+        94
+      ],
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:giant-black-shrimp",
+      "name": "大黑蝦",
+      "skill": "hunting",
+      "level": 5,
+      "level_label": "5",
+      "order": 113,
+      "color": [
+        96,
+        100,
+        112
+      ],
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:salmon",
+      "name": "鮭魚",
+      "skill": "hunting",
+      "level": 5,
+      "level_label": "5",
+      "order": 114,
+      "color": [
+        230,
+        126,
+        94
+      ],
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:wyrm",
+      "name": "土龍",
+      "skill": "hunting",
+      "level": 10,
+      "level_label": "10",
+      "order": 115,
+      "color": [
+        168,
+        126,
+        74
+      ],
+      "source_id": "bluecg-wiki-hunting"
+    }
+  ],
+  "locations": [
+    {
+      "id": "hunting:egg:bili:15203:80:38:1",
+      "item_id": "hunting:egg",
+      "map_id": "bluecg:map/0/15203.dat",
+      "place": "海賊之島(80,38)",
+      "east": 80,
+      "south": 38,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:egg:bili:33000:621:270:2",
+      "item_id": "hunting:egg",
+      "map_id": "bluecg:map/0/33000.dat",
+      "place": "坎那貝拉村外西北角落(621,270)",
+      "east": 621,
+      "south": 270,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:flour:bili:15203:36:53:3",
+      "item_id": "hunting:flour",
+      "map_id": "bluecg:map/0/15203.dat",
+      "place": "海賊之島(36,53)",
+      "east": 36,
+      "south": 53,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:deer-hide:bili:100:616:236:4",
+      "item_id": "hunting:deer-hide",
+      "map_id": "bluecg:map/0/100.dat",
+      "place": "芙蕾雅伊爾村域(616,236)",
+      "east": 616,
+      "south": 236,
+      "precision": "exact",
+      "note": "需使用狩獵體驗，否則會獵到雞蛋，並混有傳說的鹿皮",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:green-onion:bili:59503:56:189:5",
+      "item_id": "hunting:green-onion",
+      "map_id": "bluecg:map/0/59503.dat",
+      "place": "布拉基姆高地(56,189)",
+      "east": 56,
+      "south": 189,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:green-onion:bili:59504:56:189:6",
+      "item_id": "hunting:green-onion",
+      "map_id": "bluecg:map/0/59504.dat",
+      "place": "布拉基姆高地(56,189)",
+      "east": 56,
+      "south": 189,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:milk:bili:43000:275:882:7",
+      "item_id": "hunting:milk",
+      "map_id": "bluecg:map/0/43000.dat",
+      "place": "庫魯克斯島魯米那斯村域(275,882)",
+      "east": 275,
+      "south": 882,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:soybean:bili:59510:111:54:8",
+      "item_id": "hunting:soybean",
+      "map_id": "bluecg:map/0/59510.dat",
+      "place": "法蘭城遺跡(111,54)",
+      "east": 111,
+      "south": 54,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:salt:bili:15203:36:20:9",
+      "item_id": "hunting:salt",
+      "map_id": "bluecg:map/0/15203.dat",
+      "place": "海賊之島(36,20)",
+      "east": 36,
+      "south": 20,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:pepper-spice:bili:59503:151:264:10",
+      "item_id": "hunting:pepper-spice",
+      "map_id": "bluecg:map/0/59503.dat",
+      "place": "布拉基姆高地(151,264)",
+      "east": 151,
+      "south": 264,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:pepper-spice:bili:59504:151:264:11",
+      "item_id": "hunting:pepper-spice",
+      "map_id": "bluecg:map/0/59504.dat",
+      "place": "布拉基姆高地(151,264)",
+      "east": 151,
+      "south": 264,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:pepper-spice:bili:43000:546:857:12",
+      "item_id": "hunting:pepper-spice",
+      "map_id": "bluecg:map/0/43000.dat",
+      "place": "庫魯克斯島米諾基亞村東門外(546,857)",
+      "east": 546,
+      "south": 857,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:rice-grain:bili:400:286:512:13",
+      "item_id": "hunting:rice-grain",
+      "map_id": "bluecg:map/0/400.dat",
+      "place": "傑諾瓦村東門出去不過橋(286,512)",
+      "east": 286,
+      "south": 512,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:premium-butter:bili:43000:467:669:14",
+      "item_id": "hunting:premium-butter",
+      "map_id": "bluecg:map/0/43000.dat",
+      "place": "庫魯克斯島過橋往魯米村路上(467,669)",
+      "east": 467,
+      "south": 669,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:chili:bili:400:309:446:15",
+      "item_id": "hunting:chili",
+      "map_id": "bluecg:map/0/400.dat",
+      "place": "莎蓮娜島傑諾瓦域東邊(309,446)",
+      "east": 309,
+      "south": 446,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:crab:bili:400:361:481:16",
+      "item_id": "hunting:crab",
+      "map_id": "bluecg:map/0/400.dat",
+      "place": "莎蓮娜島傑諾瓦域東邊過橋(361,481)",
+      "east": 361,
+      "south": 481,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:marble-beef:bili:43000:491:873:17",
+      "item_id": "hunting:marble-beef",
+      "map_id": "bluecg:map/0/43000.dat",
+      "place": "庫魯克斯島米諾基亞村東門外(491,873)",
+      "east": 491,
+      "south": 873,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:marble-beef:bili:400:554:271:18",
+      "item_id": "hunting:marble-beef",
+      "map_id": "bluecg:map/0/400.dat",
+      "place": "蒂娜村北門出去(554,271)",
+      "east": 554,
+      "south": 271,
+      "precision": "exact",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:onion-special:bili:43000:area:19",
+      "item_id": "hunting:onion-special",
+      "map_id": "bluecg:map/0/43000.dat",
+      "place": "庫魯克斯島 米諾基亞鎮南方 (479,862 ~ 484,868)",
+      "east": null,
+      "south": null,
+      "precision": "area",
+      "note": "",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:bat:bili:1152:area:20",
+      "item_id": "hunting:bat",
+      "map_id": "bluecg:map/0/1152.dat",
+      "place": "法蘭城畢夫魯家(206,37)的廚房",
+      "east": null,
+      "south": null,
+      "precision": "area",
+      "note": "用途：變身卡製作配方",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:peach-striped-snake:bili:45001:27:30:21",
+      "item_id": "hunting:peach-striped-snake",
+      "map_id": "bluecg:map/0/45001.dat",
+      "place": "世外桃源2(27,30)",
+      "east": 27,
+      "south": 30,
+      "precision": "exact",
+      "note": "用途：做壞事的仙人",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:peach-mite:bili:45002:27:30:22",
+      "item_id": "hunting:peach-mite",
+      "map_id": "bluecg:map/0/45002.dat",
+      "place": "世外桃源3(27,30)",
+      "east": 27,
+      "south": 30,
+      "precision": "exact",
+      "note": "用途：做壞事的仙人",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:peach-crest:bili:45003:27:30:23",
+      "item_id": "hunting:peach-crest",
+      "map_id": "bluecg:map/0/45003.dat",
+      "place": "世外桃源4(27,30)",
+      "east": 27,
+      "south": 30,
+      "precision": "exact",
+      "note": "用途：做壞事的仙人",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:black-bream:bili:33000:674:387:24",
+      "item_id": "hunting:black-bream",
+      "map_id": "bluecg:map/0/33000.dat",
+      "place": "坎那貝拉村域(674,387)",
+      "east": 674,
+      "south": 387,
+      "precision": "exact",
+      "note": "用途：航班開通、火鍋",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:horse-mackerel:bili:100:608:308:25",
+      "item_id": "hunting:horse-mackerel",
+      "map_id": "bluecg:map/0/100.dat",
+      "place": "伊爾村西邊的兩個海灘之間(608,308)",
+      "east": 608,
+      "south": 308,
+      "precision": "exact",
+      "note": "混合蕃茄\n用途：航班開通、火鍋",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:horse-mackerel:bili:100:514:196:26",
+      "item_id": "hunting:horse-mackerel",
+      "map_id": "bluecg:map/0/100.dat",
+      "place": "芙蕾雅(514,196)",
+      "east": 514,
+      "south": 196,
+      "precision": "exact",
+      "note": "混合蕃茄、鹿皮\n用途：航班開通、火鍋",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:horse-mackerel:bili:100:547:14:27",
+      "item_id": "hunting:horse-mackerel",
+      "map_id": "bluecg:map/0/100.dat",
+      "place": "亞留特村北西海岸(547,14)",
+      "east": 547,
+      "south": 14,
+      "precision": "exact",
+      "note": "用途：航班開通、火鍋",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:horse-mackerel:bili:100:683:76:28",
+      "item_id": "hunting:horse-mackerel",
+      "map_id": "bluecg:map/0/100.dat",
+      "place": "亞留特村東邊海岸(683,76)",
+      "east": 683,
+      "south": 76,
+      "precision": "exact",
+      "note": "用途：航班開通、火鍋",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:horse-mackerel:bili:100:644:61:29",
+      "item_id": "hunting:horse-mackerel",
+      "map_id": "bluecg:map/0/100.dat",
+      "place": "芙蕾雅亞留特域(644,61)",
+      "east": 644,
+      "south": 61,
+      "precision": "exact",
+      "note": "用途：航班開通、火鍋",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:moss-lizard:bili:300:528:326:30",
+      "item_id": "hunting:moss-lizard",
+      "map_id": "bluecg:map/0/300.dat",
+      "place": "索奇亞(528,326)",
+      "east": 528,
+      "south": 326,
+      "precision": "exact",
+      "note": "需鑑定，混合腐爛的樹枝\n用途：魔族改造計畫",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:devil-fish:bili:300:282:404:31",
+      "item_id": "hunting:devil-fish",
+      "map_id": "bluecg:map/0/300.dat",
+      "place": "索奇亞島(282,404)",
+      "east": 282,
+      "south": 404,
+      "precision": "exact",
+      "note": "需鑑定，混合腐爛的樹枝\n用途：日常任務、魔族改造計畫",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:well-frog:bili:13001:135:5:32",
+      "item_id": "hunting:well-frog",
+      "map_id": "bluecg:map/0/13001.dat",
+      "place": "洪恩大風穴(135,5)",
+      "east": 135,
+      "south": 5,
+      "precision": "exact",
+      "note": "需鑑定，混合腐爛的樹枝\n用途：魔族改造計畫",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:sesame-doll:bili:59502:198:128:33",
+      "item_id": "hunting:sesame-doll",
+      "map_id": "bluecg:map/0/59502.dat",
+      "place": "梅布爾隘地(198,128)",
+      "east": 198,
+      "south": 128,
+      "precision": "exact",
+      "note": "芝麻娃娃：白菜＝4：1600\n用途：愛慕的巧克力、家族設立",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:love-apple:bili:400:267:558:34",
+      "item_id": "hunting:love-apple",
+      "map_id": "bluecg:map/0/400.dat",
+      "place": "莎蓮娜島傑諾瓦(267,558)附近",
+      "east": 267,
+      "south": 558,
+      "precision": "nearby",
+      "note": "用途：愛慕的巧克力、月亮俱樂部飾品製作配方、藥劑配方",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:giant-black-shrimp:bili:59500:170:150:35",
+      "item_id": "hunting:giant-black-shrimp",
+      "map_id": "bluecg:map/0/59500.dat",
+      "place": "蓋雷布倫森林(170,150)",
+      "east": 170,
+      "south": 150,
+      "precision": "exact",
+      "note": "混合神聖米\n用途：控窯樂",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:salmon:bili:59502:173:134:36",
+      "item_id": "hunting:salmon",
+      "map_id": "bluecg:map/0/59502.dat",
+      "place": "梅布爾隘地(173,134)",
+      "east": 173,
+      "south": 134,
+      "precision": "exact",
+      "note": "混合雞蛋、雞肉\n用途：飄風之蘭、古代冰室",
+      "source_id": "bluecg-wiki-hunting"
+    },
+    {
+      "id": "hunting:wyrm:bili:100:area:37",
+      "item_id": "hunting:wyrm",
+      "map_id": "bluecg:map/0/100.dat",
+      "place": "芙蕾雅島全域",
+      "east": null,
+      "south": null,
+      "precision": "area",
+      "note": "用途：寶石精煉",
+      "source_id": "bluecg-wiki-hunting"
+    }
+  ]
+}

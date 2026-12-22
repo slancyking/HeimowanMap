@@ -9,7 +9,7 @@ use cg_game::game_reader::{GameReader, GameSnapshot};
 use cg_game::identity::{extract_line_name, format_display_name, Identity};
 use cg_game::session::{ConnectionState, DetectionTracker, PollInput};
 use cg_game::windows::{list_game_windows, WindowInfo};
-use cg_guide::{AnnotationKind, CoordinatePrecision, NavigationRejection};
+use cg_guide::{AnnotationKind, CoordinatePrecision, GatheringSkill, NavigationRejection};
 use cg_map::{
     find_stairs, find_teleports, infer_collision_mode, GraphicCatalog, GraphicCatalogCache,
     MapColors, MapData, MapPixels, MarkerKind, TeleportGroup, TerrainMap,
@@ -21,8 +21,8 @@ use cg_settings::{
 };
 use cg_ui::app::{DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE, WINDOW_LAYOUT_VERSION};
 use cg_ui::view_model::{
-    AnnotationVisibility, ConnectionStatus, MapLibraryView, MapScene, NamedPoint, RouteView,
-    StairPoint, UiAction, ViewModel, WindowChoice,
+    AnnotationVisibility, ConnectionStatus, GatheringAreaView, GatheringVisibility, MapLibraryView,
+    MapScene, NamedPoint, RouteView, StairPoint, UiAction, ViewModel, WindowChoice,
 };
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -383,6 +383,15 @@ impl AppController {
             }
             UiAction::SetGatheringVisible(visible) => {
                 self.settings.gathering_visible = visible;
+                self.save_settings();
+            }
+            UiAction::SetGatheringSkillVisible(skill, visible) => {
+                match skill {
+                    GatheringSkill::Mining => self.settings.gathering_mining_visible = visible,
+                    GatheringSkill::Hunting => self.settings.gathering_hunting_visible = visible,
+                    GatheringSkill::Logging => self.settings.gathering_logging_visible = visible,
+                    GatheringSkill::Cutting => self.settings.gathering_cutting_visible = visible,
+                }
                 self.save_settings();
             }
             UiAction::SetAnnotationVisible(kind, visible) => {
@@ -1073,18 +1082,60 @@ impl AppController {
         let current_map_id = visible_path
             .and_then(|path| self.guide.map_id_for_path(path))
             .map(str::to_owned);
+        let gathering_visibility = GatheringVisibility {
+            mining: self.settings.gathering_mining_visible,
+            hunting: self.settings.gathering_hunting_visible,
+            logging: self.settings.gathering_logging_visible,
+            cutting: self.settings.gathering_cutting_visible,
+        };
+        let gathering_script = self.settings.game_text_script;
         let live_gathering = if self.settings.gathering_visible {
             current_map_id.as_deref().map_or_else(Vec::new, |map_id| {
-                let selected = self.guide.gathering_item();
-                let skill = selected.is_none().then_some(self.guide.gathering_skill());
-                gathering_points(
-                    self.guide.gathering(),
-                    self.guide.data_dir(),
-                    map_id,
-                    skill,
-                    selected,
-                    self.settings.game_text_script,
-                )
+                GatheringSkill::ALL
+                    .into_iter()
+                    .filter(|skill| gathering_visibility.is_visible(*skill))
+                    .flat_map(|skill| {
+                        gathering_points(
+                            self.guide.gathering(),
+                            self.guide.data_dir(),
+                            map_id,
+                            Some(skill),
+                            None,
+                            gathering_script,
+                        )
+                    })
+                    .collect()
+            })
+        } else {
+            Vec::new()
+        };
+        let gathering_areas = if self.settings.gathering_visible {
+            current_map_id.as_deref().map_or_else(Vec::new, |map_id| {
+                let library = self.guide.gathering();
+                GatheringSkill::ALL
+                    .into_iter()
+                    .filter(|skill| gathering_visibility.is_visible(*skill))
+                    .flat_map(|skill| library.pack().items_by_skill(skill))
+                    .filter(|item| {
+                        library
+                            .locations_for_item(&item.id)
+                            .into_iter()
+                            .any(|location| {
+                                location.precision == CoordinatePrecision::Area
+                                    && location.map_id.eq_ignore_ascii_case(map_id)
+                            })
+                    })
+                    .map(|item| GatheringAreaView {
+                        item_id: item.id.clone(),
+                        name: item.display_name(gathering_script),
+                        level_label: if item.level_label.is_empty() {
+                            item.level.to_string()
+                        } else {
+                            item.level_label.clone()
+                        },
+                        color: item.color,
+                    })
+                    .collect()
             })
         } else {
             Vec::new()
@@ -1308,6 +1359,8 @@ impl AppController {
             follow_player: self.settings.follow_player,
             stair_guidance: self.settings.stair_guidance,
             gathering_visible: self.settings.gathering_visible,
+            gathering_visibility,
+            gathering_areas,
             dark_mode: self.settings.dark_mode,
             top_most: self.settings.top_most,
             zoom: self.current_zoom,
@@ -2835,6 +2888,106 @@ mod tests {
 
         assert_eq!(controller.tracker.target(), Some(Cell::new(2, 2)));
         assert!(controller.view_model().gathering.message.is_some());
+    }
+
+    #[test]
+    fn main_map_gathering_categories_default_to_all_and_filter_independently() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.loaded.as_mut().unwrap().key = "map\\0\\43000.dat".to_owned();
+        controller.tracker.observe(PollInput {
+            process_id: 42,
+            title: "BlueCG [露比 I] Map:库鲁克斯岛 Name:角色 Hp:100",
+            memory_identity: Some(&MemoryIdentity::default()),
+            map_path: Some("map\\0\\43000.dat"),
+        });
+        controller.settings.gathering_visible = true;
+
+        let view = controller.view_model();
+        let scene = view.scene.expect("visible gathering map");
+        assert_eq!(scene.gathering.len(), 33);
+        let hunting_count = scene
+            .gathering
+            .iter()
+            .filter(|point| point.item_id.starts_with("hunting:"))
+            .count();
+        let logging_count = scene
+            .gathering
+            .iter()
+            .filter(|point| point.item_id.starts_with("logging:"))
+            .count();
+        assert!(hunting_count > 0);
+        assert!(logging_count > 0);
+        assert_eq!(hunting_count + logging_count, scene.gathering.len());
+
+        // Browsing a skill and expanding one item only focuses that item; it
+        // must not remove other enabled categories from the main map.
+        controller.apply(UiAction::SetGatheringSkill(GatheringSkill::Hunting));
+        controller.apply(UiAction::SelectGatheringItem(Some(
+            "hunting:onion-special".to_owned(),
+        )));
+        assert_eq!(controller.view_model().scene.unwrap().gathering.len(), 33);
+
+        controller.apply(UiAction::SetGatheringSkillVisible(
+            GatheringSkill::Hunting,
+            false,
+        ));
+        let only_logging = controller.view_model().scene.unwrap().gathering.clone();
+        assert_eq!(only_logging.len(), logging_count);
+        assert!(only_logging
+            .iter()
+            .all(|point| point.item_id.starts_with("logging:")));
+        assert!(!controller.settings.gathering_hunting_visible);
+        assert!(controller.settings.gathering_logging_visible);
+
+        controller.apply(UiAction::SetGatheringSkillVisible(
+            GatheringSkill::Hunting,
+            true,
+        ));
+        controller.apply(UiAction::SetGatheringSkillVisible(
+            GatheringSkill::Logging,
+            false,
+        ));
+        let only_hunting = controller.view_model().scene.unwrap().gathering.clone();
+        assert_eq!(only_hunting.len(), hunting_count);
+        assert!(only_hunting
+            .iter()
+            .all(|point| point.item_id.starts_with("hunting:")));
+
+        controller.apply(UiAction::SetGatheringVisible(false));
+        assert!(controller.view_model().scene.unwrap().gathering.is_empty());
+    }
+
+    #[test]
+    fn main_map_range_notice_follows_enabled_gathering_categories() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.loaded.as_mut().unwrap().key = "map\\0\\100.dat".to_owned();
+        controller.tracker.observe(PollInput {
+            process_id: 42,
+            title: "BlueCG [露比 I] Map:芙蕾雅 Name:角色 Hp:100",
+            memory_identity: Some(&MemoryIdentity::default()),
+            map_path: Some("map\\0\\100.dat"),
+        });
+        controller.settings.gathering_visible = true;
+        assert_eq!(
+            controller
+                .view_model()
+                .gathering_areas
+                .iter()
+                .map(|area| area.item_id.as_str())
+                .collect::<Vec<_>>(),
+            ["hunting:tomato", "hunting:wyrm"]
+        );
+
+        controller.apply(UiAction::SetGatheringSkillVisible(
+            GatheringSkill::Hunting,
+            false,
+        ));
+        assert!(controller.view_model().gathering_areas.is_empty());
+        controller.apply(UiAction::SetGatheringVisible(false));
+        assert!(controller.view_model().gathering_areas.is_empty());
+        assert!(controller.view_model().scene.unwrap().gathering.is_empty());
     }
 
     #[test]
