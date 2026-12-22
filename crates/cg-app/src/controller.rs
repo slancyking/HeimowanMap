@@ -204,6 +204,7 @@ impl AppController {
         let tasks = TaskState::load_portable(&exe_dir, &legacy_data);
         log::info!(target: "heimowan_map::startup", "[控制器] 载入指南与采集资料：完成");
         let mut update = UpdateManager::new(env!("CARGO_PKG_VERSION"));
+        update.set_preference(settings.update_source);
         log::info!(target: "heimowan_map::startup", "[控制器] 启动后台更新检查");
         update.check_async();
         log::info!(target: "heimowan_map::startup", "[控制器] 初始化完成");
@@ -414,6 +415,12 @@ impl AppController {
                 self.save_settings();
             }
             UiAction::CheckForUpdates => {
+                self.update.check_async();
+            }
+            UiAction::SetUpdateSource(source) => {
+                self.settings.update_source = source;
+                self.save_settings();
+                self.update.set_preference(source);
                 self.update.check_async();
             }
             UiAction::InstallUpdate => {
@@ -1389,6 +1396,8 @@ impl AppController {
             update_progress_text: self.update.progress_text(),
             update_busy: self.update.is_busy(),
             update_can_install: self.update.can_install(),
+            update_source: self.settings.update_source,
+            update_route_text: self.ui_text(&self.update.route_summary()),
         }
     }
 

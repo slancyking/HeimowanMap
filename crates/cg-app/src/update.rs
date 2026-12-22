@@ -1,12 +1,15 @@
+use crate::china_ip::is_mainland_china_ip;
+use cg_settings::UpdateSource;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const GITHUB_MANIFEST_URL: &str =
     "https://github.com/slancyking/HeimowanMap/releases/latest/download/latest.json";
@@ -15,6 +18,13 @@ const GITEE_LATEST_RELEASE_API: &str =
     "https://gitee.com/api/v5/repos/slancyking/heimowan-map/releases/latest";
 const GITEE_RELEASE_PREFIX: &str = "https://gitee.com/slancyking/heimowan-map/releases/download/";
 const DOWNLOAD_ATTEMPTS_PER_SOURCE: usize = 3;
+const IP_ECHO_URLS: [&str; 4] = [
+    "https://ip.3322.net",
+    "https://myip.ipip.net",
+    "https://api.ipify.org",
+    "https://api64.ipify.org",
+];
+const IP_DETECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -49,6 +59,46 @@ struct GiteeReleaseIndex {
 struct GiteeReleaseAsset {
     name: String,
     browser_download_url: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OfficialSource {
+    Gitee,
+    GitHub,
+}
+
+impl OfficialSource {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Gitee => "Gitee",
+            Self::GitHub => "GitHub",
+        }
+    }
+
+    const fn opposite(self) -> Self {
+        match self {
+            Self::Gitee => Self::GitHub,
+            Self::GitHub => Self::Gitee,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NetworkRegion {
+    MainlandChina,
+    Overseas,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RouteDecision {
+    primary: OfficialSource,
+    region: Option<NetworkRegion>,
+}
+
+struct UpdateCheckOutcome {
+    result: Result<UpdateManifest, String>,
+    route: RouteDecision,
 }
 
 #[derive(Clone, Debug)]
@@ -120,9 +170,11 @@ enum InstallEvent {
 
 pub struct UpdateManager {
     current: String,
+    preference: UpdateSource,
+    last_route: Option<RouteDecision>,
     phase: UpdatePhase,
     update_root: PathBuf,
-    receiver: Option<Receiver<Result<UpdateManifest, String>>>,
+    receiver: Option<Receiver<UpdateCheckOutcome>>,
     install_receiver: Option<Receiver<InstallEvent>>,
     exit_requested: bool,
 }
@@ -131,6 +183,8 @@ impl UpdateManager {
     pub fn new(current: impl Into<String>) -> Self {
         Self {
             current: current.into(),
+            preference: UpdateSource::Auto,
+            last_route: None,
             phase: UpdatePhase::Idle,
             update_root: update_dir(),
             receiver: None,
@@ -145,6 +199,11 @@ impl UpdateManager {
 
     pub fn can_install(&self) -> bool {
         matches!(self.phase, UpdatePhase::Available(_))
+    }
+
+    pub fn set_preference(&mut self, preference: UpdateSource) {
+        self.preference = preference;
+        self.last_route = None;
     }
 
     pub fn is_busy(&self) -> bool {
@@ -175,14 +234,34 @@ impl UpdateManager {
     pub fn status_text(&self) -> String {
         match &self.phase {
             UpdatePhase::Idle => "尚未检查更新".to_owned(),
-            UpdatePhase::Checking => "正在检查 Gitee / GitHub 更新…".to_owned(),
-            UpdatePhase::UpToDate => format!("当前已是最新版 v{}", self.current),
-            UpdatePhase::Available(manifest) => {
-                format!("发现新版本 v{}，可下载并更新", manifest.version)
-            }
+            UpdatePhase::Checking => match self.preference {
+                UpdateSource::Auto => "正在识别网络地区并检查更新…".to_owned(),
+                UpdateSource::Gitee => "正在检查 Gitee 更新…".to_owned(),
+                UpdateSource::GitHub => "正在检查 GitHub 更新…".to_owned(),
+            },
+            UpdatePhase::UpToDate => match self.last_route {
+                Some(route) => format!(
+                    "当前已是最新版 v{}（优先来源：{}）",
+                    self.current,
+                    route.primary.label()
+                ),
+                None => format!("当前已是最新版 v{}", self.current),
+            },
+            UpdatePhase::Available(manifest) => match self.last_route {
+                Some(route) => format!(
+                    "发现新版本 v{}，可下载并更新（优先来源：{}）",
+                    manifest.version,
+                    route.primary.label()
+                ),
+                None => format!("发现新版本 v{}，可下载并更新", manifest.version),
+            },
             UpdatePhase::Installing { version, stage } => stage.status_text(version),
             UpdatePhase::Error(error) => format!("更新失败：{error}"),
         }
+    }
+
+    pub fn route_summary(&self) -> String {
+        route_summary(self.preference, self.last_route)
     }
 
     pub fn check_async(&mut self) {
@@ -192,9 +271,11 @@ impl UpdateManager {
         let (sender, receiver) = mpsc::channel();
         self.receiver = Some(receiver);
         self.phase = UpdatePhase::Checking;
+        let preference = self.preference;
         thread::spawn(move || {
-            let result = fetch_manifest();
-            let _ = sender.send(result);
+            let route = resolve_route(preference);
+            let result = fetch_manifest_for_primary(route.primary);
+            let _ = sender.send(UpdateCheckOutcome { result, route });
         });
     }
 
@@ -211,7 +292,8 @@ impl UpdateManager {
             return;
         };
         self.receiver = None;
-        self.phase = match result {
+        self.last_route = Some(result.route);
+        self.phase = match result.result {
             Ok(manifest) if is_newer(&self.current, &manifest.version) => {
                 UpdatePhase::Available(manifest)
             }
@@ -267,6 +349,10 @@ impl UpdateManager {
         let version = manifest.version.clone();
         let total = manifest.asset.size;
         let update_root = self.update_root.clone();
+        let primary = self
+            .last_route
+            .map(|route| route.primary)
+            .unwrap_or(OfficialSource::Gitee);
         let (sender, receiver) = mpsc::channel();
         self.install_receiver = Some(receiver);
         self.phase = UpdatePhase::Installing {
@@ -277,7 +363,7 @@ impl UpdateManager {
             },
         };
         thread::spawn(move || {
-            let result = download_and_prepare(&manifest, &update_root, |stage| {
+            let result = download_and_prepare(&manifest, &update_root, primary, |stage| {
                 let _ = sender.send(InstallEvent::Stage(stage));
             })
             .and_then(|new_exe| {
@@ -289,19 +375,125 @@ impl UpdateManager {
     }
 }
 
-fn fetch_manifest() -> Result<UpdateManifest, String> {
-    let mut errors = Vec::new();
-    match fetch_gitee_manifest() {
-        Ok(manifest) => return Ok(manifest),
-        Err(error) => errors.push(format!("Gitee 更新源：{error}")),
-    }
-    match fetch_manifest_from_url(GITHUB_MANIFEST_URL, "GitHub 更新清单", "GitHub", 8, 20) {
-        Ok(manifest) => Ok(manifest),
-        Err(error) => {
-            errors.push(format!("GitHub 更新源：{error}"));
-            Err(errors.join("；"))
+fn resolve_route(preference: UpdateSource) -> RouteDecision {
+    resolve_route_with_detector(preference, detect_network_region)
+}
+
+fn resolve_route_with_detector<F>(preference: UpdateSource, detect_region: F) -> RouteDecision
+where
+    F: FnOnce() -> NetworkRegion,
+{
+    match preference {
+        UpdateSource::Gitee => RouteDecision {
+            primary: OfficialSource::Gitee,
+            region: None,
+        },
+        UpdateSource::GitHub => RouteDecision {
+            primary: OfficialSource::GitHub,
+            region: None,
+        },
+        UpdateSource::Auto => {
+            let region = detect_region();
+            let primary = match region {
+                NetworkRegion::MainlandChina | NetworkRegion::Unknown => OfficialSource::Gitee,
+                NetworkRegion::Overseas => OfficialSource::GitHub,
+            };
+            RouteDecision {
+                primary,
+                region: Some(region),
+            }
         }
     }
+}
+
+fn route_summary(preference: UpdateSource, last_route: Option<RouteDecision>) -> String {
+    match preference {
+        UpdateSource::Gitee => "Gitee 优先（失败自动回退 GitHub）".to_owned(),
+        UpdateSource::GitHub => "GitHub 优先（失败自动回退 Gitee）".to_owned(),
+        UpdateSource::Auto => match last_route.and_then(|route| route.region) {
+            Some(NetworkRegion::MainlandChina) => "自动：检测到中国大陆网络，优先 Gitee".to_owned(),
+            Some(NetworkRegion::Overseas) => "自动：检测到非中国大陆网络，优先 GitHub".to_owned(),
+            Some(NetworkRegion::Unknown) => "自动：无法识别网络地区，默认优先 Gitee".to_owned(),
+            None => "自动：中国大陆优先 Gitee，其他地区优先 GitHub；失败自动回退".to_owned(),
+        },
+    }
+}
+
+fn fetch_manifest_for_primary(primary: OfficialSource) -> Result<UpdateManifest, String> {
+    let mut errors = Vec::new();
+    for source in [primary, primary.opposite()] {
+        let result = match source {
+            OfficialSource::Gitee => fetch_gitee_manifest(),
+            OfficialSource::GitHub => {
+                fetch_manifest_from_url(GITHUB_MANIFEST_URL, "GitHub 更新清单", "GitHub", 8, 20)
+            }
+        };
+        match result {
+            Ok(manifest) => return Ok(manifest),
+            Err(error) => errors.push(format!("{} 更新源：{error}", source.label())),
+        }
+    }
+    Err(errors.join("；"))
+}
+
+fn detect_network_region() -> NetworkRegion {
+    let (sender, receiver) = mpsc::channel();
+    for url in IP_ECHO_URLS {
+        let sender = sender.clone();
+        thread::spawn(move || {
+            let observed = probe_public_ip(url).map(|ip| (ip, is_mainland_china_ip(ip)));
+            let _ = sender.send(observed);
+        });
+    }
+    drop(sender);
+
+    let deadline = Instant::now() + IP_DETECTION_TIMEOUT;
+    let mut saw_overseas = false;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match receiver.recv_timeout(remaining) {
+            Ok(Some((_, true))) => return NetworkRegion::MainlandChina,
+            Ok(Some((_, false))) => saw_overseas = true,
+            Ok(None) => {}
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    if saw_overseas {
+        NetworkRegion::Overseas
+    } else {
+        NetworkRegion::Unknown
+    }
+}
+
+fn probe_public_ip(url: &str) -> Option<IpAddr> {
+    let proxy = proxy_for_url(url);
+    let mut command = hidden_command("curl.exe");
+    command.args([
+        "-fsSL",
+        "--connect-timeout",
+        "2",
+        "--max-time",
+        "4",
+        "-H",
+        "User-Agent: HeimowanMap-Updater",
+    ]);
+    apply_proxy(&mut command, proxy.as_ref());
+    let output = command.arg(url).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_public_ip(&output.stdout)
+}
+
+fn parse_public_ip(bytes: &[u8]) -> Option<IpAddr> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    text.split(|character: char| {
+        !(character.is_ascii_hexdigit() || character == '.' || character == ':')
+    })
+    .find_map(|token| token.parse::<IpAddr>().ok())
 }
 
 fn fetch_gitee_manifest() -> Result<UpdateManifest, String> {
@@ -410,6 +602,7 @@ fn validate_manifest(manifest: &UpdateManifest) -> Result<(), String> {
 fn download_and_prepare<F>(
     manifest: &UpdateManifest,
     update_root: &Path,
+    primary: OfficialSource,
     mut report: F,
 ) -> Result<PathBuf, String>
 where
@@ -427,7 +620,7 @@ where
     let expected_hash = manifest.asset.sha256.to_ascii_lowercase();
     let mut errors = Vec::new();
     let mut verified = false;
-    let candidates = download_candidates(manifest);
+    let candidates = download_candidates(manifest, primary);
     for (index, url) in candidates.iter().enumerate() {
         let source = if url.starts_with(GITEE_RELEASE_PREFIX) {
             "Gitee"
@@ -476,7 +669,7 @@ where
     Ok(new_exe)
 }
 
-fn download_candidates(manifest: &UpdateManifest) -> Vec<String> {
+fn download_candidates(manifest: &UpdateManifest, primary: OfficialSource) -> Vec<String> {
     if !manifest.asset.url.starts_with(GITEE_RELEASE_PREFIX)
         && !manifest.asset.url.starts_with(GITHUB_RELEASE_PREFIX)
     {
@@ -490,8 +683,12 @@ fn download_candidates(manifest: &UpdateManifest) -> Vec<String> {
         "{GITHUB_RELEASE_PREFIX}{}/{}",
         manifest.tag, manifest.asset.name
     );
+    let ordered = match primary {
+        OfficialSource::Gitee => [gitee, manifest.asset.url.clone(), github],
+        OfficialSource::GitHub => [github, manifest.asset.url.clone(), gitee],
+    };
     let mut candidates = Vec::new();
-    for url in [gitee, manifest.asset.url.clone(), github] {
+    for url in ordered {
         if !candidates.contains(&url) {
             candidates.push(url);
         }
@@ -1196,7 +1393,7 @@ mod tests {
     }
 
     #[test]
-    fn updater_prefers_gitee_and_keeps_github_as_official_fallback() {
+    fn updater_orders_download_candidates_by_preferred_source_with_official_fallback() {
         let manifest = UpdateManifest {
             version: "0.2.22".to_owned(),
             tag: "v0.2.22".to_owned(),
@@ -1209,12 +1406,67 @@ mod tests {
             },
         };
         assert_eq!(
-            download_candidates(&manifest),
+            download_candidates(&manifest, OfficialSource::Gitee),
             vec![
                 "https://gitee.com/slancyking/heimowan-map/releases/download/v0.2.22/heimowan-map-0.2.22-win-x64.zip",
                 "https://github.com/slancyking/HeimowanMap/releases/download/v0.2.22/heimowan-map-0.2.22-win-x64.zip",
             ]
         );
+        assert_eq!(
+            download_candidates(&manifest, OfficialSource::GitHub),
+            vec![
+                "https://github.com/slancyking/HeimowanMap/releases/download/v0.2.22/heimowan-map-0.2.22-win-x64.zip",
+                "https://gitee.com/slancyking/heimowan-map/releases/download/v0.2.22/heimowan-map-0.2.22-win-x64.zip",
+            ]
+        );
+    }
+
+    #[test]
+    fn auto_update_source_prefers_gitee_for_mainland_and_github_elsewhere() {
+        let mainland =
+            resolve_route_with_detector(UpdateSource::Auto, || NetworkRegion::MainlandChina);
+        assert_eq!(mainland.primary, OfficialSource::Gitee);
+        assert_eq!(mainland.region, Some(NetworkRegion::MainlandChina));
+
+        let overseas = resolve_route_with_detector(UpdateSource::Auto, || NetworkRegion::Overseas);
+        assert_eq!(overseas.primary, OfficialSource::GitHub);
+        assert_eq!(overseas.region, Some(NetworkRegion::Overseas));
+
+        let unknown = resolve_route_with_detector(UpdateSource::Auto, || NetworkRegion::Unknown);
+        assert_eq!(unknown.primary, OfficialSource::Gitee);
+        assert_eq!(unknown.region, Some(NetworkRegion::Unknown));
+    }
+
+    #[test]
+    fn manual_update_sources_do_not_run_ip_detection() {
+        let gitee = resolve_route_with_detector(UpdateSource::Gitee, || {
+            panic!("manual source must not probe the public IP")
+        });
+        assert_eq!(gitee.primary, OfficialSource::Gitee);
+        assert_eq!(gitee.region, None);
+
+        let github = resolve_route_with_detector(UpdateSource::GitHub, || {
+            panic!("manual source must not probe the public IP")
+        });
+        assert_eq!(github.primary, OfficialSource::GitHub);
+        assert_eq!(github.region, None);
+    }
+
+    #[test]
+    fn public_ip_parser_reads_plain_and_text_responses() {
+        assert_eq!(
+            parse_public_ip(b"64.176.45.23\r\n"),
+            Some("64.176.45.23".parse().unwrap())
+        );
+        assert_eq!(
+            parse_public_ip("当前 IP：115.152.56.4  来自于：中国 江西 九江  电信".as_bytes()),
+            Some("115.152.56.4".parse().unwrap())
+        );
+        assert_eq!(
+            parse_public_ip(b"2401:c080:3800:29ae:5400:5ff:fe2c:d498\n"),
+            Some("2401:c080:3800:29ae:5400:5ff:fe2c:d498".parse().unwrap())
+        );
+        assert_eq!(parse_public_ip(b"<html>challenge</html>"), None);
     }
 
     #[test]
@@ -1252,6 +1504,8 @@ mod tests {
 
         let manager = UpdateManager {
             current: "0.2.1".to_owned(),
+            preference: UpdateSource::Auto,
+            last_route: None,
             phase: UpdatePhase::Installing {
                 version: "0.2.2".to_owned(),
                 stage: InstallStage::Verifying,
@@ -1397,10 +1651,21 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    #[ignore = "requires network access to GitHub"]
+    #[ignore = "requires network access to the official update sources"]
     fn live_manifest_fetch_uses_the_detected_network_route() {
-        let manifest = fetch_manifest().unwrap();
+        let route = resolve_route(UpdateSource::Auto);
+        println!("detected route: {route:?}");
+        let manifest = fetch_manifest_for_primary(route.primary).unwrap();
         assert!(is_newer("0.2.0", &manifest.version));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires network access to public IP echo services"]
+    fn live_region_detection_is_not_unknown() {
+        let region = detect_network_region();
+        println!("detected region: {region:?}");
+        assert_ne!(region, NetworkRegion::Unknown);
     }
 
     #[cfg(windows)]
@@ -1518,6 +1783,8 @@ mod tests {
         };
         let mut manager = UpdateManager {
             current: "0.2.3".to_owned(),
+            preference: UpdateSource::Auto,
+            last_route: None,
             phase: UpdatePhase::Available(manifest),
             update_root: temp.path().join("update"),
             receiver: None,

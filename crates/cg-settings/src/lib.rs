@@ -11,6 +11,15 @@ use thiserror::Error;
 pub use cg_core::chinese::ChineseScript as GameTextScript;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateSource {
+    #[default]
+    Auto,
+    Gitee,
+    GitHub,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowBounds {
     pub x: i32,
     pub y: i32,
@@ -39,6 +48,7 @@ pub struct Settings {
     pub annotation_event_visible: bool,
     pub annotation_location_visible: bool,
     pub top_most: bool,
+    pub update_source: UpdateSource,
     pub game_text_script: GameTextScript,
     pub map_zooms: BTreeMap<String, f32>,
     pub clues: Vec<MapClue>,
@@ -65,6 +75,7 @@ impl Default for Settings {
             annotation_event_visible: true,
             annotation_location_visible: true,
             top_most: false,
+            update_source: UpdateSource::Auto,
             game_text_script: GameTextScript::default(),
             map_zooms: BTreeMap::new(),
             clues: Vec::new(),

@@ -19,6 +19,7 @@ use cg_guide::{
     AnnotationKind, CoordinatePrecision, GatheringSkill, MarkerOrigin, RouteDirection, RouteStyle,
 };
 use cg_map::{MarkerKind, TeleportGroup};
+use cg_settings::UpdateSource;
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontData, FontDefinitions, FontFamily, Id, Key, Pos2, Rect,
     RichText, Sense, Shape, Stroke, TextureHandle, TextureOptions, Vec2,
@@ -172,7 +173,7 @@ const GUIDE_SECTIONS: [(&str, &str); 8] = [
     ),
     (
         "更新与数据",
-        "• 设置修改后立即生效并自动保存，没有“保存 / 取消”。游戏目录、简体 / 繁体、采集坐标和五类玩家标注开关都可即时调整。\n• 启动后会在后台检查 Gitee / GitHub 官方 Release，优先使用 Gitee 镜像，失败时回退 GitHub，也可在设置中手动检查。新版下载支持断点续传与重试，SHA-256 校验、解压、替换和确认启动均在后台完成并显示阶段。\n• 更新只替换程序，不删除设置、标记方案、任务攻略、地图学习记录或导入缓存。替换失败会回滚并显示原因，更新时请保持窗口打开。\n• 所有持久数据只保存在程序目录，不写入 APPDATA 或 LOCALAPPDATA。程序目录不可写时会提示保存失败；旧 APPDATA 数据只会在首次启动时只读复制迁移。",
+        "• 设置修改后立即生效并自动保存，没有“保存 / 取消”。游戏目录、简体 / 繁体、采集坐标和五类玩家标注开关都可即时调整。\n• 启动后会在后台检查 Gitee / GitHub 官方 Release。更新源可选“自动选择 / Gitee / GitHub”：自动模式在大陆网络优先 Gitee，其他地区优先 GitHub，无法判断时默认 Gitee；手动可指定优先来源。发现新版后，下载也优先使用所选来源，失败时自动回退另一官方源。也可在设置中手动检查更新。新版下载支持断点续传与重试，SHA-256 校验、解压、替换和确认启动均在后台完成并显示阶段。\n• 更新只替换程序，不删除设置、标记方案、任务攻略、地图学习记录或导入缓存。替换失败会回滚并显示原因，更新时请保持窗口打开。\n• 所有持久数据只保存在程序目录，不写入 APPDATA 或 LOCALAPPDATA。程序目录不可写时会提示保存失败；旧 APPDATA 数据只会在首次启动时只读复制迁移。",
     ),
     (
         "常见问题",
@@ -3055,6 +3056,31 @@ impl MapperUi {
         ui.add_space(8.0);
         ui.separator();
         ui.label(RichText::new(self.t("软件更新")).strong());
+        ui.add_enabled_ui(!view.update_busy, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(self.t("更新源"));
+                for (source, label) in [
+                    (UpdateSource::Auto, "自动选择"),
+                    (UpdateSource::Gitee, "Gitee"),
+                    (UpdateSource::GitHub, "GitHub"),
+                ] {
+                    if ui
+                        .selectable_label(view.update_source == source, self.t(label))
+                        .clicked()
+                        && view.update_source != source
+                    {
+                        actions.push(UiAction::SetUpdateSource(source));
+                    }
+                }
+            });
+        });
+        if !view.update_route_text.is_empty() {
+            ui.label(
+                RichText::new(view.update_route_text.as_str())
+                    .small()
+                    .color(ui.visuals().weak_text_color()),
+            );
+        }
         ui.label(view.update_status.as_str());
         if let Some(progress) = view.update_progress {
             // No explicit width: ProgressBar already fills available space. Passing
@@ -3069,10 +3095,7 @@ impl MapperUi {
         }
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(
-                    !view.update_busy,
-                    egui::Button::new(self.t("检查 Gitee / GitHub 更新")),
-                )
+                .add_enabled(!view.update_busy, egui::Button::new(self.t("检查更新")))
                 .clicked()
             {
                 actions.push(UiAction::CheckForUpdates);

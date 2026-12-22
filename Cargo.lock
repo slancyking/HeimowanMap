@@ -399,6 +399,7 @@ dependencies = [
  "cg-guide",
  "cg-map",
  "cg-route",
+ "cg-settings",
  "cg-tasks",
  "eframe",
  "image",

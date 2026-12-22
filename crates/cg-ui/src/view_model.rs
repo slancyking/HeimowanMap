@@ -5,6 +5,7 @@ use cg_guide::{
     RouteDirection, RouteStyle,
 };
 use cg_map::{MapPixels, MarkerKind, TeleportGroup, TerrainMap};
+use cg_settings::UpdateSource;
 use cg_tasks::{TaskDraft, TaskGuide};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -460,6 +461,8 @@ pub struct ViewModel {
     pub update_progress_text: Option<String>,
     pub update_busy: bool,
     pub update_can_install: bool,
+    pub update_source: UpdateSource,
+    pub update_route_text: String,
 }
 
 impl ViewModel {
@@ -612,6 +615,7 @@ pub enum UiAction {
     DeleteAnnotation(String),
     SetAnnotationVisible(AnnotationKind, bool),
     CheckForUpdates,
+    SetUpdateSource(UpdateSource),
     InstallUpdate,
     SetGatheringOpen(bool),
     SetGatheringSkill(GatheringSkill),

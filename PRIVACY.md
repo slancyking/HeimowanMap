@@ -13,7 +13,8 @@
 
 软件不会上传设置、标记、任务、地图或游戏数据。以下功能会访问网络：
 
-- 自动或手动检查 Gitee、GitHub Release 并下载更新包和更新清单。请求由系统 `curl.exe` 按顺序发往 `gitee.com`／`gitee.com` 的 Release 下载地址以及 `github.com`／`github.com` 的 Release 下载地址，失败时回退另一官方来源，可能使用环境变量或 Windows 系统代理。与普通 HTTPS 请求一样，对应托管平台会看到连接 IP 和基础网络元数据，但本程序不会附加任何本地用户数据。
+- 自动判断更新线路时，程序会通过系统 `curl.exe` 请求 `ip.3322.net`、`myip.ipip.net`、`api.ipify.org` 和 `api64.ipify.org`，仅用于取得当前出口 IP 并在本地与内置的 APNIC 中国大陆网段表比对。请求只包含普通 HTTPS 头部和更新器 User-Agent，不会附加本机设置、地图或游戏数据；这些服务会像普通网站一样看到连接 IP。手动选择 Gitee 或 GitHub 时不会发起这些 IP 探测请求。
+- 自动或手动检查 Gitee、GitHub Release 并下载更新包和更新清单。请求由系统 `curl.exe` 发往 `gitee.com` 的 API 与 Release 地址以及 `github.com` 的 Release 地址，先访问所选优先来源，失败时回退另一官方来源，可能使用环境变量或 Windows 系统代理。与普通 HTTPS 请求一样，对应托管平台会看到连接 IP 和基础网络元数据，但本程序不会附加任何本地用户数据。
 - 用户主动粘贴 Wiki 链接导入任务时，由系统 `curl.exe` 请求该链接页面。页面地址会发送到对应网站，程序不会附带本机任务、地图或标记数据。
 
 除检查或下载官方更新、以及用户主动导入 Wiki 页面外，程序不发起其他网络请求。

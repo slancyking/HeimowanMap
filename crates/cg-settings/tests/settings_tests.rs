@@ -1,6 +1,7 @@
 use cg_clues::MapClue;
 use cg_settings::{
-    import_legacy_cg_stair_finder, GameTextScript, Settings, SettingsStore, WindowBounds,
+    import_legacy_cg_stair_finder, GameTextScript, Settings, SettingsStore, UpdateSource,
+    WindowBounds,
 };
 use std::fs;
 use tempfile::tempdir;
@@ -88,6 +89,27 @@ fn game_text_defaults_to_traditional_and_round_trips_simplified() {
     };
     store.save(&settings).unwrap();
     assert_eq!(store.load().game_text_script, GameTextScript::Simplified);
+}
+
+#[test]
+fn update_source_defaults_to_auto_and_round_trips_manual_choices() {
+    let defaults: Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(defaults.update_source, UpdateSource::Auto);
+
+    for (source, encoded) in [
+        (UpdateSource::Auto, "auto"),
+        (UpdateSource::Gitee, "gitee"),
+        (UpdateSource::GitHub, "github"),
+    ] {
+        let settings = Settings {
+            update_source: source,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(json.contains(&format!("\"update_source\":\"{encoded}\"")));
+        let decoded: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.update_source, source);
+    }
 }
 
 #[test]
