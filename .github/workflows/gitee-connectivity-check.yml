@@ -64,14 +64,14 @@ jobs:
 
             git config --local http.https://gitee.com/.extraheader "AUTHORIZATION: basic $credential"
             $code = Invoke-GitAttempt 'Basic header owner:token' @('-c', 'credential.helper=', 'push', '--dry-run', $remote, $refspec)
-            Write-Output "::notice title=GiteeAuth Basic::exit=$code $($script:lastAttemptText)"
+            Write-Output "::notice title=GiteeAuth::BASIC_HEADER exit=$code $($script:lastAttemptText)"
             git config --local --unset-all http.https://gitee.com/.extraheader
             if ($code -eq 0) { $passed = $true }
 
             if (-not $passed) {
               git config --local http.https://gitee.com/.extraheader "Authorization: Bearer $($env:GITEE_ACCESS_TOKEN)"
               $code = Invoke-GitAttempt 'Bearer header' @('-c', 'credential.helper=', 'push', '--dry-run', $remote, $refspec)
-              Write-Output "::notice title=GiteeAuth Bearer::exit=$code $($script:lastAttemptText)"
+              Write-Output "::notice title=GiteeAuth::BEARER_HEADER exit=$code $($script:lastAttemptText)"
               git config --local --unset-all http.https://gitee.com/.extraheader
               if ($code -eq 0) { $passed = $true }
             }
@@ -79,14 +79,14 @@ jobs:
             if (-not $passed) {
               $oauthRemote = "https://oauth2:$escapedToken@gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
               $code = Invoke-GitAttempt 'URL oauth2:token' @('-c', 'credential.helper=', 'push', '--dry-run', $oauthRemote, $refspec)
-              Write-Output "::notice title=GiteeAuth OAuth2URL::exit=$code $($script:lastAttemptText)"
+              Write-Output "::notice title=GiteeAuth::OAUTH2_URL exit=$code $($script:lastAttemptText)"
               if ($code -eq 0) { $passed = $true }
             }
 
             if (-not $passed) {
               $userRemote = "https://$($env:GITEE_OWNER):$escapedToken@gitee.com/$($env:GITEE_OWNER)/$($env:GITEE_REPO).git"
               $code = Invoke-GitAttempt 'URL owner:token' @('-c', 'credential.helper=', 'push', '--dry-run', $userRemote, $refspec)
-              Write-Output "::notice title=GiteeAuth UserURL::exit=$code $($script:lastAttemptText)"
+              Write-Output "::notice title=GiteeAuth::USER_URL exit=$code $($script:lastAttemptText)"
               if ($code -eq 0) { $passed = $true }
             }
 
