@@ -21,6 +21,8 @@ $env:GCM_INTERACTIVE = "never"
 $escapedToken = [uri]::EscapeDataString($Token)
 $remote = "https://oauth2:$escapedToken@gitee.com/$Owner/$Repository.git"
 $redactions = @($Token, $escapedToken)
+$curlCommand = if ($IsWindows -or $env:OS -eq "Windows_NT") { "curl.exe" } else { "curl" }
+$nullSink = if ($IsWindows -or $env:OS -eq "Windows_NT") { "NUL" } else { "/dev/null" }
 
 function Protect-GitOutput([string]$Text) {
     foreach ($secret in $redactions) {
@@ -33,7 +35,7 @@ function Protect-GitOutput([string]$Text) {
 
 function Test-GiteeReachable {
     $probeUrl = "https://gitee.com/$Owner/$Repository.git/info/refs?service=git-receive-pack"
-    $status = & curl.exe -sS -o NUL -w "%{http_code}" --connect-timeout 8 --max-time 15 $probeUrl 2>$null
+    $status = & $curlCommand -sS -o $nullSink -w "%{http_code}" --connect-timeout 8 --max-time 15 $probeUrl 2>$null
     return $LASTEXITCODE -eq 0 -and "$status" -match '^[1-5][0-9][0-9]$'
 }
 
