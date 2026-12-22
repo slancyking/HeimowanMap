@@ -5,7 +5,8 @@ use crate::app::{
 use crate::icon_cache::GatheringIconCache;
 use crate::theme::Theme;
 use crate::view_model::{
-    AnnotationView, GatheringPointView, GatheringRecordView, MapScene, UiAction, ViewModel,
+    AnnotationView, GatheringPointView, GatheringRecordView, MapRouteView, MapScene, UiAction,
+    ViewModel,
 };
 use cg_core::chinese::{ui_text, ChineseScript};
 use cg_core::Cell;
@@ -92,6 +93,13 @@ struct LibraryRoute {
     approximate: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LibraryMapHover {
+    Gathering(String),
+    Annotation(String),
+    Route(String),
+}
+
 pub struct MapLibraryUi {
     query: String,
     handled_library_reveal_request: Option<u64>,
@@ -101,6 +109,7 @@ pub struct MapLibraryUi {
     texture: Option<(u64, TextureHandle)>,
     blink_epoch: Instant,
     gathering_icons: GatheringIconCache,
+    hovered_map_item: Option<LibraryMapHover>,
     selected_marker: Option<String>,
     annotation_mode: bool,
     selected_annotation: Option<String>,
@@ -130,6 +139,7 @@ impl Default for MapLibraryUi {
             texture: None,
             blink_epoch: Instant::now(),
             gathering_icons: GatheringIconCache::default(),
+            hovered_map_item: None,
             selected_marker: None,
             annotation_mode: false,
             selected_annotation: None,
@@ -153,6 +163,7 @@ impl Default for MapLibraryUi {
 impl MapLibraryUi {
     pub fn show(&mut self, root_ui: &mut egui::Ui, view: &ViewModel, actions: &mut Vec<UiAction>) {
         if !view.library.open {
+            self.hovered_map_item = None;
             return;
         }
         let ctx = root_ui.ctx().clone();
@@ -907,72 +918,97 @@ impl MapLibraryUi {
                     .color(theme.muted),
             );
         }
-        for route in routes {
-            let selected_route = self.selected_route.as_deref() == Some(route.id.as_str());
-            ui.horizontal_wrapped(|ui| {
-                let mut visible = route.visible;
-                if ui
-                    .checkbox(&mut visible, "")
-                    .on_hover_text(self.t("显示或隐藏路线", view.chinese_script))
-                    .changed()
-                {
-                    actions.push(UiAction::SetMapRouteVisible {
-                        id: route.id.clone(),
-                        visible,
-                    });
-                }
-                if ui
-                    .selectable_label(selected_route, format!("↗ {}", route.name))
-                    .on_hover_text(format!(
-                        "{} · {} 个路径点{}",
-                        route.scheme_name,
-                        route.waypoints.len(),
-                        if route.note.is_empty() {
-                            String::new()
-                        } else {
-                            format!("\n{}", route.note)
+        if !routes.is_empty() {
+            let route_list_height = (ui.available_height() * 0.28).clamp(96.0, 148.0);
+            egui::ScrollArea::vertical()
+                .id_salt("map-scheme-routes-scroll")
+                .max_height(route_list_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for route in routes {
+                        let selected_route =
+                            self.selected_route.as_deref() == Some(route.id.as_str());
+                        let map_highlighted = matches!(
+                            self.hovered_map_item.as_ref(),
+                            Some(LibraryMapHover::Route(id)) if id == &route.id
+                        );
+                        let row = ui.horizontal_wrapped(|ui| {
+                            let mut visible = route.visible;
+                            if ui
+                                .checkbox(&mut visible, "")
+                                .on_hover_text(self.t("显示或隐藏路线", view.chinese_script))
+                                .changed()
+                            {
+                                actions.push(UiAction::SetMapRouteVisible {
+                                    id: route.id.clone(),
+                                    visible,
+                                });
+                            }
+                            let label = if map_highlighted {
+                                RichText::new(format!("↗ {}", route.name))
+                                    .strong()
+                                    .color(theme.accent)
+                            } else {
+                                RichText::new(format!("↗ {}", route.name))
+                            };
+                            if ui
+                                .selectable_label(selected_route || map_highlighted, label)
+                                .on_hover_text(format!(
+                                    "{} · {} 个路径点{}",
+                                    route.scheme_name,
+                                    route.waypoints.len(),
+                                    if route.note.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!("\n{}", route.note)
+                                    }
+                                ))
+                                .clicked()
+                            {
+                                self.selected_route = Some(route.id.clone());
+                                self.selected_annotation = None;
+                            }
+                            if ui
+                                .small_button(self.t("编辑", view.chinese_script))
+                                .clicked()
+                            {
+                                self.route_draft = Some(RouteDraft {
+                                    id: Some(route.id.clone()),
+                                    scheme_id: route.scheme_id.clone(),
+                                    map_key: selected.map_key.clone(),
+                                    name: route.name.clone(),
+                                    note: route.note.clone(),
+                                    waypoints: route.waypoints.clone(),
+                                    direction: route.direction,
+                                    style: route.style,
+                                });
+                                self.annotation_mode = false;
+                            }
+                            let confirming =
+                                self.route_confirm_delete.as_deref() == Some(route.id.as_str());
+                            if ui
+                                .small_button(self.t(
+                                    if confirming { "确认删除" } else { "删除" },
+                                    view.chinese_script,
+                                ))
+                                .clicked()
+                            {
+                                if confirming {
+                                    actions.push(UiAction::DeleteMapRoute(route.id.clone()));
+                                    self.route_confirm_delete = None;
+                                    if self.selected_route.as_deref() == Some(route.id.as_str()) {
+                                        self.selected_route = None;
+                                    }
+                                } else {
+                                    self.route_confirm_delete = Some(route.id.clone());
+                                }
+                            }
+                        });
+                        if map_highlighted {
+                            ui.scroll_to_rect(row.response.rect, Some(egui::Align::Center));
                         }
-                    ))
-                    .clicked()
-                {
-                    self.selected_route = Some(route.id.clone());
-                    self.selected_annotation = None;
-                }
-                if ui
-                    .small_button(self.t("编辑", view.chinese_script))
-                    .clicked()
-                {
-                    self.route_draft = Some(RouteDraft {
-                        id: Some(route.id.clone()),
-                        scheme_id: route.scheme_id.clone(),
-                        map_key: selected.map_key.clone(),
-                        name: route.name.clone(),
-                        note: route.note.clone(),
-                        waypoints: route.waypoints.clone(),
-                        direction: route.direction,
-                        style: route.style,
-                    });
-                    self.annotation_mode = false;
-                }
-                let confirming = self.route_confirm_delete.as_deref() == Some(route.id.as_str());
-                if ui
-                    .small_button(self.t(
-                        if confirming { "确认删除" } else { "删除" },
-                        view.chinese_script,
-                    ))
-                    .clicked()
-                {
-                    if confirming {
-                        actions.push(UiAction::DeleteMapRoute(route.id.clone()));
-                        self.route_confirm_delete = None;
-                        if self.selected_route.as_deref() == Some(route.id.as_str()) {
-                            self.selected_route = None;
-                        }
-                    } else {
-                        self.route_confirm_delete = Some(route.id.clone());
                     }
-                }
-            });
+                });
         }
     }
 
@@ -1133,6 +1169,10 @@ impl MapLibraryUi {
                             for annotation in scheme_annotations {
                                 let is_selected = self.selected_annotation.as_deref()
                                     == Some(annotation.id.as_str());
+                                let map_highlighted = matches!(
+                                    self.hovered_map_item.as_ref(),
+                                    Some(LibraryMapHover::Annotation(id)) if id == &annotation.id
+                                );
                                 let label = format!(
                                     "{} {}  ({},{})",
                                     annotation_glyph(annotation.kind),
@@ -1146,7 +1186,7 @@ impl MapLibraryUi {
                                     annotation_color(annotation.kind),
                                     30.0,
                                     is_selected,
-                                    false,
+                                    map_highlighted,
                                     theme,
                                 )
                                 .on_hover_text(format!(
@@ -1154,6 +1194,12 @@ impl MapLibraryUi {
                                     annotation.scheme_name,
                                     annotation_kind_label(annotation.kind, view.chinese_script)
                                 ));
+                                if map_highlighted {
+                                    ui.scroll_to_rect(
+                                        response.rect,
+                                        Some(egui::Align::Center),
+                                    );
+                                }
                                 if response.clicked() {
                                     self.select_annotation(
                                         &annotation.id,
@@ -1268,6 +1314,10 @@ impl MapLibraryUi {
                         for record in &selected.gathering_records {
                             let is_selected =
                                 self.selected_marker.as_deref() == Some(record.key.as_str());
+                            let map_highlighted = matches!(
+                                self.hovered_map_item.as_ref(),
+                                Some(LibraryMapHover::Gathering(key)) if key == &record.key
+                            );
                             let color =
                                 Color32::from_rgb(record.color[0], record.color[1], record.color[2]);
                             let mut label = format!(
@@ -1296,7 +1346,7 @@ impl MapLibraryUi {
                                 color,
                                 30.0,
                                 is_selected,
-                                false,
+                                map_highlighted,
                                 theme,
                             );
                             let response = match record.cell {
@@ -1308,6 +1358,9 @@ impl MapLibraryUi {
                                     view.chinese_script,
                                 )),
                             };
+                            if map_highlighted {
+                                ui.scroll_to_rect(response.rect, Some(egui::Align::Center));
+                            }
                             if response.clicked() {
                                 if let Some(cell) = record.cell {
                                     self.select_marker(
@@ -1807,21 +1860,57 @@ impl MapLibraryUi {
                         );
                     }
                 }
-                if let Some(cursor) = response.hover_pos() {
-                    let hovering_annotation = selected
+                let cursor = response.hover_pos();
+                let hovering_annotation = cursor.and_then(|cursor| {
+                    selected
                         .annotations
                         .iter()
                         .zip(&annotation_centers)
                         .find(|(_, center)| center.distance(cursor) <= 18.0)
-                        .map(|(annotation, _)| annotation);
-                    let hovering_gathering = hovering_annotation
-                        .is_none()
-                        .then(|| {
-                            hovered_gathering_point(&scene.gathering, cursor, |cell| {
-                                to_screen(cell.east, cell.south)
-                            })
+                        .map(|(annotation, _)| annotation)
+                });
+                let hovering_gathering = if hovering_annotation.is_none() {
+                    cursor.and_then(|cursor| {
+                        hovered_gathering_point(&scene.gathering, cursor, |cell| {
+                            to_screen(cell.east, cell.south)
                         })
-                        .flatten();
+                    })
+                } else {
+                    None
+                };
+                let idle_map_browsing = !self.annotation_mode
+                    && self.route_draft.is_none()
+                    && self.library_navigation.is_none();
+                let hovering_route = if idle_map_browsing
+                    && hovering_annotation.is_none()
+                    && hovering_gathering.is_none()
+                {
+                    cursor.and_then(|cursor| {
+                        hovered_saved_route(&selected.routes, cursor, |cell| {
+                            to_screen(cell.east, cell.south)
+                        })
+                    })
+                } else {
+                    None
+                };
+                let hovered_item = if idle_map_browsing {
+                    hovering_annotation
+                        .map(|annotation| LibraryMapHover::Annotation(annotation.id.clone()))
+                        .or_else(|| {
+                            hovering_gathering
+                                .map(|point| LibraryMapHover::Gathering(point.key.clone()))
+                        })
+                        .or_else(|| {
+                            hovering_route.map(|route| LibraryMapHover::Route(route.id.clone()))
+                        })
+                } else {
+                    None
+                };
+                if self.hovered_map_item != hovered_item {
+                    self.hovered_map_item = hovered_item;
+                    ctx.request_repaint();
+                }
+                if let Some(cursor) = cursor {
                     let map_position = isometric_inverse(cursor - origin, cw, ch);
                     let east = map_position.x.floor() as i32;
                     let south = map_position.y.floor() as i32;
@@ -1852,6 +1941,22 @@ impl MapLibraryUi {
                                 .iter()
                                 .find(|record| record.key == point.key);
                             gathering_tooltip_text(point, record, view.chinese_script)
+                        } else if let Some(route) = hovering_route {
+                            format!(
+                                "{} · {}\n{}：{}\n{}：{} 个路径点\n{}：{}",
+                                self.t("路线", view.chinese_script),
+                                route.name,
+                                self.t("方案", view.chinese_script),
+                                route.scheme_name,
+                                self.t("路径点", view.chinese_script),
+                                route.waypoints.len(),
+                                self.t("备注", view.chinese_script),
+                                if route.note.is_empty() {
+                                    self.t("无", view.chinese_script)
+                                } else {
+                                    route.note.clone()
+                                }
+                            )
                         } else {
                             self.t(&format!("东 {}, 南 {}", east, south), view.chinese_script)
                         };
@@ -1891,6 +1996,7 @@ impl MapLibraryUi {
             );
             self.selected_marker = None;
             self.selected_annotation = None;
+            self.hovered_map_item = None;
             self.annotation_mode = false;
             self.annotation_draft = None;
             self.annotation_confirm_delete = None;
@@ -2950,6 +3056,47 @@ pub(crate) fn annotation_glyph(kind: AnnotationKind) -> &'static str {
     }
 }
 
+fn hovered_saved_route(
+    routes: &[MapRouteView],
+    cursor: Pos2,
+    to_screen: impl Fn(Cell) -> Pos2,
+) -> Option<&MapRouteView> {
+    const HOVER_DISTANCE: f32 = 9.0;
+    let mut closest: Option<(&MapRouteView, f32)> = None;
+    // Later routes are painted above earlier routes, so a tie keeps the one
+    // that is visibly on top.
+    for route in routes.iter().rev().filter(|route| route.visible) {
+        let points: Vec<Pos2> = route.waypoints.iter().copied().map(&to_screen).collect();
+        let Some(first) = points.first().copied() else {
+            continue;
+        };
+        let distance = if points.len() == 1 {
+            cursor.distance(first)
+        } else {
+            points
+                .windows(2)
+                .map(|segment| point_to_segment_distance(cursor, segment[0], segment[1]))
+                .fold(f32::INFINITY, f32::min)
+        };
+        if distance <= HOVER_DISTANCE
+            && closest.is_none_or(|(_, closest_distance)| distance < closest_distance)
+        {
+            closest = Some((route, distance));
+        }
+    }
+    closest.map(|(route, _)| route)
+}
+
+fn point_to_segment_distance(point: Pos2, start: Pos2, end: Pos2) -> f32 {
+    let segment = end - start;
+    let length_squared = segment.length_sq();
+    if length_squared <= f32::EPSILON {
+        return point.distance(start);
+    }
+    let along = ((point - start).dot(segment) / length_squared).clamp(0.0, 1.0);
+    point.distance(start + segment * along)
+}
+
 fn hovered_gathering_point(
     points: &[GatheringPointView],
     cursor: Pos2,
@@ -3401,6 +3548,57 @@ mod tests {
         assert_eq!(
             gathering_tooltip_text(hit, Some(&record), ChineseScript::Simplified),
             "采集物 · 番茄 Lv.1\n东 42, 南 17\n位置精度：附近参照，仅供查阅，不可导航\n位置：索奇亚 (100,200 ~ 120,220)\n备注：酸甜\n可多吃"
+        );
+    }
+
+    fn route_fixture(id: &str, waypoints: Vec<Cell>, visible: bool) -> MapRouteView {
+        MapRouteView {
+            id: id.to_owned(),
+            scheme_id: "scheme".to_owned(),
+            scheme_name: "方案".to_owned(),
+            name: id.to_owned(),
+            note: String::new(),
+            waypoints,
+            direction: RouteDirection::None,
+            style: RouteStyle::Recommended,
+            visible,
+            accent: [47, 143, 112],
+            editing: false,
+        }
+    }
+
+    #[test]
+    fn hovering_saved_route_hits_its_line_and_waypoints_but_not_hidden_routes() {
+        let to_screen = |cell: Cell| pos2(cell.east as f32 * 10.0, cell.south as f32 * 10.0);
+        let visible = route_fixture("visible", vec![Cell::new(0, 0), Cell::new(4, 4)], true);
+        let hidden = route_fixture("hidden", vec![Cell::new(0, 0), Cell::new(4, 0)], false);
+        let routes = vec![visible, hidden];
+
+        assert_eq!(
+            hovered_saved_route(&routes, pos2(20.0, 23.0), to_screen)
+                .map(|route| route.id.as_str()),
+            Some("visible")
+        );
+        assert_eq!(
+            hovered_saved_route(&routes, pos2(43.0, 42.0), to_screen)
+                .map(|route| route.id.as_str()),
+            Some("visible")
+        );
+        assert!(hovered_saved_route(&routes, pos2(20.0, 3.0), to_screen).is_none());
+        assert!(hovered_saved_route(&routes, pos2(20.0, 34.0), to_screen).is_none());
+    }
+
+    #[test]
+    fn hovering_overlapping_routes_prefers_the_route_painted_on_top() {
+        let to_screen = |cell: Cell| pos2(cell.east as f32 * 10.0, cell.south as f32 * 10.0);
+        let routes = vec![
+            route_fixture("under", vec![Cell::new(0, 0), Cell::new(4, 0)], true),
+            route_fixture("top", vec![Cell::new(0, 0), Cell::new(4, 0)], true),
+        ];
+
+        assert_eq!(
+            hovered_saved_route(&routes, pos2(20.0, 4.0), to_screen).map(|route| route.id.as_str()),
+            Some("top")
         );
     }
 

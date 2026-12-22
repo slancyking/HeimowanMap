@@ -100,6 +100,29 @@ pub fn build_map_base(
     }
 }
 
+/// Uses the imported map as the complete visual baseline, then replaces cells
+/// that the running client has actually explored with real-time local data.
+///
+/// A zero high-byte flag means the local map has no explored data for that
+/// cell yet, so it must not erase the imported terrain. Once the local client
+/// learns a cell, its ground, object and flag values replace the imported cell
+/// together; newly explored cells therefore keep overriding the baseline as
+/// the player moves.
+pub fn merge_live_updates_into_imported(local: &MapData, imported: &MapData) -> Option<MapData> {
+    if local.width != imported.width || local.height != imported.height {
+        return None;
+    }
+    let mut merged = imported.clone();
+    for (index, local_flag) in local.flags.iter().copied().enumerate() {
+        if local_flag >> 8 != 0 {
+            merged.ground[index] = local.ground[index];
+            merged.objects[index] = local.objects[index];
+            merged.flags[index] = local_flag;
+        }
+    }
+    Some(merged)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,5 +158,74 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(error, MapLoadError::Io(_)));
+    }
+
+    #[test]
+    fn imported_map_is_the_full_baseline_when_local_has_not_explored_cells() {
+        let local = MapData {
+            width: 5,
+            height: 1,
+            ground: vec![0, 0, 0, 0, 0],
+            objects: vec![0, 0, 0, 0, 0],
+            flags: vec![0, 0, 0, 0, 0],
+        };
+        let imported = MapData {
+            width: 5,
+            height: 1,
+            ground: vec![1, 2, 100, 4, 5],
+            objects: vec![0, 3, 0, 0, 7],
+            flags: vec![0xC000, 0xC00A, 0xC100, 0, 0x8000],
+        };
+
+        let merged = merge_live_updates_into_imported(&local, &imported).unwrap();
+
+        assert_eq!(merged, imported);
+    }
+
+    #[test]
+    fn locally_explored_cells_replace_all_three_layers_from_the_imported_baseline() {
+        let local = MapData {
+            width: 5,
+            height: 1,
+            ground: vec![9, 3, 8, 2, 7],
+            objects: vec![9, 7, 8, 0, 7],
+            flags: vec![0xC000, 0xC00A, 0, 0, 0],
+        };
+        let imported = MapData {
+            width: 5,
+            height: 1,
+            ground: vec![1, 1, 1, 1, 1],
+            objects: vec![0, 0, 0, 5, 0],
+            flags: vec![0xC000, 0xC000, 0, 0xC000, 0xC100],
+        };
+
+        let merged = merge_live_updates_into_imported(&local, &imported).unwrap();
+
+        // Cells 0 and 1 are explored locally, so their full terrain profiles
+        // replace the imported cells. Cell 0 has the same state flag as the
+        // import but different ground/object data; cell 1 also changes state.
+        assert_eq!(merged.flags, vec![0xC000, 0xC00A, 0, 0xC000, 0xC100]);
+        assert_eq!(merged.ground, vec![9, 3, 1, 1, 1]);
+        assert_eq!(merged.objects, vec![9, 7, 0, 5, 0]);
+    }
+
+    #[test]
+    fn imported_exploration_requires_matching_dimensions() {
+        let local = MapData {
+            width: 1,
+            height: 1,
+            ground: vec![1],
+            objects: vec![0],
+            flags: vec![0],
+        };
+        let imported = MapData {
+            width: 2,
+            height: 1,
+            ground: vec![1, 1],
+            objects: vec![0, 0],
+            flags: vec![0xC000, 0xC000],
+        };
+
+        assert!(merge_live_updates_into_imported(&local, &imported).is_none());
     }
 }

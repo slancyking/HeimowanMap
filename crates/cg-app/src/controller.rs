@@ -1,5 +1,7 @@
 use crate::game_text::{display_text, display_ui_text};
 use crate::local_maps::{gathering_points, migrate_legacy_data, GatheringNavError, GuideState};
+use crate::map_package::shared_map_path;
+use crate::map_source::merge_live_updates_into_imported;
 use crate::tasks::{ResolvedTaskMap, TaskState};
 use crate::update::UpdateManager;
 use cg_clues::chat_log::ChatLogReader;
@@ -61,6 +63,7 @@ struct LoadedMap {
     teleports: Vec<TeleportGroup>,
     revision: u64,
     source_stamp: Option<FileStamp>,
+    shared_stamp: Option<FileStamp>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1698,10 +1701,13 @@ impl AppController {
         let Some(stamp) = file_stamp(&game_dir.join(relative_path)) else {
             return;
         };
+        let shared_stamp = file_stamp(&shared_map_path(self.guide.data_dir(), relative_path));
         let Some(loaded) = self.loaded.as_ref() else {
             return;
         };
-        if !loaded.key.eq_ignore_ascii_case(relative_path) || loaded.source_stamp == Some(stamp) {
+        if !loaded.key.eq_ignore_ascii_case(relative_path)
+            || (loaded.source_stamp == Some(stamp) && loaded.shared_stamp == shared_stamp)
+        {
             return;
         }
         self.reload_map(relative_path, true);
@@ -1728,6 +1734,8 @@ impl AppController {
             );
         }
         let stamp_before = file_stamp(&full_path);
+        let shared_path = shared_map_path(self.guide.data_dir(), relative_path);
+        let shared_stamp_before = file_stamp(&shared_path);
         let map = match MapData::load(&full_path) {
             Ok(map) => map,
             Err(error) => {
@@ -1754,8 +1762,10 @@ impl AppController {
                 return;
             }
         };
+        let imported_result = shared_stamp_before.map(|_| MapData::load(&shared_path));
         let stamp_after = file_stamp(&full_path);
-        if stamp_before != stamp_after {
+        let shared_stamp_after = file_stamp(&shared_path);
+        if stamp_before != stamp_after || shared_stamp_before != shared_stamp_after {
             self.note_map_error(
                 format!("updating|{relative_path}"),
                 true,
@@ -1767,6 +1777,35 @@ impl AppController {
             }
             return;
         }
+        let imported = match imported_result {
+            Some(Ok(imported)) => Some(imported),
+            Some(Err(error)) => {
+                log::warn!(
+                    target: "heimowan_map::runtime",
+                    "[地图] 读取导入探索地图失败，将仅使用本机地图：map={relative_path}，路径={}，错误={error}",
+                    shared_path.display()
+                );
+                None
+            }
+            None => None,
+        };
+        let (map, imported_baseline) = match imported {
+            Some(imported) => match merge_live_updates_into_imported(&map, &imported) {
+                Some(merged) => (merged, true),
+                None => {
+                    log::warn!(
+                        target: "heimowan_map::runtime",
+                        "[地图] 忽略尺寸不匹配的导入探索地图：map={relative_path}，本机={}×{}，导入={}×{}",
+                        map.width,
+                        map.height,
+                        imported.width,
+                        imported.height
+                    );
+                    (map, false)
+                }
+            },
+            None => (map, false),
+        };
         let tile_fingerprint = tile_fingerprint(&map);
         let flags_fingerprint = flags_fingerprint(&map);
         if preserve_navigation {
@@ -1776,6 +1815,7 @@ impl AppController {
                     && loaded.flags_fingerprint == flags_fingerprint
                 {
                     loaded.source_stamp = stamp_after;
+                    loaded.shared_stamp = shared_stamp_after;
                     self.status_error = None;
                     self.last_map_error_log = None;
                     return;
@@ -1857,13 +1897,14 @@ impl AppController {
             teleports,
             revision: self.scene_revision,
             source_stamp: stamp_after,
+            shared_stamp: shared_stamp_after,
         });
         self.status_error = None;
         self.last_map_error_log = None;
         let loaded = self.loaded.as_ref();
         log::info!(
             target: "heimowan_map::runtime",
-            "[地图] 载入完成：map={relative_path}，尺寸={}×{}，碰撞模式={:?}，楼梯={}，传送点={}，通行资料已附加={}",
+            "[地图] 载入完成：map={relative_path}，尺寸={}×{}，碰撞模式={:?}，楼梯={}，传送点={}，通行资料已附加={}，采用导入底图={imported_baseline}",
             map.width,
             map.height,
             collision_mode,
@@ -2151,6 +2192,7 @@ mod tests {
             teleports: Vec::new(),
             revision: 1,
             source_stamp: None,
+            shared_stamp: None,
         });
         controller.tracker.start(42);
         controller.tracker.observe(PollInput {
@@ -3071,6 +3113,60 @@ mod tests {
     }
 
     #[test]
+    fn imported_map_is_full_baseline_and_live_updates_replace_changed_cells() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        let relative = "map\\0\\1.dat";
+        let local = temp.path().join("map").join("0").join("1.dat");
+        controller.settings.cg_dir = Some(temp.path().to_path_buf());
+        controller.loaded = None;
+        write_test_map(&local, 4, 1, &[0, 0, 0, 0]);
+        controller.load_map(relative);
+
+        let initial_revision = controller.loaded.as_ref().unwrap().revision;
+        for east in 0..4 {
+            assert_eq!(
+                CellKind::Unexplored,
+                controller.loaded.as_ref().unwrap().terrain.kind_at(east, 0)
+            );
+        }
+
+        let shared = shared_map_path(controller.guide.data_dir(), relative);
+        write_test_map_layers(
+            &shared,
+            4,
+            1,
+            &[100, 1, 1, 1],
+            &[0, 0, 0, 0],
+            &[0xC000, 0xC000, 0xC000, 0],
+        );
+        controller.refresh_loaded_map_if_changed(relative);
+
+        let imported = controller.loaded.as_ref().unwrap();
+        assert!(imported.revision > initial_revision);
+        // Imported ground layer is displayed as-is even though the unexplored
+        // local file still stores a different ground value there.
+        assert_eq!(CellKind::WallInterior, imported.terrain.kind_at(0, 0));
+        for east in 1..3 {
+            assert_eq!(CellKind::Walkable, imported.terrain.kind_at(east, 0));
+        }
+        assert_eq!(CellKind::Unexplored, imported.terrain.kind_at(3, 0));
+        let imported_revision = imported.revision;
+
+        std::thread::sleep(Duration::from_millis(25));
+        write_test_map(&local, 4, 1, &[0, 0xC00A, 0, 0]);
+        controller.refresh_loaded_map_if_changed(relative);
+
+        let refreshed = controller.loaded.as_ref().unwrap();
+        assert!(refreshed.revision > imported_revision);
+        assert_eq!(CellKind::WallInterior, refreshed.terrain.kind_at(0, 0));
+        assert_eq!(CellKind::Teleport, refreshed.terrain.kind_at(1, 0));
+        assert_eq!(CellKind::Walkable, refreshed.terrain.kind_at(2, 0));
+        assert_eq!(CellKind::Unexplored, refreshed.terrain.kind_at(3, 0));
+        assert_eq!(None, controller.status_error);
+    }
+
+    #[test]
     fn brief_battle_title_drop_keeps_the_online_scene() {
         let started = Instant::now();
         let mut dropped_at = None;
@@ -3117,16 +3213,31 @@ mod tests {
     fn write_test_map(path: &Path, width: i32, height: i32, flags: &[u16]) {
         let count = (width * height) as usize;
         assert_eq!(count, flags.len());
+        write_test_map_layers(path, width, height, &vec![1; count], &vec![0; count], flags);
+    }
+
+    fn write_test_map_layers(
+        path: &Path,
+        width: i32,
+        height: i32,
+        ground: &[u16],
+        objects: &[u16],
+        flags: &[u16],
+    ) {
+        let count = (width * height) as usize;
+        assert_eq!(count, ground.len());
+        assert_eq!(count, objects.len());
+        assert_eq!(count, flags.len());
         let mut bytes = Vec::with_capacity(20 + count * 6);
         bytes.extend_from_slice(b"MAP\0");
         bytes.extend_from_slice(&[0; 8]);
         bytes.extend_from_slice(&width.to_le_bytes());
         bytes.extend_from_slice(&height.to_le_bytes());
-        for _ in 0..count {
-            bytes.extend_from_slice(&1_u16.to_le_bytes());
+        for value in ground {
+            bytes.extend_from_slice(&value.to_le_bytes());
         }
-        for _ in 0..count {
-            bytes.extend_from_slice(&0_u16.to_le_bytes());
+        for value in objects {
+            bytes.extend_from_slice(&value.to_le_bytes());
         }
         for flag in flags {
             bytes.extend_from_slice(&flag.to_le_bytes());

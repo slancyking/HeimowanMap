@@ -329,7 +329,7 @@ impl GuideState {
                         self.catalog = base.with_learned(&self.learned_store);
                         self.catalog_revision += 1;
                         self.package_status = Some(format!(
-                            "已导入 {} 张地图，可直接在地图库中查找",
+                            "已导入 {} 张地图，可在地图库中查找，并会作为主地图底图点亮地图",
                             maps.len()
                         ));
                     }
