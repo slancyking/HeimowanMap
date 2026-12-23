@@ -124,7 +124,7 @@ cargo run -p cg-app
 
 发布包中的 Windows 可执行文件会由 `tools/embed-icon` 写入包含 16、24、32、48、128、256 像素的多尺寸应用图标；窗口标题栏和任务栏图标同时由内嵌 PNG 在运行时设置。原始图标由 `tools/generate-app-icon.ps1` 确定性生成。
 
-推送到 `main` 时，`.github/workflows/gitee-sync.yml` 会把主分支镜像到 Gitee。推送 `v*` 标签会触发 `.github/workflows/release.yml`，自动检查、构建两端程序和采集内容包、签名 `update-<profile>.json` 与 `update-<profile>-gathering.json`、生成校验和，并继续生成只供旧 BlueCG 更新器使用的兼容 `latest.json`。发布标签必须与 `Cargo.toml` 中 `cg-app` 的版本一致（当前为 `0.2.24`），不一致时工作流会直接失败。GitHub Actions 必须配置仓库 secret `UPDATE_SIGNING_KEY`（64 位十六进制 Ed25519 私钥种子）；公钥保存在 `crates/cg-update-protocol/src/release_keys.rs`，私钥不得提交到仓库。发行包同时包含 README、用户手册、更新记录、隐私说明和许可证。客户端只接受 `slancyking/HeimowanMap` 与 `slancyking/heimowan-map` 官方 Release 的更新资产。
+推送到 `main` 时，`.github/workflows/gitee-sync.yml` 会把主分支镜像到 Gitee。推送 `v*` 标签会触发 `.github/workflows/release.yml`，自动检查、构建两端程序和采集内容包、签名 `update-<profile>.json` 与 `update-<profile>-gathering.json`、生成校验和，并继续生成只供旧 BlueCG 更新器使用的兼容 `latest.json`。发布标签必须与 `Cargo.toml` 中 `cg-app` 的版本一致（当前为 `0.2.25`），不一致时工作流会直接失败。GitHub Actions 必须配置仓库 secret `UPDATE_SIGNING_KEY`（64 位十六进制 Ed25519 私钥种子）；公钥保存在 `crates/cg-update-protocol/src/release_keys.rs`，私钥不得提交到仓库。发行包同时包含 README、用户手册、更新记录、隐私说明和许可证。客户端只接受 `slancyking/HeimowanMap` 与 `slancyking/heimowan-map` 官方 Release 的更新资产。
 
 Gitee Release 默认只保留最近 5 个正式版本，上传新版本并校验成功后会删除更老的 Release 附件和对应 Git 标签；当前发布版本始终保留。需要调整保留数量时，修改 `.github/workflows/release.yml` 顶部的 `GITEE_KEEP_RELEASES` 即可。
 

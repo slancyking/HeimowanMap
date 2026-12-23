@@ -289,7 +289,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "cg-adapter-api"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "cg-core",
  "encoding_rs",
@@ -299,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "cg-adapter-bluecg"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "cg-adapter-api",
  "cg-core",
@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "cg-adapter-mainland-classic"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "cg-adapter-api",
  "cg-core",
@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "cg-app"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "cg-adapter-api",
  "cg-clues",
@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "cg-clues"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "cg-core",
  "encoding_rs",
@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "cg-core"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "serde",
  "zhhz",
@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "cg-game"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "cg-adapter-api",
  "cg-adapter-bluecg",
@@ -375,7 +375,7 @@ dependencies = [
 
 [[package]]
 name = "cg-guide"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "cg-core",
  "cg-map",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "cg-map"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "cg-adapter-api",
  "cg-core",
@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "cg-route"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "cg-core",
  "cg-map",
@@ -405,7 +405,7 @@ dependencies = [
 
 [[package]]
 name = "cg-settings"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "cg-clues",
  "cg-core",
@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "cg-tasks"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "cg-core",
  "regex",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "cg-ui"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "cg-clues",
  "cg-core",
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "cg-update-protocol"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "ed25519-dalek",
  "serde",
@@ -3310,7 +3310,7 @@ checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "update-signer"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "cg-update-protocol",
  "flate2",
