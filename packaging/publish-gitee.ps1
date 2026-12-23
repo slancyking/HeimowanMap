@@ -4,7 +4,9 @@ param(
     [Parameter(Mandatory = $true)][string]$Token,
     [Parameter(Mandatory = $true)][string]$Tag,
     [string]$DistDir = "dist",
-    [ValidateRange(1, 100)][int]$KeepReleases = 5
+    [ValidateRange(1, 100)][int]$KeepReleases = 5,
+    [ValidateRange(1, 10)][int]$MaxUploadAttempts = 6,
+    [ValidateRange(1, 10)][int]$MaxAttachmentListAttempts = 4
 )
 
 $ErrorActionPreference = "Stop"
@@ -54,6 +56,37 @@ function Get-GiteeErrorStatus($ErrorRecord) {
         return [int]$ErrorRecord.Exception.Response.StatusCode
     } catch {
         return 0
+    }
+}
+
+function Test-GiteeTransientFailure([int]$Status) {
+    return ($Status -eq 0 -or (@(408, 425, 429, 500, 502, 503, 504) -contains $Status))
+}
+
+function Get-GiteeAttachments([string]$AttachmentsUrl) {
+    for ($attempt = 1; $attempt -le $MaxAttachmentListAttempts; $attempt++) {
+        try {
+            $response = Invoke-RestMethod `
+                -Method Get `
+                -Uri "${AttachmentsUrl}?per_page=100" `
+                -Headers $headers `
+                -TimeoutSec 30
+            if ($response -is [array]) {
+                return @($response)
+            } elseif ($null -ne $response -and $null -ne $response.assets) {
+                return @($response.assets)
+            } elseif ($null -eq $response) {
+                return @()
+            }
+            return @($response)
+        } catch {
+            $status = Get-GiteeErrorStatus $_
+            if (-not (Test-GiteeTransientFailure $status) -or $attempt -eq $MaxAttachmentListAttempts) {
+                throw "Unable to list Gitee attachments: $(Get-GiteeErrorMessage $_)"
+            }
+            Write-Output "Gitee attachment list failed transiently (HTTP $status, attempt $attempt/$MaxAttachmentListAttempts); retrying."
+            Start-Sleep -Seconds (2 * $attempt)
+        }
     }
 }
 
@@ -285,14 +318,7 @@ foreach ($manifestName in $signedManifests) {
 $releaseArtifacts += $manifestPath
 
 $attachmentsUrl = "$apiBase/releases/$releaseId/attach_files"
-$existing = Invoke-RestMethod -Method Get -Uri "${attachmentsUrl}?per_page=100" -Headers $headers -TimeoutSec 30
-if ($existing -is [array]) {
-    $existingItems = $existing
-} elseif ($null -ne $existing.assets) {
-    $existingItems = @($existing.assets)
-} else {
-    $existingItems = @($existing)
-}
+$existingItems = @(Get-GiteeAttachments -AttachmentsUrl $attachmentsUrl)
 
 foreach ($artifact in $releaseArtifacts) {
     $fileName = Split-Path -Leaf $artifact
@@ -300,23 +326,55 @@ foreach ($artifact in $releaseArtifacts) {
         Write-Output "Gitee attachment already exists, skipping: $fileName"
         continue
     }
-    try {
-        $uploaded = Invoke-RestMethod `
-            -Method Post `
-            -Uri $attachmentsUrl `
-            -Headers $headers `
-            -Form @{ file = Get-Item -LiteralPath $artifact } `
-            -TimeoutSec 900
-    } catch {
-        throw "Unable to upload $fileName to Gitee: $(Get-GiteeErrorMessage $_)"
+    $uploaded = $null
+    for ($attempt = 1; $attempt -le $MaxUploadAttempts; $attempt++) {
+        try {
+            $uploaded = Invoke-RestMethod `
+                -Method Post `
+                -Uri $attachmentsUrl `
+                -Headers $headers `
+                -Form @{ file = Get-Item -LiteralPath $artifact } `
+                -TimeoutSec 900
+            break
+        } catch {
+            $detail = Get-GiteeErrorMessage $_
+            $status = Get-GiteeErrorStatus $_
+            if (-not (Test-GiteeTransientFailure $status)) {
+                throw "Unable to upload $fileName to Gitee: $detail"
+            }
+            $delaySeconds = if ($attempt -lt $MaxUploadAttempts) {
+                [int][Math]::Min(30, 2 * [Math]::Pow(2, $attempt - 1))
+            } else {
+                2
+            }
+            Write-Output "Gitee upload for $fileName failed transiently (HTTP $status, attempt $attempt/$MaxUploadAttempts); checking attachment state in $delaySeconds seconds."
+            Start-Sleep -Seconds $delaySeconds
+
+            # A timeout can happen after Gitee has stored the file. Check before uploading it again.
+            $confirmed = $false
+            try {
+                $existingItems = @(Get-GiteeAttachments -AttachmentsUrl $attachmentsUrl)
+                $confirmed = @($existingItems | Where-Object { $_.name -eq $fileName }).Count -gt 0
+            } catch {
+                Write-Output "Unable to confirm $fileName after the transient upload failure: $($_.Exception.Message)"
+            }
+            if ($confirmed) {
+                $uploaded = [pscustomobject]@{ name = $fileName }
+                break
+            }
+            if ($attempt -ge $MaxUploadAttempts) {
+                throw "Unable to upload $fileName to Gitee after $MaxUploadAttempts attempts: $detail"
+            }
+        }
     }
-    if ($uploaded.name -ne $fileName) {
+    if ($null -eq $uploaded -or $uploaded.name -ne $fileName) {
         throw "Gitee returned an unexpected attachment name for $fileName."
     }
     Write-Output "Uploaded Gitee attachment: $fileName"
+    $existingItems += [pscustomobject]@{ name = $fileName }
 }
 
-$finalAttachments = @(Invoke-RestMethod -Method Get -Uri "${attachmentsUrl}?per_page=100" -Headers $headers -TimeoutSec 30)
+$finalAttachments = @(Get-GiteeAttachments -AttachmentsUrl $attachmentsUrl)
 foreach ($required in @($releaseArtifacts | ForEach-Object { Split-Path -Leaf $_ })) {
     if (@($finalAttachments | Where-Object { $_.name -eq $required }).Count -eq 0) {
         throw "Gitee release is missing attachment: $required"
