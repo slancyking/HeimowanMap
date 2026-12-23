@@ -150,96 +150,12 @@ impl SettingsStore {
     }
 }
 
-pub fn import_legacy_cg_stair_finder(path: &Path) -> Option<Settings> {
-    let text = fs::read_to_string(path).ok()?;
-    let legacy: LegacySettings = serde_json::from_str(&text).ok()?;
-    let mut settings = Settings {
-        cg_dir: legacy.cg_dir.map(PathBuf::from),
-        window: legacy.window,
-        dark_mode: legacy.dark_mode,
-        npc_visible: legacy.npc_visible,
-        follow_player: legacy.follow_player,
-        top_most: legacy.top_most,
-        ..Settings::default()
-    };
-    for zoom in legacy.map_zooms.unwrap_or_default() {
-        if zoom.zoom > 0.0 && zoom.zoom.is_finite() {
-            settings
-                .map_zooms
-                .insert(zoom.map_path.to_ascii_lowercase(), zoom.zoom);
-        }
-    }
-    settings.clues = legacy
-        .map_clues
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|clue| {
-            let observed_at = clue
-                .observed_at_utc_ticks
-                .checked_sub(UNIX_EPOCH_DOTNET_TICKS)?
-                / 10_000_000;
-            (!clue.source_map_path.trim().is_empty()
-                && !clue.name.trim().is_empty()
-                && clue.east >= 0
-                && clue.south >= 0)
-                .then_some(MapClue {
-                    name: clue.name,
-                    east: clue.east,
-                    south: clue.south,
-                    source_map_path: clue.source_map_path,
-                    source_map_name: clue.source_map_name,
-                    observed_at,
-                })
-        })
-        .collect();
-    Some(settings)
-}
-
 /// Read a settings file from an old location without creating backups or any other file
 /// beside it. Used only while copying legacy data into the portable program directory.
 pub fn read_settings_without_writing(path: &Path) -> Option<Settings> {
     fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
-}
-
-const UNIX_EPOCH_DOTNET_TICKS: i64 = 621_355_968_000_000_000;
-
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct LegacySettings {
-    cg_dir: Option<String>,
-    window: Option<WindowBounds>,
-    top_most: bool,
-    dark_mode: bool,
-    #[serde(default = "default_enabled")]
-    npc_visible: bool,
-    #[serde(default = "default_enabled")]
-    follow_player: bool,
-    map_clues: Option<Vec<LegacyClue>>,
-    map_zooms: Option<Vec<LegacyZoom>>,
-}
-
-const fn default_enabled() -> bool {
-    true
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LegacyClue {
-    source_map_path: String,
-    source_map_name: String,
-    name: String,
-    east: i32,
-    south: i32,
-    observed_at_utc_ticks: i64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LegacyZoom {
-    map_path: String,
-    zoom: f32,
 }
 
 fn save_to(path: &Path, settings: &Settings) -> Result<(), SettingsError> {
