@@ -1,3 +1,4 @@
+use crate::catalog::MAINLAND_CLASSIC_PROFILE;
 use cg_core::chinese::{game_text, ChineseScript};
 use cg_core::Cell;
 use serde::{Deserialize, Serialize};
@@ -147,6 +148,7 @@ pub enum PackError {
 }
 
 impl GatheringPack {
+    /// BlueCG's complete multi-source gathering pack.
     pub fn bundled() -> Result<Self, PackError> {
         let mut pack = Self::from_json(include_str!("../data/gathering.json"))?;
         let supplement = Self::from_json(include_str!("../data/bluecg_hunting.json"))?;
@@ -158,6 +160,16 @@ impl GatheringPack {
         pack.items.extend(collect.items);
         pack.locations.extend(collect.locations);
         Ok(pack)
+    }
+
+    /// Select the pack owned by one compiled client profile. Profiles never
+    /// merge each other's items or locations.
+    pub fn bundled_for_profile(profile: &str) -> Result<Self, PackError> {
+        if profile.eq_ignore_ascii_case(MAINLAND_CLASSIC_PROFILE) {
+            Self::from_json(include_str!("../data/mainland_classic_gathering.json"))
+        } else {
+            Self::bundled()
+        }
     }
 
     pub fn from_json(text: &str) -> Result<Self, PackError> {
@@ -208,6 +220,14 @@ impl GatheringPack {
             ))
         });
         result
+    }
+
+    /// Skills that actually have at least one item in this client's pack.
+    pub fn available_skills(&self) -> Vec<GatheringSkill> {
+        GatheringSkill::ALL
+            .into_iter()
+            .filter(|skill| self.items.iter().any(|item| item.skill == *skill))
+            .collect()
     }
 
     pub fn locations(&self) -> &[GatheringLocation] {

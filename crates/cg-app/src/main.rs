@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod china_ip;
+mod content;
 mod controller;
 mod game_text;
 mod local_maps;
@@ -24,6 +25,7 @@ const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon.png");
 struct DesktopApp {
     controller: AppController,
     presentation: cg_ui::app::MapperUi,
+    pending_update_ack: Option<(std::path::PathBuf, String)>,
     applied_window_level: Option<bool>,
     applied_title: Option<String>,
     first_logic_logged: bool,
@@ -32,13 +34,17 @@ struct DesktopApp {
 }
 
 impl DesktopApp {
-    fn new(controller: AppController) -> Self {
+    fn new(
+        controller: AppController,
+        pending_update_ack: Option<(std::path::PathBuf, String)>,
+    ) -> Self {
         log::info!(target: "heimowan_map::startup", "[界面] 创建界面状态");
         let presentation = cg_ui::app::MapperUi::default();
         log::info!(target: "heimowan_map::startup", "[界面] 界面状态已创建");
         Self {
             controller,
             presentation,
+            pending_update_ack,
             applied_window_level: None,
             applied_title: None,
             first_logic_logged: false,
@@ -112,6 +118,9 @@ impl App for DesktopApp {
         for action in actions {
             self.controller.apply(action);
         }
+        if let Some((path, nonce)) = self.pending_update_ack.take() {
+            update::write_update_ack(&path, &nonce);
+        }
         self.controller.poll_if_due();
     }
 
@@ -147,11 +156,62 @@ impl DesktopRenderer {
 }
 
 fn main() -> eframe::Result {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(index) = arguments
+        .iter()
+        .position(|argument| argument == "--print-build-profile")
+    {
+        let profile = cg_game::client::build_profile_id();
+        if let Some(path) = arguments.get(index + 1) {
+            let _ = std::fs::write(path, format!("{profile}\n"));
+        } else {
+            println!("{profile}");
+        }
+        return Ok(());
+    }
+    if let Some(index) = arguments
+        .iter()
+        .position(|argument| argument == "--apply-update")
+    {
+        let _ = runtime_log::init();
+        let Some(path) = arguments.get(index + 1) else {
+            std::process::exit(2);
+        };
+        match update::run_update_helper(std::path::Path::new(path)) {
+            Ok(()) => std::process::exit(0),
+            Err(error) => {
+                log::error!(target: "heimowan_map::update", "[更新] 更新助手失败：{error}");
+                std::process::exit(1);
+            }
+        }
+    }
+    let pending_update_ack = arguments
+        .iter()
+        .position(|argument| argument == "--update-ack")
+        .and_then(|index| {
+            Some((
+                std::path::PathBuf::from(arguments.get(index + 1)?),
+                arguments.get(index + 2)?.clone(),
+            ))
+        });
     let _ = runtime_log::init();
     log::info!(target: "heimowan_map::startup", "[启动] 进入 main");
-    log::info!(target: "heimowan_map::startup", "[启动] 清理上次更新备份：开始");
-    update::cleanup_update_backup();
-    log::info!(target: "heimowan_map::startup", "[启动] 清理上次更新备份：结束");
+    log::info!(
+        target: "heimowan_map::startup",
+        "[启动] 编译客户端档案：{}",
+        cg_game::client::build_profile_id()
+    );
+    update::log_last_update_result();
+    if pending_update_ack.is_none() {
+        log::info!(target: "heimowan_map::startup", "[启动] 清理上次更新临时文件：开始");
+        update::cleanup_update_backup();
+        log::info!(target: "heimowan_map::startup", "[启动] 清理上次更新临时文件：结束");
+    } else {
+        log::info!(
+            target: "heimowan_map::startup",
+            "[启动] 本次为更新后的健康确认启动，保留更新备份直到确认完成"
+        );
+    }
 
     let renderers = preferred_renderers();
     log::info!(
@@ -177,7 +237,7 @@ fn main() -> eframe::Result {
         let DesktopRunOutcome {
             result,
             initialized,
-        } = run_desktop(renderer);
+        } = run_desktop(renderer, pending_update_ack.clone());
         match result {
             Ok(()) => return Ok(()),
             Err(error) => {
@@ -267,7 +327,10 @@ fn preferred_renderers() -> Vec<DesktopRenderer> {
     renderers
 }
 
-fn run_desktop(renderer: DesktopRenderer) -> DesktopRunOutcome {
+fn run_desktop(
+    renderer: DesktopRenderer,
+    pending_update_ack: Option<(std::path::PathBuf, String)>,
+) -> DesktopRunOutcome {
     log::info!(target: "heimowan_map::startup", "[启动] 初始化应用控制器：开始");
     let controller = AppController::new();
     log::info!(target: "heimowan_map::startup", "[启动] 初始化应用控制器：完成");
@@ -329,7 +392,7 @@ fn run_desktop(renderer: DesktopRenderer) -> DesktopRunOutcome {
                 target: "heimowan_map::startup",
                 "[界面] 安装界面字体：完成"
             );
-            Ok(Box::new(DesktopApp::new(controller)))
+            Ok(Box::new(DesktopApp::new(controller, pending_update_ack)))
         }),
     );
     match &result {

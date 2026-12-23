@@ -4,14 +4,24 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# The normal release is the original BlueCG product. Other client builds are
+# selected explicitly with --no-default-features --features <profile>.
+default = ["client-bluecg"]
+client-bluecg = ["cg-game/client-bluecg"]
+client-classic-3000 = ["cg-game/client-classic-3000"]
+client-all = ["client-bluecg", "client-classic-3000"]
+
 [dependencies]
 cg-core = { path = "../cg-core" }
+cg-adapter-api = { path = "../cg-adapter-api" }
 cg-map = { path = "../cg-map" }
 cg-route = { path = "../cg-route" }
-cg-game = { path = "../cg-game" }
+cg-game = { path = "../cg-game", default-features = false }
 cg-clues = { path = "../cg-clues" }
 cg-settings = { path = "../cg-settings" }
 cg-guide = { path = "../cg-guide" }
+cg-update-protocol = { path = "../cg-update-protocol" }
 cg-tasks = { path = "../cg-tasks" }
 cg-ui = { path = "../cg-ui" }
 thiserror.workspace = true
@@ -27,6 +37,9 @@ zip = { version = "9.10.0", default-features = false, features = ["deflate-flate
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]

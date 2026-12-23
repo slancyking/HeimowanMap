@@ -1,0 +1,2385 @@
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "id": "molibaike-classic-gathering",
+      "title": "魔力百科 · 怀旧服 1～10 级花、木、矿纯点坐标及采集时间",
+      "url": "https://www.molibaike.com/Article/Detail/7bc9b8c5-3492-4114-a8f8-4c989b058b71",
+      "retrieved_at": "2026-12-23",
+      "attribution": "依据文章逐项整理花、木、矿的等级、坐标、耗时和采集说明；原文更新标注为 KING 2024.12.23。原文采集换算：100 魔约 12 分钟，10 分钟约 87 魔。"
+    },
+    {
+      "id": "molibaike-classic-hunting",
+      "title": "魔力百科 · 怀旧服料理食材狩猎指南",
+      "url": "https://www.molibaike.com/Article/Detail/17a86f8f-52d4-460b-a9f8-a4a8a829856a",
+      "retrieved_at": "2026-12-23",
+      "attribution": "转载自易玩通官方论坛，原作者剑指七星；保留原文坐标、纯点或混合说明、耗时和耗魔。原文注明除高级奶油外路途不远，25 级猎人可单独前往。"
+    }
+  ],
+  "items": [
+    {
+      "id": "logging:apple-mint",
+      "name": "蘋果薄荷",
+      "skill": "logging",
+      "level": 1,
+      "level_label": "1",
+      "order": 1,
+      "color": [
+        110,
+        171,
+        104
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:lemongrass",
+      "name": "檸檬草",
+      "skill": "logging",
+      "level": 2,
+      "level_label": "2",
+      "order": 2,
+      "color": [
+        174,
+        188,
+        80
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:butterfly-flower",
+      "name": "蝴蝶花",
+      "skill": "logging",
+      "level": 3,
+      "level_label": "3",
+      "order": 3,
+      "color": [
+        198,
+        133,
+        160
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:anchor-pear",
+      "name": "果梨",
+      "skill": "logging",
+      "level": 4,
+      "level_label": "4",
+      "order": 4,
+      "color": [
+        193,
+        166,
+        91
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:peachwood",
+      "name": "桃木",
+      "skill": "logging",
+      "level": 5,
+      "level_label": "5",
+      "order": 5,
+      "color": [
+        197,
+        123,
+        101
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": [
+        "桃木"
+      ]
+    },
+    {
+      "id": "logging:saffron",
+      "name": "番紅花",
+      "skill": "logging",
+      "level": 6,
+      "level_label": "6",
+      "order": 6,
+      "color": [
+        224,
+        150,
+        82
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:thyme",
+      "name": "百里香",
+      "skill": "logging",
+      "level": 7,
+      "level_label": "7",
+      "order": 7,
+      "color": [
+        122,
+        166,
+        128
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:dianthus",
+      "name": "瞿麥",
+      "skill": "logging",
+      "level": 8,
+      "level_label": "8A",
+      "order": 8,
+      "color": [
+        206,
+        138,
+        176
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:vanilla",
+      "name": "香草",
+      "skill": "logging",
+      "level": 8,
+      "level_label": "8B",
+      "order": 9,
+      "color": [
+        132,
+        164,
+        112
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:fennel",
+      "name": "茴香",
+      "skill": "logging",
+      "level": 9,
+      "level_label": "9",
+      "order": 10,
+      "color": [
+        146,
+        180,
+        108
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:cecil-leaf",
+      "name": "賽希爾葉",
+      "skill": "logging",
+      "level": 9,
+      "level_label": "9",
+      "order": 11,
+      "aliases": [
+        "赛希尔叶"
+      ],
+      "color": [
+        184,
+        164,
+        96
+      ],
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:horse-chestnut",
+      "name": "七葉樹",
+      "skill": "logging",
+      "level": 10,
+      "level_label": "10A",
+      "order": 12,
+      "color": [
+        148,
+        124,
+        82
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:lightwood",
+      "name": "印度輕木",
+      "skill": "logging",
+      "level": 1,
+      "level_label": "1",
+      "order": 13,
+      "color": [
+        167,
+        134,
+        91
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:fir",
+      "name": "樅",
+      "skill": "logging",
+      "level": 2,
+      "level_label": "2",
+      "order": 14,
+      "color": [
+        111,
+        124,
+        83
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:yellow-moon",
+      "name": "黃月木",
+      "skill": "logging",
+      "level": 3,
+      "level_label": "3A",
+      "order": 15,
+      "color": [
+        191,
+        153,
+        71
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:hemlock",
+      "name": "鐵杉",
+      "skill": "logging",
+      "level": 4,
+      "level_label": "4",
+      "order": 16,
+      "color": [
+        123,
+        105,
+        84
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:pipa",
+      "name": "琵琶木",
+      "skill": "logging",
+      "level": 5,
+      "level_label": "5",
+      "order": 17,
+      "color": [
+        137,
+        103,
+        78
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:red-pine",
+      "name": "赤松",
+      "skill": "logging",
+      "level": 6,
+      "level_label": "6",
+      "order": 18,
+      "color": [
+        184,
+        112,
+        82
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:elm",
+      "name": "朴",
+      "skill": "logging",
+      "level": 7,
+      "level_label": "7",
+      "order": 19,
+      "color": [
+        143,
+        126,
+        92
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:cedar",
+      "name": "杉",
+      "skill": "logging",
+      "level": 8,
+      "level_label": "8A",
+      "order": 20,
+      "color": [
+        108,
+        140,
+        112
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:single-wood",
+      "name": "單木",
+      "skill": "logging",
+      "level": 8,
+      "level_label": "8B",
+      "order": 21,
+      "color": [
+        154,
+        128,
+        94
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:cypress",
+      "name": "絲柏",
+      "skill": "logging",
+      "level": 9,
+      "level_label": "9",
+      "order": 22,
+      "color": [
+        104,
+        134,
+        112
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "logging:long-wood",
+      "name": "長木",
+      "skill": "logging",
+      "level": 9,
+      "level_label": "9",
+      "order": 23,
+      "aliases": [
+        "长木"
+      ],
+      "color": [
+        166,
+        132,
+        92
+      ],
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:ash",
+      "name": "梣",
+      "skill": "logging",
+      "level": 10,
+      "level_label": "10",
+      "order": 24,
+      "color": [
+        166,
+        142,
+        104
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "mining:copper",
+      "name": "銅",
+      "skill": "mining",
+      "level": 1,
+      "level_label": "1A",
+      "order": 1,
+      "color": [
+        190,
+        110,
+        62
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "mining:iron",
+      "name": "鐵",
+      "skill": "mining",
+      "level": 2,
+      "level_label": "2",
+      "order": 2,
+      "color": [
+        96,
+        119,
+        142
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "mining:silver",
+      "name": "銀",
+      "skill": "mining",
+      "level": 3,
+      "level_label": "3A",
+      "order": 3,
+      "color": [
+        184,
+        196,
+        204
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "mining:pure-silver",
+      "name": "純銀",
+      "skill": "mining",
+      "level": 4,
+      "level_label": "4",
+      "order": 4,
+      "color": [
+        218,
+        226,
+        231
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "mining:gold",
+      "name": "金",
+      "skill": "mining",
+      "level": 5,
+      "level_label": "5A",
+      "order": 5,
+      "color": [
+        226,
+        178,
+        52
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "mining:platinum",
+      "name": "白金",
+      "skill": "mining",
+      "level": 6,
+      "level_label": "6",
+      "order": 6,
+      "color": [
+        205,
+        222,
+        227
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "mining:mythril",
+      "name": "幻之鋼",
+      "skill": "mining",
+      "level": 7,
+      "level_label": "7",
+      "order": 7,
+      "color": [
+        150,
+        164,
+        210
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": [
+        "幻钢"
+      ]
+    },
+    {
+      "id": "mining:mithril",
+      "name": "幻之銀",
+      "skill": "mining",
+      "level": 8,
+      "level_label": "8A",
+      "order": 8,
+      "color": [
+        174,
+        190,
+        218
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "mining:damascus-ore",
+      "name": "達馬斯礦",
+      "skill": "mining",
+      "level": 8,
+      "level_label": "8B",
+      "order": 9,
+      "color": [
+        117,
+        137,
+        158
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "mining:leconium",
+      "name": "勒格耐席鉧",
+      "skill": "mining",
+      "level": 9,
+      "level_label": "9A",
+      "order": 10,
+      "color": [
+        154,
+        122,
+        158
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": [
+        "勒格耐席姆"
+      ]
+    },
+    {
+      "id": "mining:serhatium",
+      "name": "謝爾哈特礦",
+      "skill": "mining",
+      "level": 9,
+      "level_label": "9B",
+      "order": 11,
+      "color": [
+        118,
+        150,
+        166
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": []
+    },
+    {
+      "id": "mining:orichalcum",
+      "name": "奧利哈鋼",
+      "skill": "mining",
+      "level": 10,
+      "level_label": "10A",
+      "order": 12,
+      "color": [
+        205,
+        156,
+        112
+      ],
+      "source_id": "molibaike-classic-gathering",
+      "aliases": [
+        "奥利哈钢"
+      ]
+    },
+    {
+      "id": "hunting:tomato",
+      "name": "蕃茄",
+      "skill": "hunting",
+      "level": 1,
+      "level_label": "1A",
+      "order": 1,
+      "aliases": [
+        "番茄"
+      ],
+      "color": [
+        224,
+        74,
+        70
+      ],
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:flour",
+      "name": "小麥粉",
+      "skill": "hunting",
+      "level": 1,
+      "level_label": "1C",
+      "order": 2,
+      "color": [
+        220,
+        190,
+        126
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "小麦"
+      ]
+    },
+    {
+      "id": "hunting:egg",
+      "name": "雞蛋",
+      "skill": "hunting",
+      "level": 1,
+      "level_label": "1B",
+      "order": 3,
+      "color": [
+        233,
+        214,
+        164
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "鸡蛋"
+      ]
+    },
+    {
+      "id": "hunting:deer-hide",
+      "name": "鹿皮",
+      "skill": "hunting",
+      "level": 1,
+      "level_label": "1E",
+      "order": 4,
+      "color": [
+        172,
+        120,
+        73
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "鹿皮"
+      ]
+    },
+    {
+      "id": "hunting:milk",
+      "name": "牛奶",
+      "skill": "hunting",
+      "level": 2,
+      "level_label": "2B",
+      "order": 5,
+      "color": [
+        224,
+        229,
+        224
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "牛奶"
+      ]
+    },
+    {
+      "id": "hunting:green-onion",
+      "name": "蔥",
+      "skill": "hunting",
+      "level": 2,
+      "level_label": "2A",
+      "order": 6,
+      "color": [
+        92,
+        158,
+        87
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "葱"
+      ]
+    },
+    {
+      "id": "hunting:pepper",
+      "name": "青椒",
+      "skill": "hunting",
+      "level": 2,
+      "level_label": "2C",
+      "order": 7,
+      "color": [
+        76,
+        150,
+        83
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "青椒"
+      ]
+    },
+    {
+      "id": "hunting:salt",
+      "name": "鹽",
+      "skill": "hunting",
+      "level": 3,
+      "level_label": "3A",
+      "order": 8,
+      "color": [
+        205,
+        211,
+        214
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "盐"
+      ]
+    },
+    {
+      "id": "hunting:soy-sauce",
+      "name": "醬油",
+      "skill": "hunting",
+      "level": 3,
+      "level_label": "3B",
+      "order": 9,
+      "color": [
+        118,
+        82,
+        62
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "酱油"
+      ]
+    },
+    {
+      "id": "hunting:celery",
+      "name": "芹菜",
+      "skill": "hunting",
+      "level": 4,
+      "level_label": "4A",
+      "order": 10,
+      "color": [
+        145,
+        178,
+        104
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "芹菜"
+      ]
+    },
+    {
+      "id": "hunting:chicken",
+      "name": "雞肉",
+      "skill": "hunting",
+      "level": 4,
+      "level_label": "4B",
+      "order": 11,
+      "color": [
+        214,
+        154,
+        130
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "鸡肉"
+      ]
+    },
+    {
+      "id": "hunting:bamboo-shoot",
+      "name": "竹筍",
+      "skill": "hunting",
+      "level": 4,
+      "level_label": "4C",
+      "order": 12,
+      "color": [
+        178,
+        158,
+        108
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "竹笋"
+      ]
+    },
+    {
+      "id": "hunting:seaweed",
+      "name": "海苔",
+      "skill": "hunting",
+      "level": 4,
+      "level_label": "4D",
+      "order": 13,
+      "color": [
+        68,
+        128,
+        112
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "海苔"
+      ]
+    },
+    {
+      "id": "hunting:beef",
+      "name": "牛肉",
+      "skill": "hunting",
+      "level": 5,
+      "level_label": "5A",
+      "order": 14,
+      "color": [
+        190,
+        94,
+        88
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "牛肉"
+      ]
+    },
+    {
+      "id": "hunting:pepper-spice",
+      "name": "胡椒",
+      "skill": "hunting",
+      "level": 5,
+      "level_label": "5D",
+      "order": 15,
+      "color": [
+        150,
+        126,
+        102
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "胡椒"
+      ]
+    },
+    {
+      "id": "hunting:conger-eel",
+      "name": "星鰻",
+      "skill": "hunting",
+      "level": 5,
+      "level_label": "5B",
+      "order": 16,
+      "color": [
+        180,
+        158,
+        136
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "星鳗"
+      ]
+    },
+    {
+      "id": "hunting:potato",
+      "name": "馬鈴薯",
+      "skill": "hunting",
+      "level": 5,
+      "level_label": "5E",
+      "order": 17,
+      "color": [
+        196,
+        170,
+        118
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "马铃薯"
+      ]
+    },
+    {
+      "id": "hunting:ginger",
+      "name": "生薑",
+      "skill": "hunting",
+      "level": 5,
+      "level_label": "5C",
+      "order": 18,
+      "color": [
+        202,
+        176,
+        112
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "姜"
+      ]
+    },
+    {
+      "id": "hunting:rice-grain",
+      "name": "米",
+      "skill": "hunting",
+      "level": 6,
+      "level_label": "6B",
+      "order": 19,
+      "color": [
+        218,
+        202,
+        154
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "米"
+      ]
+    },
+    {
+      "id": "hunting:sugar",
+      "name": "砂糖",
+      "skill": "hunting",
+      "level": 6,
+      "level_label": "6A",
+      "order": 20,
+      "color": [
+        226,
+        214,
+        190
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "砂糖"
+      ]
+    },
+    {
+      "id": "hunting:premium-butter",
+      "name": "高級奶油",
+      "skill": "hunting",
+      "level": 7,
+      "level_label": "7A",
+      "order": 21,
+      "color": [
+        236,
+        206,
+        132
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "高级奶油"
+      ]
+    },
+    {
+      "id": "hunting:chili",
+      "name": "辣椒",
+      "skill": "hunting",
+      "level": 7,
+      "level_label": "7B",
+      "order": 22,
+      "color": [
+        214,
+        82,
+        66
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "辣椒"
+      ]
+    },
+    {
+      "id": "hunting:curry-roux",
+      "name": "咖哩塊",
+      "skill": "hunting",
+      "level": 7,
+      "level_label": "7C",
+      "order": 23,
+      "color": [
+        190,
+        132,
+        62
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "咖喱块",
+        "咖喱",
+        "咖哩块"
+      ]
+    },
+    {
+      "id": "hunting:crab",
+      "name": "螃蟹",
+      "skill": "hunting",
+      "level": 8,
+      "level_label": "8A",
+      "order": 24,
+      "color": [
+        214,
+        108,
+        86
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "螃蟹"
+      ]
+    },
+    {
+      "id": "hunting:marble-beef",
+      "name": "霜降牛肉",
+      "skill": "hunting",
+      "level": 8,
+      "level_label": "8B",
+      "order": 25,
+      "color": [
+        204,
+        126,
+        132
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "霜降牛肉"
+      ]
+    },
+    {
+      "id": "hunting:abanis-melon",
+      "name": "阿巴尼斯哈蜜瓜",
+      "skill": "hunting",
+      "level": 8,
+      "level_label": "8C",
+      "order": 26,
+      "color": [
+        212,
+        172,
+        112
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "阿巴尼斯哈蜜瓜"
+      ]
+    },
+    {
+      "id": "hunting:sea-urchin",
+      "name": "海膽",
+      "skill": "hunting",
+      "level": 9,
+      "level_label": "9B",
+      "order": 27,
+      "color": [
+        164,
+        112,
+        136
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "海胆"
+      ]
+    },
+    {
+      "id": "hunting:spiny-lobster",
+      "name": "伊勢蝦",
+      "skill": "hunting",
+      "level": 9,
+      "level_label": "9A",
+      "order": 28,
+      "color": [
+        218,
+        104,
+        84
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "伊势虾"
+      ]
+    },
+    {
+      "id": "hunting:shark-fin",
+      "name": "魚翅",
+      "skill": "hunting",
+      "level": 10,
+      "level_label": "10A",
+      "order": 29,
+      "color": [
+        176,
+        186,
+        190
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "鱼翅"
+      ]
+    },
+    {
+      "id": "hunting:softshell-turtle",
+      "name": "鱉",
+      "skill": "hunting",
+      "level": 10,
+      "level_label": "10B",
+      "order": 30,
+      "color": [
+        122,
+        148,
+        122
+      ],
+      "source_id": "molibaike-classic-hunting",
+      "aliases": [
+        "鳖"
+      ]
+    }
+  ],
+  "locations": [
+    {
+      "id": "logging:apple-mint:classic:01:100:500:85",
+      "item_id": "logging:apple-mint",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "法兰北边花园",
+      "east": 500,
+      "south": 85,
+      "precision": "exact",
+      "note": "约20分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:lemongrass:classic:01:100:515:100",
+      "item_id": "logging:lemongrass",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "法兰北边花园",
+      "east": 515,
+      "south": 100,
+      "precision": "exact",
+      "note": "约25分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:butterfly-flower:classic:01:100:505:120",
+      "item_id": "logging:butterfly-flower",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "法兰北边花园",
+      "east": 505,
+      "south": 120,
+      "precision": "exact",
+      "note": "约30分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:anchor-pear:classic:01:100:510:130",
+      "item_id": "logging:anchor-pear",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "法兰北边花园",
+      "east": 510,
+      "south": 130,
+      "precision": "exact",
+      "note": "约40分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:peachwood:classic:01:100:521:126",
+      "item_id": "logging:peachwood",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "法兰北边花园",
+      "east": 521,
+      "south": 126,
+      "precision": "exact",
+      "note": "约50分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:saffron:classic:01:100:503:132",
+      "item_id": "logging:saffron",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "法兰北边花园",
+      "east": 503,
+      "south": 132,
+      "precision": "exact",
+      "note": "约1小时10分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:saffron:classic:02:43000:202:350",
+      "item_id": "logging:saffron",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "出哥拉尔北门，抓潜盾方向",
+      "east": 202,
+      "south": 350,
+      "precision": "exact",
+      "note": "约50分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:thyme:classic:01:43000:477:407",
+      "item_id": "logging:thyme",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "出哥拉尔东门，径直向东",
+      "east": 477,
+      "south": 407,
+      "precision": "nearby",
+      "note": "约1小时/车；文章坐标在当前怀旧服 MAP 不可行走，保留为不可导航参照",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:thyme:classic:02:43000:456:579",
+      "item_id": "logging:thyme",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "出哥拉尔东门，过栅栏，向西南（8花右侧）",
+      "east": 456,
+      "south": 579,
+      "precision": "exact",
+      "note": "约1小时/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:dianthus:classic:01:43000:446:569",
+      "item_id": "logging:dianthus",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "出哥拉尔东门，过栅栏，向西南",
+      "east": 446,
+      "south": 569,
+      "precision": "exact",
+      "note": "约1小时20分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:vanilla:classic:01:33000:476:242",
+      "item_id": "logging:vanilla",
+      "map_id": "mainland-classic-3000:map/0/33000.dat",
+      "place": "出坎村西门，海峡通道坎村侧入口左上方",
+      "east": 476,
+      "south": 242,
+      "precision": "exact",
+      "note": "40个/组；约2小时40分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:vanilla:classic:02:43000:508:508",
+      "item_id": "logging:vanilla",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "出哥拉尔东门，不过栅栏，栅栏上方河边",
+      "east": 508,
+      "south": 508,
+      "precision": "nearby",
+      "note": "40个/组；约2小时40分钟/车；文章坐标在当前怀旧服 MAP 不可行走，保留为不可导航参照",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:fennel:classic:01:33000:615:389",
+      "item_id": "logging:fennel",
+      "map_id": "mainland-classic-3000:map/0/33000.dat",
+      "place": "出坎村西门，径直向南",
+      "east": 615,
+      "south": 389,
+      "precision": "exact",
+      "note": "约2小时/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:cecil-leaf:classic:01:33000:293:314",
+      "item_id": "logging:cecil-leaf",
+      "map_id": "mainland-classic-3000:map/0/33000.dat",
+      "place": "出阿凯鲁法东门，径直向东",
+      "east": 293,
+      "south": 314,
+      "precision": "exact",
+      "note": "约4小时/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:horse-chestnut:classic:01:43000:613:723",
+      "item_id": "logging:horse-chestnut",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "出米村东门，艾尔卡丝家左上方",
+      "east": 613,
+      "south": 723,
+      "precision": "exact",
+      "note": "约4小时/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:lightwood:classic:01:100:area",
+      "item_id": "logging:lightwood",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "法兰城外（芙蕾雅全域）",
+      "east": null,
+      "south": null,
+      "precision": "area",
+      "note": "约20分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:fir:classic:01:100:451:163",
+      "item_id": "logging:fir",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "出法兰西门，右上方",
+      "east": 451,
+      "south": 163,
+      "precision": "exact",
+      "note": "约25分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:yellow-moon:classic:01:300:295:325",
+      "item_id": "logging:yellow-moon",
+      "map_id": "mainland-classic-3000:map/0/300.dat",
+      "place": "奇利村东门口",
+      "east": 295,
+      "south": 325,
+      "precision": "exact",
+      "note": "约30分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:hemlock:classic:01:43000:485:537",
+      "item_id": "logging:hemlock",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "出哥拉尔东门，过栅栏，向东南",
+      "east": 485,
+      "south": 537,
+      "precision": "exact",
+      "note": "约30分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:hemlock:classic:02:33000:480:270",
+      "item_id": "logging:hemlock",
+      "map_id": "mainland-classic-3000:map/0/33000.dat",
+      "place": "出坎村西门，海峡通道坎村侧入口上方",
+      "east": 480,
+      "south": 270,
+      "precision": "exact",
+      "note": "约30分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:hemlock:classic:03:100:416:440",
+      "item_id": "logging:hemlock",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "出维诺亚东门，东北方向",
+      "east": 416,
+      "south": 440,
+      "precision": "exact",
+      "note": "约40分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:hemlock:classic:04:100:640:71",
+      "item_id": "logging:hemlock",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "出亚留特东门，东北方向",
+      "east": 640,
+      "south": 71,
+      "precision": "exact",
+      "note": "约40分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:pipa:classic:01:33000:203:346",
+      "item_id": "logging:pipa",
+      "map_id": "mainland-classic-3000:map/0/33000.dat",
+      "place": "阿凯鲁法南门口",
+      "east": 203,
+      "south": 346,
+      "precision": "exact",
+      "note": "约40分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:pipa:classic:02:43000:250:350",
+      "item_id": "logging:pipa",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "出哥拉尔北门，径直向北",
+      "east": 250,
+      "south": 350,
+      "precision": "exact",
+      "note": "约40分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:pipa:classic:03:100:347:410",
+      "item_id": "logging:pipa",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "出维诺亚东门，西北方向",
+      "east": 347,
+      "south": 410,
+      "precision": "exact",
+      "note": "约1小时/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:red-pine:classic:01:33000:192:373",
+      "item_id": "logging:red-pine",
+      "map_id": "mainland-classic-3000:map/0/33000.dat",
+      "place": "出阿凯鲁法南门，西南方向",
+      "east": 192,
+      "south": 373,
+      "precision": "exact",
+      "note": "约50分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:red-pine:classic:02:43000:360:430",
+      "item_id": "logging:red-pine",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "出哥拉尔东门，径直向东",
+      "east": 360,
+      "south": 430,
+      "precision": "exact",
+      "note": "约50分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:red-pine:classic:03:100:400:550",
+      "item_id": "logging:red-pine",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "出维诺亚东门，东南方向",
+      "east": 400,
+      "south": 550,
+      "precision": "exact",
+      "note": "约1小时10分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:elm:classic:01:33000:171:462",
+      "item_id": "logging:elm",
+      "map_id": "mainland-classic-3000:map/0/33000.dat",
+      "place": "出阿凯鲁法南门，径直向南",
+      "east": 171,
+      "south": 462,
+      "precision": "exact",
+      "note": "约1小时/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:elm:classic:02:43000:176:445",
+      "item_id": "logging:elm",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "出哥拉尔西门，左下方向",
+      "east": 176,
+      "south": 445,
+      "precision": "exact",
+      "note": "约1小时/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:elm:classic:03:33000:578:292",
+      "item_id": "logging:elm",
+      "map_id": "mainland-classic-3000:map/0/33000.dat",
+      "place": "出坎村西门",
+      "east": 578,
+      "south": 292,
+      "precision": "exact",
+      "note": "约1小时/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:cedar:classic:01:33000:582:327",
+      "item_id": "logging:cedar",
+      "map_id": "mainland-classic-3000:map/0/33000.dat",
+      "place": "出坎村西门",
+      "east": 582,
+      "south": 327,
+      "precision": "exact",
+      "note": "约1小时20分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:cedar:classic:02:43000:441:687",
+      "item_id": "logging:cedar",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "出哥拉尔东门，过栅栏，径直往南，麦尼村入口右侧蓝色树下",
+      "east": 441,
+      "south": 687,
+      "precision": "exact",
+      "note": "约1小时20分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:single-wood:classic:01:33000:241:432",
+      "item_id": "logging:single-wood",
+      "map_id": "mainland-classic-3000:map/0/33000.dat",
+      "place": "阿凯鲁法去往南恰拉山第一通路入口的途中",
+      "east": 241,
+      "south": 432,
+      "precision": "exact",
+      "note": "40个/组；约1小时30分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:single-wood:classic:02:43000:501:442",
+      "item_id": "logging:single-wood",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "出哥拉尔东门，径直向东",
+      "east": 501,
+      "south": 442,
+      "precision": "nearby",
+      "note": "40个/组；约2小时40分钟/车；文章坐标在当前怀旧服 MAP 不可行走，保留为不可导航参照",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:single-wood:classic:03:43000:688:632",
+      "item_id": "logging:single-wood",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "米村去往雷克塔尔途中，V型蓝色池塘中央",
+      "east": 688,
+      "south": 632,
+      "precision": "exact",
+      "note": "40个/组；约2小时40分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:cypress:classic:01:43000:351:594",
+      "item_id": "logging:cypress",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "出哥拉尔东门，过栅栏，向西南，淑女学校门口",
+      "east": 351,
+      "south": 594,
+      "precision": "exact",
+      "note": "约2小时/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:long-wood:classic:01:43000:700:570",
+      "item_id": "logging:long-wood",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "米村去往雷克塔尔途中，V型蓝色池塘北侧",
+      "east": 700,
+      "south": 570,
+      "precision": "exact",
+      "note": "约4小时/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "logging:ash:classic:01:43000:501:723",
+      "item_id": "logging:ash",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "出米村东门，火山入口下方",
+      "east": 501,
+      "south": 723,
+      "precision": "nearby",
+      "note": "约4小时/车；文章坐标在当前怀旧服 MAP 不可行走，保留为不可导航参照",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:copper:classic:01:11013:12:29",
+      "item_id": "mining:copper",
+      "map_id": "mainland-classic-3000:map/0/11013.dat",
+      "place": "出法兰西门，进入国营第24坑道地下一楼",
+      "east": 12,
+      "south": 29,
+      "precision": "nearby",
+      "note": "约20分钟/车；原坐标为楼梯传送格，保留为附近参照",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:iron:classic:01:11501:33:30",
+      "item_id": "mining:iron",
+      "map_id": "mainland-classic-3000:map/0/11501.dat",
+      "place": "出法兰西门，进入国营第24坑道地下四楼（进3楼右楼梯）",
+      "east": 33,
+      "south": 30,
+      "precision": "nearby",
+      "note": "需矿山钥匙；约20分钟/车；原坐标为楼梯传送格，保留为附近参照",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:silver:classic:01:11501:26:21",
+      "item_id": "mining:silver",
+      "map_id": "mainland-classic-3000:map/0/11501.dat",
+      "place": "出法兰西门，进入国营第24坑道地下四楼（进3楼左楼梯）",
+      "east": 26,
+      "south": 21,
+      "precision": "nearby",
+      "note": "需矿山钥匙；约23分钟/车；原坐标在本机地形为墙体，保留为附近参照",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:pure-silver:classic:01:11000:48:66",
+      "item_id": "mining:pure-silver",
+      "map_id": "mainland-classic-3000:map/0/11000.dat",
+      "place": "出法兰南门，进入维诺亚洞穴地下一楼",
+      "east": 48,
+      "south": 66,
+      "precision": "exact",
+      "note": "约40分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:gold:classic:01:11000:54:9",
+      "item_id": "mining:gold",
+      "map_id": "mainland-classic-3000:map/0/11000.dat",
+      "place": "出法兰南门，进入维诺亚洞穴地下一楼",
+      "east": 54,
+      "south": 9,
+      "precision": "exact",
+      "note": "约50分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:platinum:classic:01:11000:8:70",
+      "item_id": "mining:platinum",
+      "map_id": "mainland-classic-3000:map/0/11000.dat",
+      "place": "出法兰南门，进入维诺亚洞穴地下一楼",
+      "east": 8,
+      "south": 70,
+      "precision": "exact",
+      "note": "约1小时/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:mythril:classic:01:15001:43:55",
+      "item_id": "mining:mythril",
+      "map_id": "mainland-classic-3000:map/0/15001.dat",
+      "place": "出法兰西门，进入莎莲娜海底洞窟地下二楼",
+      "east": 43,
+      "south": 55,
+      "precision": "exact",
+      "note": "约1小时20分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:mithril:classic:01:15001:12:6",
+      "item_id": "mining:mithril",
+      "map_id": "mainland-classic-3000:map/0/15001.dat",
+      "place": "出法兰西门，进入莎莲娜海底洞窟地下二楼",
+      "east": 12,
+      "south": 6,
+      "precision": "exact",
+      "note": "约2小时/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:damascus-ore:classic:01:33200:157:208",
+      "item_id": "mining:damascus-ore",
+      "map_id": "mainland-classic-3000:map/0/33200.dat",
+      "place": "阿凯鲁法村内工房压矿点",
+      "east": 157,
+      "south": 208,
+      "precision": "nearby",
+      "note": "压矿点／工房兑换，不是采集点",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:damascus-ore:classic:02:46005:150:132",
+      "item_id": "mining:damascus-ore",
+      "map_id": "mainland-classic-3000:map/0/46005.dat",
+      "place": "哥拉尔镇内工房压矿点",
+      "east": 150,
+      "south": 132,
+      "precision": "nearby",
+      "note": "压矿点／工房兑换，不是采集点",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:damascus-ore:classic:03:34001:45:25",
+      "item_id": "mining:damascus-ore",
+      "map_id": "mainland-classic-3000:map/0/34001.dat",
+      "place": "出阿凯鲁法南门，进入南恰拉山第一通路二楼",
+      "east": 45,
+      "south": 25,
+      "precision": "exact",
+      "note": "约45分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:damascus-ore:classic:04:34000:9:33",
+      "item_id": "mining:damascus-ore",
+      "map_id": "mainland-classic-3000:map/0/34000.dat",
+      "place": "出阿凯鲁法南门，进入南恰拉山第一通路一楼",
+      "east": 9,
+      "south": 33,
+      "precision": "exact",
+      "note": "约1小时20分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:damascus-ore:classic:05:46015:75:40",
+      "item_id": "mining:damascus-ore",
+      "map_id": "mainland-classic-3000:map/0/46015.dat",
+      "place": "出米村西门，进入伊利斯矿山地下一楼",
+      "east": 75,
+      "south": 40,
+      "precision": "exact",
+      "note": "约1小时20分钟/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:leconium:classic:01:14000:21:27",
+      "item_id": "mining:leconium",
+      "map_id": "mainland-classic-3000:map/0/14000.dat",
+      "place": "出阿巴尼斯村南门，径直往东，进入莎莲娜西方洞窟一楼",
+      "east": 21,
+      "south": 27,
+      "precision": "exact",
+      "note": "约5小时/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:serhatium:classic:01:33200:157:208",
+      "item_id": "mining:serhatium",
+      "map_id": "mainland-classic-3000:map/0/33200.dat",
+      "place": "阿凯鲁法村内工房压矿点（同达马斯矿）",
+      "east": 157,
+      "south": 208,
+      "precision": "nearby",
+      "note": "压矿点／工房兑换，不是采集点",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:serhatium:classic:02:46005:150:132",
+      "item_id": "mining:serhatium",
+      "map_id": "mainland-classic-3000:map/0/46005.dat",
+      "place": "哥拉尔镇内工房压矿点（同达马斯矿）",
+      "east": 150,
+      "south": 132,
+      "precision": "nearby",
+      "note": "压矿点／工房兑换，不是采集点",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:serhatium:classic:03:34013:44:44",
+      "item_id": "mining:serhatium",
+      "map_id": "mainland-classic-3000:map/0/34013.dat",
+      "place": "出坎村西门，进入海峡通道一楼，圆形小溪中央",
+      "east": 44,
+      "south": 44,
+      "precision": "exact",
+      "note": "约2小时/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "mining:orichalcum:classic:01:14001:50:50",
+      "item_id": "mining:orichalcum",
+      "map_id": "mainland-classic-3000:map/0/14001.dat",
+      "place": "出阿巴尼斯南门，径直往东，进入莎莲娜西方洞窟二楼",
+      "east": 50,
+      "south": 50,
+      "precision": "exact",
+      "note": "约10小时以上/车",
+      "source_id": "molibaike-classic-gathering"
+    },
+    {
+      "id": "hunting:tomato:classic:01:100:area",
+      "item_id": "hunting:tomato",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "芙蕾雅岛全域",
+      "east": null,
+      "south": null,
+      "precision": "area",
+      "note": "原文未给具体坐标",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:flour:classic:01:15203:area",
+      "item_id": "hunting:flour",
+      "map_id": "mainland-classic-3000:map/0/15203.dat",
+      "place": "海贼岛",
+      "east": null,
+      "south": null,
+      "precision": "area",
+      "note": "原文建议带宠邮前往；未给具体坐标",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:flour:classic:02:33000:600:366",
+      "item_id": "hunting:flour",
+      "map_id": "mainland-classic-3000:map/0/33000.dat",
+      "place": "坎村",
+      "east": 600,
+      "south": 366,
+      "precision": "exact",
+      "note": "纯点",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:flour:classic:03:100:area",
+      "item_id": "hunting:flour",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "伊尔村上方白色沙滩",
+      "east": null,
+      "south": null,
+      "precision": "area",
+      "note": "原文未给具体坐标；约50分钟/车；耗魔420",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:egg:classic:01:300:297:361",
+      "item_id": "hunting:egg",
+      "map_id": "mainland-classic-3000:map/0/300.dat",
+      "place": "奇利村",
+      "east": 297,
+      "south": 361,
+      "precision": "exact",
+      "note": "纯点；约28分钟/车；耗魔220",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:egg:classic:02:15203:area",
+      "item_id": "hunting:egg",
+      "map_id": "mainland-classic-3000:map/0/15203.dat",
+      "place": "海贼岛",
+      "east": null,
+      "south": null,
+      "precision": "area",
+      "note": "纯点；原文未给具体坐标",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:deer-hide:classic:01:100:599:251",
+      "item_id": "hunting:deer-hide",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "芙蕾雅岛",
+      "east": 599,
+      "south": 251,
+      "precision": "exact",
+      "note": "需使用狩猎体验技能；纯点；约25分钟/车；耗魔220",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:deer-hide:classic:02:15203:area",
+      "item_id": "hunting:deer-hide",
+      "map_id": "mainland-classic-3000:map/0/15203.dat",
+      "place": "海贼岛",
+      "east": null,
+      "south": null,
+      "precision": "area",
+      "note": "纯点；6级狩猎可同时挖钢骑；原文未给具体坐标",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:milk:classic:01:100:area",
+      "item_id": "hunting:milk",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "伊尔村外门口树下",
+      "east": null,
+      "south": null,
+      "precision": "area",
+      "note": "原文未给具体坐标；约50分钟/车；耗魔420",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:milk:classic:02:33000:586:368",
+      "item_id": "hunting:milk",
+      "map_id": "mainland-classic-3000:map/0/33000.dat",
+      "place": "坎村",
+      "east": 586,
+      "south": 368,
+      "precision": "exact",
+      "note": "纯点",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:green-onion:classic:01:43000:287:436",
+      "item_id": "hunting:green-onion",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "哥拉尔镇东门外",
+      "east": 287,
+      "south": 436,
+      "precision": "exact",
+      "note": "纯点；约25分钟/车；耗魔220",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:green-onion:classic:02:15203:area",
+      "item_id": "hunting:green-onion",
+      "map_id": "mainland-classic-3000:map/0/15203.dat",
+      "place": "海贼岛",
+      "east": null,
+      "south": null,
+      "precision": "area",
+      "note": "纯点；原文未给具体坐标",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:pepper:classic:01:100:590:289",
+      "item_id": "hunting:pepper",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "过了伊尔桥后的海滩",
+      "east": 590,
+      "south": 289,
+      "precision": "exact",
+      "note": "混合番茄；约50分钟/车；耗魔420",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:pepper:classic:02:100:598:303",
+      "item_id": "hunting:pepper",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "过了伊尔桥后的海滩",
+      "east": 598,
+      "south": 303,
+      "precision": "exact",
+      "note": "混合番茄和鹿皮；约50分钟/车；耗魔420",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:pepper:classic:03:15203:58:45",
+      "item_id": "hunting:pepper",
+      "map_id": "mainland-classic-3000:map/0/15203.dat",
+      "place": "海贼岛",
+      "east": 58,
+      "south": 45,
+      "precision": "exact",
+      "note": "纯点",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:pepper:classic:04:15203:64:42",
+      "item_id": "hunting:pepper",
+      "map_id": "mainland-classic-3000:map/0/15203.dat",
+      "place": "海贼岛",
+      "east": 64,
+      "south": 42,
+      "precision": "exact",
+      "note": "混合鸡蛋",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:pepper:classic:05:43000:461:889",
+      "item_id": "hunting:pepper",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "米诺基亚村门口，胡椒点下方海滩",
+      "east": 461,
+      "south": 889,
+      "precision": "nearby",
+      "note": "原文标为附近，MISS率低；约20～25分钟/车；当前怀旧服 MAP 该格不在可行走地形",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:salt:classic:01:100:712:172",
+      "item_id": "hunting:salt",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "亚留特村东门外，沿路向东南到海滩边",
+      "east": 712,
+      "south": 172,
+      "precision": "exact",
+      "note": "纯点",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:salt:classic:02:100:720:143",
+      "item_id": "hunting:salt",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "亚留特区域",
+      "east": 720,
+      "south": 143,
+      "precision": "exact",
+      "note": "约35分钟/车；耗魔280",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:salt:classic:03:15203:area",
+      "item_id": "hunting:salt",
+      "map_id": "mainland-classic-3000:map/0/15203.dat",
+      "place": "海贼岛",
+      "east": null,
+      "south": null,
+      "precision": "area",
+      "note": "纯点；原文未给具体坐标",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:soy-sauce:classic:01:100:500:161",
+      "item_id": "hunting:soy-sauce",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "法兰城东门外，山男家的田里",
+      "east": 500,
+      "south": 161,
+      "precision": "exact",
+      "note": "混合番茄；约35分钟/车；耗魔280",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:soy-sauce:classic:02:15203:75:61",
+      "item_id": "hunting:soy-sauce",
+      "map_id": "mainland-classic-3000:map/0/15203.dat",
+      "place": "海贼岛",
+      "east": 75,
+      "south": 61,
+      "precision": "exact",
+      "note": "纯点",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:soy-sauce:classic:03:100:624:110",
+      "item_id": "hunting:soy-sauce",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "亚留特村东南的水池旁",
+      "east": 624,
+      "south": 110,
+      "precision": "exact",
+      "note": "",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:soy-sauce:classic:04:30001:340:555",
+      "item_id": "hunting:soy-sauce",
+      "map_id": "mainland-classic-3000:map/0/30001.dat",
+      "place": "摩顿村外",
+      "east": 340,
+      "south": 555,
+      "precision": "nearby",
+      "note": "无 MISS 纯点；文章坐标在当前怀旧服 MAP 不可行走，保留为不可导航参照",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:celery:classic:01:100:498:56",
+      "item_id": "hunting:celery",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "法兰城西门出去向上，山间",
+      "east": 498,
+      "south": 56,
+      "precision": "exact",
+      "note": "混合番茄；约40分钟/车；耗魔320",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:celery:classic:02:100:501:48",
+      "item_id": "hunting:celery",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "法兰城西门出去向上，山间",
+      "east": 501,
+      "south": 48,
+      "precision": "exact",
+      "note": "混合番茄、竹笋；约40分钟/车；耗魔320",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:chicken:classic:01:43000:275:394",
+      "item_id": "hunting:chicken",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "哥拉尔镇北门外",
+      "east": 275,
+      "south": 394,
+      "precision": "exact",
+      "note": "纯点；约38分钟/车；耗魔300",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:bamboo-shoot:classic:01:100:529:41",
+      "item_id": "hunting:bamboo-shoot",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "亚留特村北门外，向左拐到狗洞附近",
+      "east": 529,
+      "south": 41,
+      "precision": "exact",
+      "note": "纯点；时间、耗魔同芹菜（约40分钟/车；耗魔320）",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:seaweed:classic:01:100:621:27",
+      "item_id": "hunting:seaweed",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "亚留特村北门外，向右的海边",
+      "east": 621,
+      "south": 27,
+      "precision": "exact",
+      "note": "有 MISS 的纯点；约25分钟/车",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:beef:classic:01:300:359:375",
+      "item_id": "hunting:beef",
+      "map_id": "mainland-classic-3000:map/0/300.dat",
+      "place": "奇利村",
+      "east": 359,
+      "south": 375,
+      "precision": "exact",
+      "note": "纯点；比哥拉尔镇快；约37分钟/车；耗魔310",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:beef:classic:02:43000:347:406",
+      "item_id": "hunting:beef",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "哥拉尔镇东门外",
+      "east": 347,
+      "south": 406,
+      "precision": "exact",
+      "note": "纯点；约46～55分钟/车",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:pepper-spice:classic:01:300:365:355",
+      "item_id": "hunting:pepper-spice",
+      "map_id": "mainland-classic-3000:map/0/300.dat",
+      "place": "奇利村东门外",
+      "east": 365,
+      "south": 355,
+      "precision": "exact",
+      "note": "混合牛肉（1：1）；约80分钟/车；耗魔650",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:pepper-spice:classic:02:43000:area",
+      "item_id": "hunting:pepper-spice",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "米诺基亚村出门，往抓1级猪的方向旁边",
+      "east": null,
+      "south": null,
+      "precision": "area",
+      "note": "MISS率低、纯点；建议有高级带队；原文未给具体坐标",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:conger-eel:classic:01:100:425:466",
+      "item_id": "hunting:conger-eel",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "维诺亚村外出，沿路向北绕过海底洞所在的山到海滩",
+      "east": 425,
+      "south": 466,
+      "precision": "exact",
+      "note": "纯点",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:potato:classic:01:400:182:487",
+      "item_id": "hunting:potato",
+      "map_id": "mainland-classic-3000:map/0/400.dat",
+      "place": "杰诺瓦镇西门外",
+      "east": 182,
+      "south": 487,
+      "precision": "exact",
+      "note": "纯点",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:potato:classic:02:43000:256:870",
+      "item_id": "hunting:potato",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "鲁米那斯村外",
+      "east": 256,
+      "south": 870,
+      "precision": "exact",
+      "note": "约40分钟/车；路程较远",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:ginger:classic:01:300:415:298",
+      "item_id": "hunting:ginger",
+      "map_id": "mainland-classic-3000:map/0/300.dat",
+      "place": "角笛大风穴加纳侧出口旁",
+      "east": 415,
+      "south": 298,
+      "precision": "exact",
+      "note": "纯点；约45分钟/车；耗魔370",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:rice-grain:classic:01:43000:257:348",
+      "item_id": "hunting:rice-grain",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "哥拉尔镇北门出去向北",
+      "east": 257,
+      "south": 348,
+      "precision": "exact",
+      "note": "纯点；约45分钟/车",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:rice-grain:classic:02:400:286:512",
+      "item_id": "hunting:rice-grain",
+      "map_id": "mainland-classic-3000:map/0/400.dat",
+      "place": "杰诺瓦镇西门外",
+      "east": 286,
+      "south": 512,
+      "precision": "exact",
+      "note": "约60分钟/车；耗魔约500",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:rice-grain:classic:03:300:626:304",
+      "item_id": "hunting:rice-grain",
+      "map_id": "mainland-classic-3000:map/0/300.dat",
+      "place": "索奇亚加纳域",
+      "east": 626,
+      "south": 304,
+      "precision": "exact",
+      "note": "纯点；约50分钟/车；耗魔约500",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:sugar:classic:01:100:area",
+      "item_id": "hunting:sugar",
+      "map_id": "mainland-classic-3000:map/0/100.dat",
+      "place": "维诺亚村村长家的小房间（NPC购买）",
+      "east": null,
+      "south": null,
+      "precision": "area",
+      "note": "非采集获得；NPC出售，每个4G",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:premium-butter:classic:01:400:154:349",
+      "item_id": "hunting:premium-butter",
+      "map_id": "mainland-classic-3000:map/0/400.dat",
+      "place": "贝兹雷姆迷宫入口附近",
+      "east": 154,
+      "south": 349,
+      "precision": "exact",
+      "note": "纯点",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:premium-butter:classic:02:43000:476:662",
+      "item_id": "hunting:premium-butter",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "哥拉尔镇外，过桥后",
+      "east": 476,
+      "south": 662,
+      "precision": "nearby",
+      "note": "纯点；约55分钟/车；耗魔500；MISS率低；文章坐标在当前怀旧服 MAP 不可行走，保留为不可导航参照",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:chili:classic:01:43000:321:367",
+      "item_id": "hunting:chili",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "哥拉尔镇北门出去向上，雷姆尔山附近",
+      "east": 321,
+      "south": 367,
+      "precision": "exact",
+      "note": "纯点；约60分钟/车",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:curry-roux:classic:01:400:270:426",
+      "item_id": "hunting:curry-roux",
+      "map_id": "mainland-classic-3000:map/0/400.dat",
+      "place": "杰诺瓦镇东门外",
+      "east": 270,
+      "south": 426,
+      "precision": "exact",
+      "note": "纯点；出门2步即可采集；约90分钟/车（2019更新）",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:curry-roux:classic:02:400:491:296",
+      "item_id": "hunting:curry-roux",
+      "map_id": "mainland-classic-3000:map/0/400.dat",
+      "place": "蒂娜村外，朝杰诺瓦镇方向",
+      "east": 491,
+      "south": 296,
+      "precision": "exact",
+      "note": "纯点",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:crab:classic:01:400:323:495",
+      "item_id": "hunting:crab",
+      "map_id": "mainland-classic-3000:map/0/400.dat",
+      "place": "杰诺瓦镇东门桥边",
+      "east": 323,
+      "south": 495,
+      "precision": "nearby",
+      "note": "纯点；约120分钟/车；不推荐；文章坐标在当前怀旧服 MAP 不可行走，保留为不可导航参照",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:crab:classic:02:400:555:352",
+      "item_id": "hunting:crab",
+      "map_id": "mainland-classic-3000:map/0/400.dat",
+      "place": "蒂娜村出门",
+      "east": 555,
+      "south": 352,
+      "precision": "nearby",
+      "note": "纯点；约120分钟/车；文章坐标在当前怀旧服 MAP 不可行走，保留为不可导航参照",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:crab:classic:03:33000:554:351",
+      "item_id": "hunting:crab",
+      "map_id": "mainland-classic-3000:map/0/33000.dat",
+      "place": "坎村",
+      "east": 554,
+      "south": 351,
+      "precision": "exact",
+      "note": "纯点；约80分钟/车",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:marble-beef:classic:01:43000:408:442",
+      "item_id": "hunting:marble-beef",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "哥拉尔镇东门出去沿路",
+      "east": 408,
+      "south": 442,
+      "precision": "nearby",
+      "note": "纯点；约80分钟/车；耗魔约700；文章坐标在当前怀旧服 MAP 不可行走，保留为不可导航参照",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:marble-beef:classic:02:400:117:322",
+      "item_id": "hunting:marble-beef",
+      "map_id": "mainland-classic-3000:map/0/400.dat",
+      "place": "杰诺瓦镇方向抓白狗附近",
+      "east": 117,
+      "south": 322,
+      "precision": "nearby",
+      "note": "纯点；文章坐标在当前怀旧服 MAP 不可行走，保留为不可导航参照",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:marble-beef:classic:03:400:554:271",
+      "item_id": "hunting:marble-beef",
+      "map_id": "mainland-classic-3000:map/0/400.dat",
+      "place": "蒂娜村出南门",
+      "east": 554,
+      "south": 271,
+      "precision": "exact",
+      "note": "纯点",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:abanis-melon:classic:01:4400:88:74",
+      "item_id": "hunting:abanis-melon",
+      "map_id": "mainland-classic-3000:map/0/4400.dat",
+      "place": "魔法大学教学楼屋顶左边",
+      "east": 88,
+      "south": 74,
+      "precision": "exact",
+      "note": "纯点",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:sea-urchin:classic:01:43000:163:411",
+      "item_id": "hunting:sea-urchin",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "哥拉尔镇北门出去向左，走山间小道进入并沿海岸",
+      "east": 163,
+      "south": 411,
+      "precision": "exact",
+      "note": "纯点；约120～130分钟/车；与伊势虾MISS率相同",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:sea-urchin:classic:02:4400:130:112",
+      "item_id": "hunting:sea-urchin",
+      "map_id": "mainland-classic-3000:map/0/4400.dat",
+      "place": "魔法大学出门",
+      "east": 130,
+      "south": 112,
+      "precision": "nearby",
+      "note": "约4.5～5小时挖满；耗魔2000～2500；哥拉尔镇可节约一半；文章坐标在当前怀旧服 MAP 不可行走，保留为不可导航参照",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:spiny-lobster:classic:01:43000:147:400",
+      "item_id": "hunting:spiny-lobster",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "哥拉尔镇北门出去向左，走山间小道进入并沿海岸",
+      "east": 147,
+      "south": 400,
+      "precision": "exact",
+      "note": "纯点；约120～130分钟/车；与海胆MISS率相同",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:spiny-lobster:classic:02:4400:95:112",
+      "item_id": "hunting:spiny-lobster",
+      "map_id": "mainland-classic-3000:map/0/4400.dat",
+      "place": "魔法大学出门",
+      "east": 95,
+      "south": 112,
+      "precision": "exact",
+      "note": "纯点；约4.5～5小时挖满；耗魔2000～2500；哥拉尔镇可节约一半",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:shark-fin:classic:01:43000:389:528",
+      "item_id": "hunting:shark-fin",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "哥拉尔镇东门出去向右到海滩",
+      "east": 389,
+      "south": 528,
+      "precision": "nearby",
+      "note": "纯点；约4～4.5小时/车；文章坐标在当前怀旧服 MAP 不可行走，保留为不可导航参照",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:shark-fin:classic:02:400:302:123",
+      "item_id": "hunting:shark-fin",
+      "map_id": "mainland-classic-3000:map/0/400.dat",
+      "place": "阿巴尼斯村出门",
+      "east": 302,
+      "south": 123,
+      "precision": "nearby",
+      "note": "纯点；文章坐标在当前怀旧服 MAP 不可行走，保留为不可导航参照",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:softshell-turtle:classic:01:43000:286:294",
+      "item_id": "hunting:softshell-turtle",
+      "map_id": "mainland-classic-3000:map/0/43000.dat",
+      "place": "哥拉尔镇北门出去向北到海边",
+      "east": 286,
+      "south": 294,
+      "precision": "nearby",
+      "note": "纯点；文章坐标在当前怀旧服 MAP 不可行走，保留为不可导航参照",
+      "source_id": "molibaike-classic-hunting"
+    },
+    {
+      "id": "hunting:softshell-turtle:classic:02:4400:87:135",
+      "item_id": "hunting:softshell-turtle",
+      "map_id": "mainland-classic-3000:map/0/4400.dat",
+      "place": "魔法大学出门",
+      "east": 87,
+      "south": 135,
+      "precision": "exact",
+      "note": "",
+      "source_id": "molibaike-classic-hunting"
+    }
+  ]
+}

@@ -1,6 +1,30 @@
 use cg_core::Cell;
+use cg_core::ClientKind;
+#[cfg(feature = "client-classic-3000")]
+use cg_game::client::client_for_process_name;
 use cg_game::map_locator::{build_map_path, decode_map_name, parse_player_cell};
 use cg_game::windows::{is_supported_game_process_name, looks_like_game_window};
+
+#[test]
+fn compiled_profile_contains_only_selected_adapters() {
+    use cg_game::client::{available_clients, build_profile_id, client_is_compiled};
+
+    assert_eq!(
+        client_is_compiled(ClientKind::BlueCg),
+        cfg!(feature = "client-bluecg")
+    );
+    assert_eq!(
+        client_is_compiled(ClientKind::MainlandClassic3000),
+        cfg!(feature = "client-classic-3000")
+    );
+    assert!(!available_clients().is_empty());
+    let ids = available_clients()
+        .iter()
+        .map(|client| client.id())
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(build_profile_id(), ids);
+}
 
 #[test]
 fn builds_static_and_random_maze_map_paths() {
@@ -43,17 +67,32 @@ fn recognizes_supported_game_window_titles_but_not_generic_windows() {
     ));
     assert!(looks_like_game_window("BlueCG [露比 I]"));
     assert!(looks_like_game_window("Blue V.0615 [露比 I] Map:法兰城"));
+    assert!(looks_like_game_window("魔力宝贝 3.0.0 [牧羊座 II]"));
     assert!(!looks_like_game_window("记事本"));
     assert!(!looks_like_game_window("BlueCG Launcher 2026.12.03.01"));
 }
 
 #[test]
 fn only_the_real_game_executables_are_supported() {
-    assert!(is_supported_game_process_name("bluecg.exe"));
-    assert!(is_supported_game_process_name("BlueHD.EXE"));
-    assert!(is_supported_game_process_name("cg.exe"));
+    #[cfg(feature = "client-bluecg")]
+    {
+        assert!(is_supported_game_process_name("bluecg.exe"));
+        assert!(is_supported_game_process_name("BlueHD.EXE"));
+        assert!(is_supported_game_process_name("cg.exe"));
+    }
+    #[cfg(not(feature = "client-bluecg"))]
+    assert!(!is_supported_game_process_name("bluecg.exe"));
+    #[cfg(feature = "client-classic-3000")]
+    assert!(is_supported_game_process_name("cg_se_3000.exe"));
+    #[cfg(not(feature = "client-classic-3000"))]
+    assert!(!is_supported_game_process_name("cg_se_3000.exe"));
     assert!(!is_supported_game_process_name("BlueLauncher.exe"));
     assert!(!is_supported_game_process_name("EasyLogin.exe"));
+    #[cfg(feature = "client-classic-3000")]
+    assert_eq!(
+        client_for_process_name("cg_se_3000.exe"),
+        Some(ClientKind::MainlandClassic3000)
+    );
 }
 
 #[test]

@@ -4,20 +4,22 @@ use crate::map_package::{
 };
 use crate::map_source::{load_map_base, load_map_base_from_path, map_colors, LoadedMapBase};
 use cg_core::chinese::{game_text, ui_text, ChineseScript};
-use cg_core::Cell;
+use cg_core::{Cell, ClientKind};
+use cg_game::client::{available_clients, resource_profile};
 use cg_guide::{
     normalize_annotation_map_key, AnnotationKind, AnnotationSchemeOrigin, AnnotationStore,
     CoordinatePrecision, GatheringLibrary, GatheringPack, GatheringSkill, LearnedMapStore,
-    MapAnnotation, MapCatalog, MapEntry, MapRoute, MarkerOrigin, MarkerPackage, MarkerPackageMap,
-    MarkerPackageMarker, MarkerPackageRoute, NavigationRejection, PersonalLocationStore,
-    RouteDirection, RouteStyle, MARKER_PACKAGE_FORMAT, MARKER_PACKAGE_SCHEMA_VERSION,
-    PERSONAL_SCHEME_ID,
+    MapAnnotation, MapBinding, MapCatalog, MapEntry, MapRoute, MarkerOrigin, MarkerPackage,
+    MarkerPackageMap, MarkerPackageMarker, MarkerPackageRoute, NavigationRejection,
+    PersonalLocationStore, RouteDirection, RouteStyle, MARKER_PACKAGE_FORMAT,
+    MARKER_PACKAGE_SCHEMA_VERSION, PERSONAL_SCHEME_ID,
 };
 use cg_map::{GraphicCatalogCache, MapPixels};
 use cg_ui::view_model::{
     AnnotationSchemeMapView, AnnotationSchemeView, AnnotationView, GatheringItemView,
-    GatheringLocationView, GatheringPointView, GatheringRecordView, GatheringView, LibraryMapView,
-    LibrarySearchTarget, MapRouteView, MapScene, OfflineMapView, StairPoint,
+    GatheringLocationView, GatheringPointView, GatheringRecordView, GatheringSourceView,
+    GatheringView, LibraryMapView, LibrarySearchTarget, MapRouteView, MapScene, OfflineMapView,
+    StairPoint,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -94,6 +96,7 @@ struct LibraryCacheKey {
     script: ChineseScript,
     catalog_revision: u64,
     game_dir: Option<PathBuf>,
+    asset_stamp: Option<std::time::SystemTime>,
 }
 
 struct LibraryResultsCache {
@@ -103,6 +106,7 @@ struct LibraryResultsCache {
 
 pub(crate) struct GuideState {
     data_dir: PathBuf,
+    library_profile: ClientKind,
     catalog: MapCatalog,
     learned_store: LearnedMapStore,
     library: GatheringLibrary,
@@ -129,17 +133,30 @@ pub(crate) struct GuideState {
 
 impl GuideState {
     pub fn load(data_dir: PathBuf) -> Self {
+        #[cfg(test)]
+        let library_profile = ClientKind::BlueCg;
+        #[cfg(not(test))]
+        let library_profile = compiled_library_profile();
+        Self::load_for_profile(data_dir, library_profile)
+    }
+
+    pub(crate) fn load_for_profile(data_dir: PathBuf, library_profile: ClientKind) -> Self {
         let learned_store = LearnedMapStore::load(data_dir.join("learned_maps.json"));
-        let base_catalog = MapCatalog::bundled().expect("bundled map catalog is valid");
+        let base_catalog = MapCatalog::bundled_for_profile(library_profile.id())
+            .expect("bundled map catalog is valid");
         let catalog = base_catalog.with_learned(&learned_store);
         let personal_path = data_dir.join("personal_gathering.json");
         let personal_store = PersonalLocationStore::load(&personal_path);
-        let pack = GatheringPack::bundled().expect("bundled gathering pack is valid");
+        let bundled = GatheringPack::bundled_for_profile(library_profile.id())
+            .expect("bundled gathering pack is valid");
+        let pack = crate::content::load_gathering_pack_or(&data_dir, library_profile, bundled);
+        let default_gathering_skill = pack.available_skills().first().copied().unwrap_or_default();
         let library =
             GatheringLibrary::from_pack(pack).with_personal(personal_store.locations().to_vec());
         let annotations = AnnotationStore::load(data_dir.join("map_annotations.json"));
         Self {
             data_dir,
+            library_profile,
             catalog,
             learned_store,
             library,
@@ -153,7 +170,7 @@ impl GuideState {
             library_cache: RefCell::new(None),
             catalog_revision: 1,
             gathering_open: false,
-            gathering_skill: GatheringSkill::Mining,
+            gathering_skill: default_gathering_skill,
             gathering_item: None,
             gathering_message: None,
             package_status: None,
@@ -167,6 +184,55 @@ impl GuideState {
 
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
+    }
+
+    pub fn library_profile(&self) -> ClientKind {
+        self.library_profile
+    }
+
+    fn base_catalog(&self) -> MapCatalog {
+        MapCatalog::bundled_for_profile(self.library_profile.id())
+            .expect("bundled map catalog is valid")
+    }
+
+    fn catalog_for_library(&self, game_dir: Option<&Path>) -> MapCatalog {
+        let mut catalog = self.catalog.clone();
+        if self.library_profile == ClientKind::MainlandClassic3000 {
+            let assets = game_dir.map(scan_map_assets).unwrap_or_default();
+            let installed: std::collections::HashSet<String> = assets
+                .iter()
+                .map(|asset| asset.relative_path.to_ascii_lowercase())
+                .collect();
+            catalog.retain_entries(|entry| {
+                entry.bindings.iter().any(|binding| {
+                    binding
+                        .profile
+                        .eq_ignore_ascii_case(self.library_profile.id())
+                        && installed.contains(&binding.relative_path.to_ascii_lowercase())
+                }) || entry.id.contains(":learned:")
+            });
+            for asset in assets {
+                if catalog
+                    .map_id_for_path(Path::new(&asset.relative_path))
+                    .is_some()
+                {
+                    continue;
+                }
+                let suffix = asset.relative_path.replace('\\', "/");
+                catalog.add_entry(MapEntry {
+                    id: format!("{}:{suffix}", self.library_profile.id()),
+                    name: format!("地图 {}", asset.stem),
+                    aliases: vec![asset.file_name],
+                    category: "本机地图".to_owned(),
+                    region: String::new(),
+                    bindings: vec![MapBinding {
+                        profile: self.library_profile.id().to_owned(),
+                        relative_path: asset.relative_path,
+                    }],
+                });
+            }
+        }
+        catalog
     }
 
     pub fn gathering(&self) -> &GatheringLibrary {
@@ -209,7 +275,8 @@ impl GuideState {
     }
 
     pub fn set_library_gathering_filter(&mut self, filter: Option<GatheringSkill>) {
-        self.library_gathering_filter = filter;
+        self.library_gathering_filter =
+            filter.filter(|skill| self.library.pack().available_skills().contains(skill));
     }
 
     pub fn set_gathering_open(&mut self, open: bool) {
@@ -218,7 +285,8 @@ impl GuideState {
     }
 
     pub fn set_gathering_skill(&mut self, skill: GatheringSkill) {
-        if self.gathering_skill != skill {
+        if self.gathering_skill != skill && self.library.pack().available_skills().contains(&skill)
+        {
             self.gathering_skill = skill;
             self.gathering_item = None;
             self.gathering_message = None;
@@ -325,7 +393,8 @@ impl GuideState {
             Ok((maps, imported_at)) => {
                 match record_imported_maps(&maps, &mut self.learned_store, imported_at) {
                     Ok(()) => {
-                        let base = MapCatalog::bundled().expect("bundled map catalog is valid");
+                        let base = MapCatalog::bundled_for_profile(self.library_profile.id())
+                            .expect("bundled map catalog is valid");
                         self.catalog = base.with_learned(&self.learned_store);
                         self.catalog_revision += 1;
                         self.package_status = Some(format!(
@@ -351,14 +420,24 @@ impl GuideState {
         }
         let package_path = package_path.to_path_buf();
         let data_dir = self.data_dir.clone();
+        let expected_profile = self.library_profile.id().to_owned();
         self.package_status = Some(format!("正在导入地图包 {}…", package_path.display()));
         let (sender, receiver) = mpsc::channel();
         self.package_import = Some(receiver);
         thread::spawn(move || {
             let result = read_map_package(&package_path)
-                .and_then(|package| write_imported_package_files(&package, &data_dir))
-                .map(|maps| (maps, imported_at))
-                .map_err(|error| error.to_string());
+                .map_err(|error| error.to_string())
+                .and_then(|package| {
+                    if package.client_profile != expected_profile {
+                        return Err(format!(
+                            "地图包属于 {}，当前地图库只接受 {}",
+                            package.client_profile, expected_profile
+                        ));
+                    }
+                    write_imported_package_files(&package, &data_dir)
+                        .map(|maps| (maps, imported_at))
+                        .map_err(|error| error.to_string())
+                });
             let _ = sender.send(result);
         });
     }
@@ -1127,7 +1206,7 @@ impl GuideState {
             return;
         }
         let _ = self.learned_store.save();
-        let base = MapCatalog::bundled().expect("bundled map catalog is valid");
+        let base = self.base_catalog();
         self.catalog = base.with_learned(&self.learned_store);
         self.catalog_revision += 1;
     }
@@ -1137,12 +1216,15 @@ impl GuideState {
         game_dir: Option<&Path>,
         script: ChineseScript,
     ) -> Arc<Vec<LibraryMapView>> {
+        let catalog = self.catalog_for_library(game_dir);
+        let asset_stamp = library_asset_stamp(game_dir);
         let key = LibraryCacheKey {
             query: self.library_query.clone(),
             gathering_filter: self.library_gathering_filter,
             script,
             catalog_revision: self.catalog_revision,
             game_dir: game_dir.map(Path::to_path_buf),
+            asset_stamp,
         };
         if let Some(cached) = self.library_cache.borrow().as_ref() {
             if cached.key == key {
@@ -1150,7 +1232,7 @@ impl GuideState {
             }
         }
         let gathering_counts = self.library.counts_by_map(self.library_gathering_filter);
-        let mut entries: Vec<&MapEntry> = self.catalog.search(&self.library_query);
+        let mut entries: Vec<&MapEntry> = catalog.search(&self.library_query);
         let mut annotation_matches: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         let mut search_targets: BTreeMap<&str, LibrarySearchTarget> = BTreeMap::new();
         let query = self.library_query.trim().to_lowercase();
@@ -1180,7 +1262,7 @@ impl GuideState {
                 .to_lowercase();
                 if haystack.contains(&query) || haystack.contains(&folded_query) {
                     for location in self.library.locations_for_item(&item.id) {
-                        if let Some(entry) = self.catalog.entry(&location.map_id) {
+                        if let Some(entry) = catalog.entry(&location.map_id) {
                             if !entries.iter().any(|existing| existing.id == entry.id) {
                                 entries.push(entry);
                             }
@@ -1212,11 +1294,11 @@ impl GuideState {
                     continue;
                 }
                 for annotation in self.annotations.for_scheme(&scheme.id) {
-                    let Some(map_id) = self.catalog.map_id_for_path(Path::new(&annotation.map_key))
+                    let Some(map_id) = catalog.map_id_for_path(Path::new(&annotation.map_key))
                     else {
                         continue;
                     };
-                    let Some(entry) = self.catalog.entry(map_id) else {
+                    let Some(entry) = catalog.entry(map_id) else {
                         continue;
                     };
                     if !entries.iter().any(|existing| existing.id == entry.id) {
@@ -1235,11 +1317,10 @@ impl GuideState {
                 if !name.contains(&query) && !folded_name.contains(&folded_query) {
                     continue;
                 }
-                let Some(map_id) = self.catalog.map_id_for_path(Path::new(&annotation.map_key))
-                else {
+                let Some(map_id) = catalog.map_id_for_path(Path::new(&annotation.map_key)) else {
                     continue;
                 };
-                let Some(entry) = self.catalog.entry(map_id) else {
+                let Some(entry) = catalog.entry(map_id) else {
                     continue;
                 };
                 if !entries.iter().any(|existing| existing.id == entry.id) {
@@ -1272,6 +1353,7 @@ impl GuideState {
                         .unwrap_or_default(),
                     search_targets.get(entry.id.as_str()).cloned(),
                     script,
+                    self.library_profile.id(),
                 )
             })
             .collect();
@@ -1296,28 +1378,33 @@ impl GuideState {
         {
             return Ok(());
         }
-        let entry = self
-            .catalog
+        let catalog = self.catalog_for_library(game_dir);
+        let entry = catalog
             .entry(map_id)
             .ok_or_else(|| "地图目录中找不到这个条目".to_owned())?;
+        let profile = self.library_profile;
         let relative_path = entry
-            .binding_for_profile(self.catalog.profile())
+            .binding_for_profile(profile.id())
             .ok_or_else(|| "这个地图条目尚未绑定本机文件".to_owned())?;
         let shared = shared_map_path(&self.data_dir, relative_path);
+        let resources = resource_profile(profile);
         let base = if shared.is_file() {
             let resource_dir = game_dir.unwrap_or(&self.data_dir);
             load_map_base_from_path(
                 &shared,
                 resource_dir,
+                resources.as_ref(),
                 dark_mode,
                 &mut self.offline_cache,
                 None,
             )
         } else {
-            let game_dir = game_dir.ok_or_else(|| "尚未设置 BlueCG 游戏目录".to_owned())?;
+            let game_dir =
+                game_dir.ok_or_else(|| format!("尚未设置 {} 游戏目录", profile.display_name()))?;
             load_map_base(
                 game_dir,
                 relative_path,
+                resources.as_ref(),
                 dark_mode,
                 &mut self.offline_cache,
                 None,
@@ -1497,8 +1584,20 @@ impl GuideState {
         GatheringView {
             open: self.gathering_open,
             skill: self.gathering_skill,
+            available_skills: self.library.pack().available_skills(),
             selected_item: selected.map(str::to_owned),
             items,
+            sources: self
+                .library
+                .pack()
+                .sources()
+                .iter()
+                .map(|source| GatheringSourceView {
+                    title: source.title.clone(),
+                    url: source.url.clone(),
+                    attribution: source.attribution.clone(),
+                })
+                .collect(),
             message: self
                 .gathering_message
                 .as_deref()
@@ -1553,6 +1652,7 @@ fn scheme_color(id: &str) -> [u8; 3] {
     COLORS[hash % COLORS.len()]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn map_result(
     entry: &MapEntry,
     game_dir: Option<&Path>,
@@ -1561,8 +1661,9 @@ fn map_result(
     annotation_matches: Vec<String>,
     search_target: Option<LibrarySearchTarget>,
     script: ChineseScript,
+    profile: &str,
 ) -> LibraryMapView {
-    let relative_path = entry.binding_for_profile("bluecg").unwrap_or("").to_owned();
+    let relative_path = entry.binding_for_profile(profile).unwrap_or("").to_owned();
     let available = !relative_path.is_empty()
         && (shared_map_path(data_dir, &relative_path).is_file()
             || game_dir.is_some_and(|directory| directory.join(&relative_path).is_file()));
@@ -1668,6 +1769,100 @@ fn local_icon_path(data_dir: &Path, item: &cg_guide::GatheringItem) -> Option<Pa
     })
 }
 
+struct MapAsset {
+    relative_path: String,
+    stem: String,
+    file_name: String,
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn compiled_library_profile() -> ClientKind {
+    let clients = available_clients();
+    if clients.len() == 1 {
+        clients[0]
+    } else {
+        // client-all is a development regression build. Its product map
+        // library remains the original BlueCG library.
+        ClientKind::BlueCg
+    }
+}
+
+fn library_asset_stamp(game_dir: Option<&Path>) -> Option<std::time::SystemTime> {
+    let map_dir = game_dir?.join("map");
+    fs::metadata(map_dir).ok()?.modified().ok()
+}
+
+fn scan_map_assets(game_dir: &Path) -> Vec<MapAsset> {
+    fn visit(root: &Path, directory: &Path, output: &mut Vec<MapAsset>) {
+        let Ok(entries) = fs::read_dir(directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                visit(root, &path, output);
+                continue;
+            }
+            let is_dat = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|value| value.eq_ignore_ascii_case("dat"));
+            if !is_dat || map_asset_info(&path).is_none() {
+                continue;
+            }
+            let Ok(relative) = path.strip_prefix(root) else {
+                continue;
+            };
+            let relative_path = relative
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("\\");
+            let Some(file_name) = path.file_name().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            let stem = path
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or(file_name)
+                .to_owned();
+            output.push(MapAsset {
+                relative_path,
+                stem,
+                file_name: file_name.to_owned(),
+            });
+        }
+    }
+
+    let mut assets = Vec::new();
+    visit(game_dir, &game_dir.join("map"), &mut assets);
+    assets.sort_by(|left, right| {
+        left.relative_path
+            .to_ascii_lowercase()
+            .cmp(&right.relative_path.to_ascii_lowercase())
+    });
+    assets
+}
+
+fn map_asset_info(path: &Path) -> Option<(i32, i32, u64)> {
+    use std::io::Read;
+
+    let file_size = fs::metadata(path).ok()?.len();
+    let mut header = [0_u8; 20];
+    fs::File::open(path).ok()?.read_exact(&mut header).ok()?;
+    if &header[..3] != b"MAP" {
+        return None;
+    }
+    let width = i32::from_le_bytes(header[12..16].try_into().ok()?);
+    let height = i32::from_le_bytes(header[16..20].try_into().ok()?);
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let expected =
+        20_u64.checked_add((width as u64).checked_mul(height as u64)?.checked_mul(6)?)?;
+    (file_size == expected).then_some((width, height, file_size))
+}
+
 fn runtime_map_info(game_dir: &Path, relative_path: &str) -> Option<(i32, i32, u64)> {
     use std::io::Read;
 
@@ -1719,6 +1914,217 @@ mod tests {
         bytes.extend_from_slice(&height.to_le_bytes());
         bytes.resize(20 + cells * 6, 0);
         std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn mainland_classic_library_contains_only_its_installed_map_assets() {
+        let temp = tempfile::tempdir().unwrap();
+        let game_dir = temp.path().join("game");
+        write_map(&game_dir.join("map/0/1000.dat"), 4, 4);
+        write_map(&game_dir.join("map/0/999999.dat"), 3, 2);
+        write_map(&game_dir.join("map/0/18564.dat"), 2, 2);
+        std::fs::write(game_dir.join("map/0/18564.dat"), b"GIF89a fake").unwrap();
+        std::fs::write(game_dir.join("map/0/11015.dat1"), b"").unwrap();
+        let mut guide =
+            GuideState::load_for_profile(temp.path().join("data"), ClientKind::MainlandClassic3000);
+
+        let results = guide.library_results(Some(&game_dir), ChineseScript::Simplified);
+
+        assert_eq!(results.len(), 2);
+        assert!(results
+            .iter()
+            .all(|map| map.id.starts_with("mainland-classic-3000:") && map.available));
+        assert!(results
+            .iter()
+            .any(|map| map.relative_path == r"map\0\1000.dat"));
+        let generated = results
+            .iter()
+            .find(|map| map.relative_path == r"map\0\999999.dat")
+            .unwrap();
+        assert_eq!(generated.name, "地图 999999");
+        assert!(!results
+            .iter()
+            .any(|map| map.relative_path.ends_with("18564.dat")));
+        assert!(!results.iter().any(|map| map.id.starts_with("bluecg:")));
+
+        guide
+            .open_library_map(&generated.id, Some(&game_dir), false)
+            .unwrap();
+        assert!(guide
+            .offline_view(false, None, ChineseScript::Simplified)
+            .is_some());
+    }
+
+    #[test]
+    fn mainland_classic_profile_uses_only_its_own_gathering_pack() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut guide =
+            GuideState::load_for_profile(temp.path().join("data"), ClientKind::MainlandClassic3000);
+
+        let pack = guide.gathering().pack();
+        assert_eq!(pack.items().len(), 66);
+        assert_eq!(pack.locations().len(), 118);
+        assert!(pack
+            .locations()
+            .iter()
+            .all(|location| location.map_id.starts_with("mainland-classic-3000:")));
+        let view = guide.gathering_view(None, ChineseScript::Simplified);
+        assert_eq!(view.skill, GatheringSkill::Mining);
+        assert_eq!(
+            view.available_skills,
+            vec![
+                GatheringSkill::Mining,
+                GatheringSkill::Hunting,
+                GatheringSkill::Logging,
+            ]
+        );
+        assert_eq!(view.sources.len(), 2);
+        assert!(view.sources.iter().all(|source| source
+            .url
+            .starts_with("https://www.molibaike.com/Article/Detail/")));
+
+        guide.set_gathering_skill(GatheringSkill::Hunting);
+        let hunting = guide.gathering_view(None, ChineseScript::Simplified);
+        assert_eq!(hunting.items.len(), 30);
+        assert!(hunting.items.iter().any(|item| item.name == "蕃茄"
+            && item.aliases.iter().any(|alias| alias == "番茄")
+            && item.locations.len() == 1));
+
+        guide.set_gathering_skill(GatheringSkill::Logging);
+        let logging = guide.gathering_view(None, ChineseScript::Simplified);
+        assert_eq!(logging.items.len(), 24);
+        assert!(logging
+            .items
+            .iter()
+            .any(|item| item.name == "赛希尔叶" && item.locations[0].map_name == "米内葛尔岛"));
+
+        guide.set_gathering_skill(GatheringSkill::Cutting);
+        assert_eq!(
+            guide.gathering_view(None, ChineseScript::Simplified).skill,
+            GatheringSkill::Logging
+        );
+        guide.set_library_gathering_filter(Some(GatheringSkill::Cutting));
+        assert_eq!(guide.library_gathering_filter(), None);
+    }
+
+    #[test]
+    fn mainland_classic_library_uses_its_own_runtime_observed_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let game_dir = temp.path().join("game");
+        write_map(&game_dir.join("map/0/999998.dat"), 3, 3);
+        let mut guide =
+            GuideState::load_for_profile(temp.path().join("data"), ClientKind::MainlandClassic3000);
+        guide.learn_runtime_map(Some(&game_dir), r"map\0\999998.dat", "银行", 100);
+
+        let results = guide.library_results(Some(&game_dir), ChineseScript::Simplified);
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].name, "银行");
+        assert!(results[0].id.starts_with("mainland-classic-3000:learned:"));
+    }
+
+    #[test]
+    fn configured_mainland_classic_installation_exposes_its_local_map_library() {
+        let Some(game_dir) = std::env::var_os("HEIMOWAN_CLASSIC_CGDIR").map(PathBuf::from) else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let mut guide =
+            GuideState::load_for_profile(temp.path().join("data"), ClientKind::MainlandClassic3000);
+
+        let results = guide.library_results(Some(&game_dir), ChineseScript::Simplified);
+
+        assert!((1280..=1285).contains(&results.len()), "{}", results.len());
+        assert!(results
+            .iter()
+            .any(|map| map.relative_path == r"map\0\1000.dat" && map.available));
+        assert!(!results.iter().any(|map| map.id.starts_with("bluecg:")));
+        let map = results
+            .iter()
+            .find(|map| map.relative_path == r"map\0\1000.dat")
+            .unwrap();
+        guide
+            .open_library_map(&map.id, Some(&game_dir), false)
+            .unwrap();
+        let view = guide
+            .offline_view(false, None, ChineseScript::Simplified)
+            .unwrap();
+        assert_eq!(
+            (view.scene.pixels.width, view.scene.pixels.height),
+            (300, 300)
+        );
+    }
+
+    #[test]
+    fn configured_mainland_classic_installation_contains_every_gathering_map() {
+        let Some(game_dir) = std::env::var_os("HEIMOWAN_CLASSIC_CGDIR").map(PathBuf::from) else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let guide =
+            GuideState::load_for_profile(temp.path().join("data"), ClientKind::MainlandClassic3000);
+        let results = guide.library_results(Some(&game_dir), ChineseScript::Simplified);
+
+        for location in guide.gathering().pack().locations() {
+            let map = results
+                .iter()
+                .find(|map| map.id == location.map_id)
+                .unwrap_or_else(|| panic!("installed map missing for {}", location.map_id));
+            assert!(map.available, "map is not readable: {}", location.map_id);
+            assert!(map.gathering_count > 0);
+        }
+    }
+
+    #[test]
+    fn configured_mainland_classic_exact_gathering_points_are_walkable() {
+        let Some(game_dir) = std::env::var_os("HEIMOWAN_CLASSIC_CGDIR").map(PathBuf::from) else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let guide =
+            GuideState::load_for_profile(temp.path().join("data"), ClientKind::MainlandClassic3000);
+        let Some(resources) = resource_profile(ClientKind::MainlandClassic3000) else {
+            return;
+        };
+        let mut cache = GraphicCatalogCache::default();
+        let mut terrains = BTreeMap::<String, Arc<cg_map::TerrainMap>>::new();
+
+        for location in guide
+            .gathering()
+            .pack()
+            .locations()
+            .iter()
+            .filter(|location| location.precision == CoordinatePrecision::Exact)
+        {
+            assert!(location.can_navigate());
+            let relative = location
+                .map_id
+                .strip_prefix("mainland-classic-3000:")
+                .unwrap()
+                .replace('/', "\\");
+            if !terrains.contains_key(&relative) {
+                let loaded = load_map_base(
+                    &game_dir,
+                    &relative,
+                    Some(&resources),
+                    false,
+                    &mut cache,
+                    None,
+                )
+                .unwrap_or_else(|error| panic!("unable to load {relative}: {error}"));
+                terrains.insert(relative.clone(), loaded.terrain);
+            }
+            let terrain = &terrains[&relative];
+            let cell = location.cell().unwrap();
+            assert_eq!(
+                terrain.kind_at(cell.east, cell.south),
+                cg_core::CellKind::Walkable,
+                "{} {:?} on {relative} ({})",
+                location.item_id,
+                cell,
+                location.place
+            );
+        }
     }
 
     #[test]

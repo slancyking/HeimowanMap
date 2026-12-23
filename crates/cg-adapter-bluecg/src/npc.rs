@@ -1,26 +1,9 @@
 //! Parsing for BlueCG's runtime `map_unit` entity table.
 
-use crate::profile::bluecg_2026_12::BLUECG;
-use crate::profile::MapUnitLayout;
+use crate::profile_bluecg::{MapUnitLayout, BLUECG};
+pub use cg_adapter_api::{Npc, Portal};
 use cg_core::Cell;
 use std::collections::HashMap;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Npc {
-    pub east: i32,
-    pub south: i32,
-    pub name: String,
-    pub unit_id: i32,
-    pub model_id: i32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Portal {
-    pub east: i32,
-    pub south: i32,
-    pub unit_id: i32,
-    pub model_id: i32,
-}
 
 pub fn parse_npcs(raw: &[u8], player: Option<Cell>) -> Vec<Npc> {
     parse_npcs_with_layout(raw, player, &BLUECG.map_unit)

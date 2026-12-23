@@ -243,6 +243,47 @@ $manifest = [ordered]@{
 }
 $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
 
+$releaseArtifacts = @($assetPath, $checksumPath)
+$extraPackages = @(Get-ChildItem -LiteralPath $DistDir -File -Filter "heimowan-map-$version-*.zip" |
+    Where-Object { $_.Name -ne $assetName } | Sort-Object Name)
+foreach ($package in $extraPackages) {
+    $extraChecksum = $package.FullName + ".sha256"
+    if (-not (Test-Path -LiteralPath $extraChecksum -PathType Leaf)) {
+        throw "Missing checksum for additional release package: $extraChecksum"
+    }
+    $releaseArtifacts += $package.FullName
+    $releaseArtifacts += $extraChecksum
+}
+$signedManifests = @(
+    "update-bluecg.json",
+    "update-mainland-classic-3000.json",
+    "update-bluecg-gathering.json",
+    "update-mainland-classic-3000-gathering.json"
+)
+foreach ($manifestName in $signedManifests) {
+    $signedPath = Join-Path $DistDir $manifestName
+    if (-not (Test-Path -LiteralPath $signedPath -PathType Leaf)) {
+        throw "Missing signed profile manifest: $signedPath"
+    }
+    $signed = Get-Content -LiteralPath $signedPath -Raw | ConvertFrom-Json
+    if ([string]$signed.payload.version -ne $version -or [string]$signed.payload.tag -ne $Tag) {
+        throw "Signed manifest $manifestName does not match release $Tag."
+    }
+    if ($manifestName -like "*-gathering.json") {
+        $contentAsset = Join-Path $DistDir ([string]$signed.payload.asset.name)
+        $contentChecksum = "$contentAsset.sha256"
+        foreach ($requiredContent in @($contentAsset, $contentChecksum)) {
+            if (-not (Test-Path -LiteralPath $requiredContent -PathType Leaf)) {
+                throw "Missing content asset for ${manifestName}: $requiredContent"
+            }
+        }
+        $releaseArtifacts += $contentAsset
+        $releaseArtifacts += $contentChecksum
+    }
+    $releaseArtifacts += $signedPath
+}
+$releaseArtifacts += $manifestPath
+
 $attachmentsUrl = "$apiBase/releases/$releaseId/attach_files"
 $existing = Invoke-RestMethod -Method Get -Uri "${attachmentsUrl}?per_page=100" -Headers $headers -TimeoutSec 30
 if ($existing -is [array]) {
@@ -253,7 +294,7 @@ if ($existing -is [array]) {
     $existingItems = @($existing)
 }
 
-foreach ($artifact in @($assetPath, $checksumPath, $manifestPath)) {
+foreach ($artifact in $releaseArtifacts) {
     $fileName = Split-Path -Leaf $artifact
     if (@($existingItems | Where-Object { $_.name -eq $fileName }).Count -gt 0) {
         Write-Output "Gitee attachment already exists, skipping: $fileName"
@@ -276,7 +317,7 @@ foreach ($artifact in @($assetPath, $checksumPath, $manifestPath)) {
 }
 
 $finalAttachments = @(Invoke-RestMethod -Method Get -Uri "${attachmentsUrl}?per_page=100" -Headers $headers -TimeoutSec 30)
-foreach ($required in @($assetName, $checksumName, "latest.json")) {
+foreach ($required in @($releaseArtifacts | ForEach-Object { Split-Path -Leaf $_ })) {
     if (@($finalAttachments | Where-Object { $_.name -eq $required }).Count -eq 0) {
         throw "Gitee release is missing attachment: $required"
     }

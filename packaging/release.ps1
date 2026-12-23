@@ -1,19 +1,52 @@
 param(
-    [string]$Version = "0.2.23"
+    [string]$Version = "0.2.24",
+    [ValidateSet("bluecg", "mainland-classic-3000")]
+    [string]$ClientProfile = "bluecg",
+    [switch]$SkipChecks
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-    cargo fmt --all -- --check
-    cargo clippy --workspace --all-targets -- -D warnings
-    cargo test --workspace --offline
-    cargo build --release --target x86_64-pc-windows-msvc --offline
-    cargo run --release --package embed-icon --offline -- target\x86_64-pc-windows-msvc\release\cg-app.exe assets\app-icon.png
-
-    $stage = Join-Path $root "dist\staging"
+    $profiles = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "client-profiles.json") -Raw | ConvertFrom-Json).profiles
+    $profile = $profiles.PSObject.Properties[$ClientProfile].Value
+    if (-not $profile) { throw "Unknown client profile: $ClientProfile" }
+    $feature = [string]$profile.cargo_feature
+    $suffix = [string]$profile.artifact_suffix
+    $productName = [string]$profile.product_name
+    $executableName = [string]$profile.executable_name
+    $outputDirectory = [string]$profile.output_directory
+    $targetDirectory = [string]$profile.target_directory
+    if ($outputDirectory -notmatch '^[a-z0-9-]+$' -or $targetDirectory -notmatch '^clients/[a-z0-9-]+$') {
+        throw "Invalid directory configuration for $ClientProfile"
+    }
+    if ([string]::IsNullOrWhiteSpace($productName) -or $executableName -notmatch '^[a-z0-9-]+\.exe$') {
+        throw "Invalid product or executable configuration for $ClientProfile"
+    }
     $dist = Join-Path $root "dist"
+    $clientTarget = Join-Path $root ("target\" + ($targetDirectory -replace '/', '\'))
+    $builtExe = Join-Path $clientTarget "x86_64-pc-windows-msvc\release\cg-app.exe"
+
+    if (-not $SkipChecks) {
+        cargo fmt --all -- --check
+        cargo clippy --workspace --all-targets --all-features -- -D warnings
+        cargo test --workspace --all-features --offline
+    }
+    cargo build --release --locked --package cg-app --no-default-features --features $feature --target x86_64-pc-windows-msvc --target-dir $clientTarget --offline
+    if ($LASTEXITCODE -ne 0) { throw "Cargo build failed for $ClientProfile" }
+    New-Item -ItemType Directory -Path $dist -Force | Out-Null
+    $profileCheck = Join-Path $dist "build-profile-check-$ClientProfile.txt"
+    Remove-Item -LiteralPath $profileCheck -Force -ErrorAction SilentlyContinue
+    Start-Process -FilePath $builtExe -ArgumentList @("--print-build-profile", "`"$profileCheck`"") -Wait -WindowStyle Hidden
+    $builtProfile = if (Test-Path -LiteralPath $profileCheck) { (Get-Content -LiteralPath $profileCheck -Raw).Trim() } else { "" }
+    if ($builtProfile -ne $ClientProfile) {
+        throw "Built profile mismatch: requested=$ClientProfile actual=$builtProfile"
+    }
+    Remove-Item -LiteralPath $profileCheck -Force -ErrorAction SilentlyContinue
+    cargo run --release --locked --package embed-icon --offline -- $builtExe assets\app-icon.png
+
+    $stage = Join-Path $dist $outputDirectory
     $rootFull = [System.IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
     $stageFull = [System.IO.Path]::GetFullPath($stage)
     if (-not $stageFull.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -23,16 +56,29 @@ try {
         Remove-Item -LiteralPath $stage -Recurse -Force
     }
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $root "target\x86_64-pc-windows-msvc\release\cg-app.exe") (Join-Path $stage "heimowan-map.exe")
+    Copy-Item -LiteralPath $builtExe (Join-Path $stage $executableName)
     Copy-Item -LiteralPath (Join-Path $root "README.md") $stage
     Copy-Item -LiteralPath (Join-Path $root "USER_GUIDE.md") $stage
     Copy-Item -LiteralPath (Join-Path $root "CHANGELOG.md") $stage
     Copy-Item -LiteralPath (Join-Path $root "PRIVACY.md") $stage
     Copy-Item -LiteralPath (Join-Path $root "LICENSE") $stage
     Copy-Item -LiteralPath (Join-Path $root "NOTICE.md") $stage
-    Copy-Item -LiteralPath (Join-Path $root "packaging\README.txt") $stage
+    Copy-Item -LiteralPath (Join-Path $root "PROVENANCE.md") $stage
+    $readmeTemplate = Get-Content -LiteralPath (Join-Path $root "packaging\README.txt") -Raw
+    $readme = $readmeTemplate.Replace("{{PRODUCT_NAME}}", $productName).Replace("{{EXECUTABLE_NAME}}", $executableName)
+    [IO.File]::WriteAllText((Join-Path $stage "README.txt"), $readme, [Text.UTF8Encoding]::new($false))
+    @{
+        schema_version = 1
+        client_profile = $ClientProfile
+        display_name = [string]$profile.display_name
+        product_name = $productName
+        executable_name = $executableName
+        cargo_feature = $feature
+        version = $Version
+        content_revision = $(if ($env:HEIMOWAN_GATHERING_REVISION -match '^\d+$') { [uint64]$env:HEIMOWAN_GATHERING_REVISION } else { 0 })
+    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stage "build-profile.json") -Encoding utf8
 
-    $zip = Join-Path $dist "heimowan-map-$Version-win-x64.zip"
+    $zip = Join-Path $dist "heimowan-map-$Version$suffix-win-x64.zip"
     if (Test-Path -LiteralPath $zip) {
         Remove-Item -LiteralPath $zip -Force
     }
@@ -40,6 +86,9 @@ try {
     $hash = Get-FileHash -LiteralPath $zip -Algorithm SHA256
     "$($hash.Hash.ToLowerInvariant())  $(Split-Path -Leaf $zip)" | Set-Content -LiteralPath "$zip.sha256" -Encoding ascii
     Write-Output "Release: $zip"
+    Write-Output "Output folder: $stage"
+    Write-Output "Build target: $clientTarget"
+    Write-Output "Client profile: $ClientProfile ($feature)"
     Write-Output "SHA-256: $($hash.Hash.ToLowerInvariant())"
 }
 finally {

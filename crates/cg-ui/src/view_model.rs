@@ -1,5 +1,5 @@
 use cg_core::chinese::{ui_text, ChineseScript};
-use cg_core::Cell;
+use cg_core::{Cell, ClientKind};
 use cg_guide::{
     AnnotationKind, AnnotationSchemeOrigin, CoordinatePrecision, GatheringSkill, MarkerOrigin,
     RouteDirection, RouteStyle,
@@ -24,6 +24,7 @@ pub struct WindowChoice {
     pub process_id: u32,
     pub display: String,
     pub native_title: String,
+    pub client: ClientKind,
 }
 
 #[derive(Clone, Debug)]
@@ -125,13 +126,47 @@ pub struct GatheringItemView {
     pub locations: Vec<GatheringLocationView>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GatheringSourceView {
+    pub title: String,
+    pub url: String,
+    pub attribution: String,
+}
+
 #[derive(Clone, Default)]
 pub struct GatheringView {
     pub open: bool,
     pub skill: GatheringSkill,
+    pub available_skills: Vec<GatheringSkill>,
     pub selected_item: Option<String>,
     pub items: Vec<GatheringItemView>,
+    pub sources: Vec<GatheringSourceView>,
     pub message: Option<String>,
+}
+
+/// UI labels are defined once for each domain skill. Which subset is actually
+/// shown comes from `GatheringView::available_skills`, which is derived from
+/// the loaded client pack rather than from a hard-coded four-skill list.
+pub fn gathering_skill_label(skill: GatheringSkill) -> &'static str {
+    match skill {
+        GatheringSkill::Mining => "挖掘",
+        GatheringSkill::Hunting => "狩猎",
+        GatheringSkill::Logging => "伐木",
+        GatheringSkill::Cutting => "剪取",
+    }
+}
+
+pub fn gathering_filter_options(
+    available: &[GatheringSkill],
+) -> Vec<(Option<GatheringSkill>, &'static str)> {
+    let mut options = vec![(None, "全部")];
+    options.extend(
+        available
+            .iter()
+            .copied()
+            .map(|skill| (Some(skill), gathering_skill_label(skill))),
+    );
+    options
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -408,6 +443,7 @@ impl AnnotationVisibility {
 #[derive(Clone, Default)]
 pub struct MapLibraryView {
     pub open: bool,
+    pub server_content_available: bool,
     pub reveal_request: u64,
     pub query: String,
     pub results: Arc<Vec<LibraryMapView>>,
@@ -423,11 +459,16 @@ pub struct MapLibraryView {
 #[derive(Clone, Default)]
 pub struct ViewModel {
     pub version: String,
+    pub product_name: String,
     pub windows: Vec<WindowChoice>,
     pub selected_process_id: Option<u32>,
     pub detection_running: bool,
     pub connection: ConnectionStatus,
     pub connection_detail: String,
+    pub active_client: ClientKind,
+    pub npc_supported: bool,
+    pub support_author_available: bool,
+    pub elevation_available: bool,
     pub identity_display: String,
     pub map_name: String,
     pub map_path: Option<String>,
@@ -482,6 +523,7 @@ pub enum UiAction {
     RefreshWindows,
     SelectWindow(u32),
     Start(u32),
+    RelaunchElevated,
     Stop,
     SetNpcVisible(bool),
     SetChineseScript(ChineseScript),
@@ -508,7 +550,10 @@ pub enum UiAction {
         target_id: String,
         cell: Cell,
     },
-    SetGameDirectory(String),
+    SetGameDirectory {
+        client: ClientKind,
+        directory: String,
+    },
     SaveZoom {
         key: String,
         zoom: f32,
@@ -652,5 +697,37 @@ pub fn map_file_stem_id(map_path: &str) -> Option<&str> {
         Some(&name[..name.len() - 4])
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gathering_filter_options_follow_the_profile_skill_subset() {
+        assert_eq!(
+            gathering_filter_options(&[
+                GatheringSkill::Mining,
+                GatheringSkill::Hunting,
+                GatheringSkill::Logging,
+                GatheringSkill::Cutting,
+            ]),
+            vec![
+                (None, "全部"),
+                (Some(GatheringSkill::Mining), "挖掘"),
+                (Some(GatheringSkill::Hunting), "狩猎"),
+                (Some(GatheringSkill::Logging), "伐木"),
+                (Some(GatheringSkill::Cutting), "剪取"),
+            ]
+        );
+        assert_eq!(
+            gathering_filter_options(&[GatheringSkill::Mining, GatheringSkill::Logging]),
+            vec![
+                (None, "全部"),
+                (Some(GatheringSkill::Mining), "挖掘"),
+                (Some(GatheringSkill::Logging), "伐木"),
+            ]
+        );
     }
 }

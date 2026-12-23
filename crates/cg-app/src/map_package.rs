@@ -20,7 +20,13 @@ const PACKAGE_SIZE_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 pub struct MapPackageManifest {
     pub format_version: u32,
     pub generated_at: i64,
+    #[serde(default = "legacy_package_profile")]
+    pub client_profile: String,
     pub maps: Vec<PackageMap>,
+}
+
+fn legacy_package_profile() -> String {
+    cg_guide::BLUECG_PROFILE.to_owned()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -42,6 +48,7 @@ pub struct ValidatedPackageMap {
 
 #[derive(Debug)]
 pub struct ValidatedPackage {
+    pub client_profile: String,
     pub maps: Vec<ValidatedPackageMap>,
 }
 
@@ -203,6 +210,7 @@ fn write_map_archive(
     let manifest = MapPackageManifest {
         format_version: FORMAT_VERSION,
         generated_at,
+        client_profile: catalog.profile().to_owned(),
         maps: manifest_maps,
     };
     let manifest_json = serde_json::to_string_pretty(&manifest)?;
@@ -331,7 +339,10 @@ fn read_map_archive(path: &Path) -> Result<ValidatedPackage, PackageError> {
         let bytes = read_archive_entry(&mut archive, &metadata.package_path, metadata.file_size)?;
         maps.push(validate_package_map(metadata, bytes)?);
     }
-    Ok(ValidatedPackage { maps })
+    Ok(ValidatedPackage {
+        client_profile: manifest.client_profile,
+        maps,
+    })
 }
 
 fn read_archive_entry<R: Read + Seek>(
@@ -371,7 +382,10 @@ fn read_map_directory(directory: &Path) -> Result<ValidatedPackage, PackageError
         let bytes = fs::read(directory.join(&metadata.package_path))?;
         maps.push(validate_package_map(metadata, bytes)?);
     }
-    Ok(ValidatedPackage { maps })
+    Ok(ValidatedPackage {
+        client_profile: manifest.client_profile,
+        maps,
+    })
 }
 
 fn validate_package_map(
@@ -451,6 +465,16 @@ fn validate_manifest(manifest: &MapPackageManifest) -> Result<(), PackageError> 
             manifest.format_version
         )));
     }
+    if manifest.client_profile.is_empty()
+        || !manifest
+            .client_profile
+            .chars()
+            .all(|value| value.is_ascii_lowercase() || value.is_ascii_digit() || value == '-')
+    {
+        return Err(PackageError::Invalid(
+            "invalid client profile in package".to_owned(),
+        ));
+    }
     if manifest.maps.len() > MAX_MAP_COUNT {
         return Err(PackageError::Invalid("too many maps in package".to_owned()));
     }
@@ -523,6 +547,13 @@ mod tests {
     use cg_guide::MapCatalog;
     use tempfile::tempdir;
 
+    #[test]
+    fn manifests_without_a_client_profile_are_legacy_bluecg_packages() {
+        let manifest: MapPackageManifest =
+            serde_json::from_str(r#"{"format_version":1,"generated_at":0,"maps":[]}"#).unwrap();
+        assert_eq!(manifest.client_profile, cg_guide::BLUECG_PROFILE);
+    }
+
     fn map_bytes(width: i32, height: i32) -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"MAP");
@@ -588,6 +619,7 @@ mod tests {
             .any(|name| name == "maps/map_2_7_extra_45000.dat"));
 
         let reader = read_map_package(&package).unwrap();
+        assert_eq!(reader.client_profile, cg_guide::BLUECG_PROFILE);
         assert_eq!(reader.maps.len(), 5);
         let updated = reader
             .maps
@@ -639,6 +671,7 @@ mod tests {
         let mut manifest = MapPackageManifest {
             format_version: FORMAT_VERSION,
             generated_at: 0,
+            client_profile: cg_guide::BLUECG_PROFILE.to_owned(),
             maps: vec![PackageMap {
                 id: "x".into(),
                 name: "x".into(),
@@ -736,6 +769,7 @@ mod tests {
         let manifest = MapPackageManifest {
             format_version: FORMAT_VERSION,
             generated_at: 1,
+            client_profile: cg_guide::BLUECG_PROFILE.to_owned(),
             maps: vec![PackageMap {
                 id: "learned:map\\0\\123.dat".to_owned(),
                 name: "旧版地图".to_owned(),

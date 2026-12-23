@@ -1,5 +1,5 @@
-use cg_game::memory_layout::{resolve_layout_from_image, AddressSource};
-use cg_game::profile::bluecg_2026_12::BLUECG;
+use cg_adapter_bluecg::memory_layout::{resolve_layout_from_image, AddressSource};
+use cg_adapter_bluecg::profile_bluecg::BLUECG;
 
 fn place_signature(image: &mut [u8], start: usize, pattern: &str, replacements: &[(usize, usize)]) {
     for (index, token) in pattern.split_whitespace().enumerate() {

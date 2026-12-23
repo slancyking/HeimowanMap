@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 cg-core = { path = "../cg-core" }
+cg-adapter-api = { path = "../cg-adapter-api" }
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -4,6 +4,10 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum ProcessError {
+    #[error("client adapter is not compiled into this build")]
+    UnsupportedClient,
+    #[error("access denied while opening game process")]
+    AccessDenied,
     #[error("unable to open game process")]
     Open,
     #[error("invalid read size")]
@@ -17,13 +21,18 @@ mod platform {
     use super::ProcessError;
     use core::ffi::c_void;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
+        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Memory::{
         VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE, PAGE_EXECUTE_READ,
         PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD,
     };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_VM_READ,
     };
 
     pub struct ReadOnlyProcess {
@@ -35,9 +44,21 @@ mod platform {
             // This is the complete access mask this module can ever request.
             let access = PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION;
             // SAFETY: OpenProcess accepts any PID; an invalid PID simply returns a null handle.
-            let handle = unsafe { OpenProcess(access, 0, process_id) };
+            let mut handle = unsafe { OpenProcess(access, 0, process_id) };
             if handle.is_null() {
-                return Err(ProcessError::Open);
+                if std::io::Error::last_os_error().raw_os_error() != Some(5) {
+                    return Err(ProcessError::Open);
+                }
+                // Elevated administrators receive SeDebugPrivilege disabled.
+                // Some launchers enable it for their children while Explorer
+                // and ordinary UAC launches leave it disabled. Enabling it on
+                // our own process before retrying gives both launch paths the
+                // same read-only access. A standard user remains denied.
+                enable_debug_privilege();
+                handle = unsafe { OpenProcess(access, 0, process_id) };
+                if handle.is_null() {
+                    return Err(ProcessError::AccessDenied);
+                }
             }
             Ok(Self { handle })
         }
@@ -141,6 +162,45 @@ mod platform {
                 address = next;
             }
             Ok(image)
+        }
+    }
+
+    fn enable_debug_privilege() -> bool {
+        let mut token: HANDLE = std::ptr::null_mut();
+        // SAFETY: handles and LUIDs are initialized by Win32 and the token is
+        // closed before returning. Only this process's privilege is enabled.
+        unsafe {
+            if OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                &mut token,
+            ) == 0
+            {
+                return false;
+            }
+            let name: Vec<u16> = "SeDebugPrivilege\0".encode_utf16().collect();
+            let mut luid = std::mem::zeroed();
+            let mut succeeded = false;
+            if LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut luid) != 0 {
+                let privileges = TOKEN_PRIVILEGES {
+                    PrivilegeCount: 1,
+                    Privileges: [windows_sys::Win32::Security::LUID_AND_ATTRIBUTES {
+                        Luid: luid,
+                        Attributes: SE_PRIVILEGE_ENABLED,
+                    }],
+                };
+                succeeded = AdjustTokenPrivileges(
+                    token,
+                    0,
+                    &privileges,
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ) != 0
+                    && std::io::Error::last_os_error().raw_os_error() == Some(0);
+            }
+            CloseHandle(token);
+            succeeded
         }
     }
 

@@ -1,6 +1,6 @@
 //! Resolves verified global addresses by matching unmodified client instructions.
 
-use crate::profile::BlueCgProfile;
+use crate::profile_bluecg::BlueCgProfile;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddressSource {

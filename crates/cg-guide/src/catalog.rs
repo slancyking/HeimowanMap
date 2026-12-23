@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 pub const BLUECG_PROFILE: &str = "bluecg";
+pub const MAINLAND_CLASSIC_PROFILE: &str = "mainland-classic-3000";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapBinding {
@@ -94,6 +95,75 @@ impl MapCatalog {
         };
         catalog.rebuild_indexes();
         Ok(catalog)
+    }
+
+    /// The mainland 3.0 client only ships map files. Its searchable library is
+    /// built from the neutral local asset scan plus the classic official names
+    /// already carried by the GMSV name table.
+    pub fn mainland_classic_bundled() -> Result<Self, serde_json::Error> {
+        let extras: MapExtrasFile = serde_json::from_str(include_str!("../data/gmsv_maps.json"))?;
+        let mut catalog = Self {
+            schema_version: 1,
+            profile: MAINLAND_CLASSIC_PROFILE.to_owned(),
+            entries: Vec::new(),
+            id_index: HashMap::new(),
+            path_index: HashMap::new(),
+        };
+        for mut entry in extras.maps {
+            if let Some(suffix) = entry.id.strip_prefix("bluecg:") {
+                entry.id = format!("{MAINLAND_CLASSIC_PROFILE}:{suffix}");
+            }
+            entry.bindings.retain(|binding| {
+                binding.profile.eq_ignore_ascii_case(BLUECG_PROFILE)
+                    || binding
+                        .profile
+                        .eq_ignore_ascii_case(MAINLAND_CLASSIC_PROFILE)
+            });
+            for binding in &mut entry.bindings {
+                binding.profile = MAINLAND_CLASSIC_PROFILE.to_owned();
+            }
+            if entry.category.is_empty() {
+                entry.category = "经典地图".to_owned();
+            }
+            catalog.entries.push(entry);
+        }
+        catalog.rebuild_indexes();
+
+        // Hand-reviewed classic bindings (including gathering maps whose
+        // fixed-map IDs differ from later BlueCG tables) take precedence over
+        // the bulk GMSV import while keeping the old name as a search alias.
+        let curated = Self::from_json(include_str!("../data/mainland_classic_maps.json"))?;
+        for mut entry in curated.entries {
+            if let Some(index) = catalog.id_index.get(&entry.id).copied() {
+                let existing = &catalog.entries[index];
+                for alias in
+                    std::iter::once(existing.name.clone()).chain(existing.aliases.iter().cloned())
+                {
+                    if alias != entry.name && !entry.aliases.contains(&alias) {
+                        entry.aliases.push(alias);
+                    }
+                }
+                if entry.category.is_empty() {
+                    entry.category = existing.category.clone();
+                }
+                if entry.region.is_empty() {
+                    entry.region = existing.region.clone();
+                }
+                catalog.entries[index] = entry;
+            } else {
+                catalog.insert_indexed(entry);
+            }
+        }
+        catalog.rebuild_indexes();
+        Ok(catalog)
+    }
+
+    pub fn bundled_for_profile(profile: &str) -> Result<Self, serde_json::Error> {
+        if profile.eq_ignore_ascii_case(MAINLAND_CLASSIC_PROFILE) {
+            Self::mainland_classic_bundled()
+        } else {
+            Self::bundled()
+        }
     }
 
     pub fn schema_version(&self) -> u32 {
@@ -206,7 +276,15 @@ impl MapCatalog {
                 continue;
             }
             let entry = MapEntry {
-                id: format!("learned:{normalized}"),
+                id: if merged.profile.eq_ignore_ascii_case(BLUECG_PROFILE) {
+                    format!("learned:{normalized}")
+                } else {
+                    format!(
+                        "{}:learned:{}",
+                        merged.profile,
+                        normalized.replace('\\', "/")
+                    )
+                },
                 name: convert(
                     &learned_entry.name,
                     ChineseScript::Traditional,
@@ -220,13 +298,38 @@ impl MapCatalog {
                 },
                 region: String::new(),
                 bindings: vec![MapBinding {
-                    profile: BLUECG_PROFILE.to_owned(),
+                    profile: merged.profile.clone(),
                     relative_path: learned_entry.relative_path.clone(),
                 }],
             };
             merged.insert_indexed(entry);
         }
         merged
+    }
+
+    /// Adds an entry to this catalog and its indexes. Existing identities are
+    /// left untouched, so a base name pack always wins over a generated
+    /// filename placeholder.
+    pub fn add_entry(&mut self, entry: MapEntry) -> bool {
+        if self.id_index.contains_key(&entry.id)
+            || entry.bindings.iter().any(|binding| {
+                binding.profile.eq_ignore_ascii_case(&self.profile)
+                    && self
+                        .path_index
+                        .contains_key(&normalize_path(&binding.relative_path))
+            })
+        {
+            return false;
+        }
+        self.insert_indexed(entry);
+        true
+    }
+
+    /// Rebuilds both indexes after the caller filters a catalog to an installed
+    /// asset set.
+    pub fn retain_entries(&mut self, predicate: impl FnMut(&MapEntry) -> bool) {
+        self.entries.retain(predicate);
+        self.rebuild_indexes();
     }
 
     fn rebuild_indexes(&mut self) {

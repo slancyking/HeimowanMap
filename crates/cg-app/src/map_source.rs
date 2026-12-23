@@ -1,3 +1,4 @@
+use cg_adapter_api::ResourceProfile;
 use cg_core::{Cell, CollisionMode};
 use cg_map::{
     find_stairs, find_teleports, infer_collision_mode, GraphicCatalog, GraphicCatalogCache,
@@ -41,6 +42,7 @@ pub fn map_colors(dark_mode: bool) -> MapColors {
 pub fn load_map_base(
     game_dir: &Path,
     relative_path: &str,
+    resources: Option<&ResourceProfile>,
     dark_mode: bool,
     catalog_cache: &mut GraphicCatalogCache,
     collision_override: Option<CollisionMode>,
@@ -48,6 +50,7 @@ pub fn load_map_base(
     load_map_base_from_path(
         &game_dir.join(relative_path),
         game_dir,
+        resources,
         dark_mode,
         catalog_cache,
         collision_override,
@@ -57,6 +60,7 @@ pub fn load_map_base(
 pub fn load_map_base_from_path(
     map_path: &Path,
     game_dir: &Path,
+    resources: Option<&ResourceProfile>,
     dark_mode: bool,
     catalog_cache: &mut GraphicCatalogCache,
     collision_override: Option<CollisionMode>,
@@ -66,6 +70,7 @@ pub fn load_map_base_from_path(
     Ok(build_map_base(
         game_dir,
         &map,
+        resources,
         dark_mode,
         catalog_cache,
         collision_override,
@@ -75,13 +80,18 @@ pub fn load_map_base_from_path(
 pub fn build_map_base(
     game_dir: &Path,
     map: &MapData,
+    resources: Option<&ResourceProfile>,
     dark_mode: bool,
     catalog_cache: &mut GraphicCatalogCache,
     collision_override: Option<CollisionMode>,
 ) -> LoadedMapBase {
     let collision_mode = collision_override.unwrap_or_else(|| infer_collision_mode(map));
     let terrain = if collision_mode == CollisionMode::GraphicInfo {
-        let catalog = Arc::new(catalog_cache.load_for_map(game_dir, map));
+        let catalog = Arc::new(if let Some(resources) = resources {
+            catalog_cache.load_for_map(game_dir, map, resources)
+        } else {
+            GraphicCatalog::new()
+        });
         TerrainMap::classify_with_mode(map, catalog.as_ref(), collision_mode)
     } else {
         TerrainMap::classify_with_mode(map, &GraphicCatalog::new(), collision_mode)
@@ -143,7 +153,8 @@ mod tests {
         std::fs::create_dir_all(temp.path().join("map/0")).unwrap();
         write_test_map(&temp.path().join("map/0/1.dat"));
         let mut cache = GraphicCatalogCache::default();
-        let loaded = load_map_base(temp.path(), r"map\0\1.dat", false, &mut cache, None).unwrap();
+        let loaded =
+            load_map_base(temp.path(), r"map\0\1.dat", None, false, &mut cache, None).unwrap();
         assert_eq!(loaded.terrain.width(), 1);
         assert_eq!(loaded.terrain.height(), 1);
         assert_eq!(loaded.pixels.width, 1);
@@ -154,7 +165,7 @@ mod tests {
     fn missing_file_is_reported_without_panicking() {
         let temp = tempfile::tempdir().unwrap();
         let mut cache = GraphicCatalogCache::default();
-        let error = load_map_base(temp.path(), r"map\0\404.dat", false, &mut cache, None)
+        let error = load_map_base(temp.path(), r"map\0\404.dat", None, false, &mut cache, None)
             .err()
             .unwrap();
         assert!(matches!(error, MapLoadError::Io(_)));

@@ -9,15 +9,14 @@ use crate::map_view::{
 use crate::task_panel::TaskPanelUi;
 use crate::theme::Theme;
 use crate::view_model::{
-    direction_arrow, map_file_name, ConnectionStatus, GatheringAreaView, GatheringItemView,
-    GatheringLocationView, GatheringPointView, MapScene, StairPoint, UiAction, ViewModel,
+    direction_arrow, gathering_skill_label, map_file_name, ConnectionStatus, GatheringAreaView,
+    GatheringItemView, GatheringLocationView, GatheringPointView, GatheringSourceView, MapScene,
+    StairPoint, UiAction, ViewModel,
 };
 use cg_clues::parse_coordinate;
 use cg_core::chinese::{ui_text, ChineseScript};
-use cg_core::Cell;
-use cg_guide::{
-    AnnotationKind, CoordinatePrecision, GatheringSkill, MarkerOrigin, RouteDirection, RouteStyle,
-};
+use cg_core::{Cell, ClientKind};
+use cg_guide::{AnnotationKind, CoordinatePrecision, MarkerOrigin, RouteDirection, RouteStyle};
 use cg_map::{MarkerKind, TeleportGroup};
 use cg_settings::UpdateSource;
 use eframe::egui::{
@@ -41,6 +40,8 @@ const GATHERING_SOURCE_FORUM_URL: &str =
     "https://www.bluecg.net/forum.php?mod=viewthread&tid=238653&extra=page%3D2";
 const GATHERING_SOURCE_WIKI_URL: &str =
     "https://wiki.biligame.com/bluecg/%E7%8B%A9%E7%8C%8E%E8%B0%83%E6%9F%A5";
+const CONTACT_QQ: &str = "119985151";
+const CONTACT_WECHAT: &str = "heitong2008";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GamePeriod {
@@ -149,7 +150,7 @@ fn game_period_color(period: GamePeriod, theme: &Theme) -> Color32 {
 const GUIDE_SECTIONS: [(&str, &str); 8] = [
     (
         "快速开始",
-        "1. 打开右上角“设置”，点击“选择文件夹…”，手动选择包含 bluecg.exe 和 map 文件夹的 BlueCG 根目录。\n2. 在顶部“游戏窗口”下拉框中选择要读取的角色，再点击“开始读取”。程序只读运行中的地图与实体数据，不会操作角色。\n3. 首次进入地图时显示角色周围区域，走过后会补全已探明区域。所有窗口尺寸都使用紧凑布局，可在地图底部使用坐标、NPC、跟随、楼梯提示和图例快捷入口。底栏依次显示地图文件名、角色位置和水蓝魔力时段倒计时。\n4. 不启动游戏也可以打开“地图库”查看固定地图。设置、标记方案、任务攻略、地图缓存和日志都保存在程序所在目录。",
+        "1. 先在顶部“游戏窗口”中选择客户端：BlueCG 或怀旧服 3.0。再打开右上角“设置”，点击“选择文件夹…”选择该客户端的根目录；两个客户端目录分别保存。\n2. 点击“开始读取”。BlueCG 需要包含 bluecg.exe 和 map；大陆怀旧服需要包含 cg_se_3000.exe 和 map。程序只读运行中的地图与状态数据，不会操作角色。若怀旧服提示权限不足，点击“管理员重启”，新进程会自动接续原窗口。\n3. 首次进入地图时显示角色周围区域，走过后会补全已探明区域。底栏显示地图文件名、角色位置和所有服务器共用的世界时段倒计时。\n4. 怀旧服支持实时地图、坐标、旧版通行规则、寻路、楼梯、传送点和附近 NPC。两端采集资料各自打包：怀旧服只显示怀旧服物品与坐标，水蓝魔力专属的 Wiki、标注和任务资料不会叠加到怀旧服。",
     ),
     (
         "导航与提示",
@@ -165,7 +166,7 @@ const GUIDE_SECTIONS: [(&str, &str); 8] = [
     ),
     (
         "采集资料",
-        "• 点击顶部“采集”，按技能和等级选择物品，再展开物品查看位置。\n• 当前地图的精确坐标可以直接点击或双击交给现有寻路；跨地图、附近、全域等范围资料只供查阅，不会误导航。当前地图有范围或全域资料时，地图左上方会显示“本图范围采集”提示。\n• 设置中的“显示采集坐标”是主地图总开关，开启后默认显示挖掘、狩猎、伐木、剪取四类全部采集点；可分别勾选分类，右侧选中某个物品只用于聚焦闪烁，不会隐藏其他已启用分类。该开关不改变采集资料数量。\n• 采集资料主要来源：BlueCG 论坛采集指南帖，以及 B 站水蓝魔力 WIKI「狩猎调查」；同站的采矿、伐木、纺织调查页用于补充遗漏内容，游戏客户端实测结果用于纠正冲突。",
+        "• 点击顶部“采集”，按当前客户端资料包提供的技能和等级选择物品，再展开物品查看位置。\n• 当前地图的精确坐标可以直接点击或双击交给现有寻路；跨地图、附近、全域等范围资料只供查阅，不会误导航。当前地图有范围或全域资料时，地图左上方会显示“本图范围采集”提示。\n• 设置中的“显示采集坐标”是主地图总开关，开启后默认显示资料包提供的全部采集分类；可分别勾选分类，右侧选中某个物品只用于聚焦闪烁，不会隐藏其他已启用分类。该开关不改变采集资料数量。\n• 主要来源随客户端资料包不同，各端只加载本端资料：BlueCG 使用 BlueCG 论坛采集指南帖与水蓝魔力 WIKI「狩猎调查」；大陆怀旧服使用魔力百科的怀旧服花木矿与料理狩猎资料，并在“说明 → 采集资料”中列出当前来源链接。",
     ),
     (
         "任务与 Wiki",
@@ -177,7 +178,7 @@ const GUIDE_SECTIONS: [(&str, &str); 8] = [
     ),
     (
         "常见问题",
-        "• 无法检测：确认选择的是 BlueCG 窗口；若游戏以管理员身份运行，本程序也要使用相同权限。\n• 地图无法读取：在设置中确认目录包含 bluecg.exe 和 map 文件夹。\n• 路线经过黑色区域：表示该区域尚未探明，接近后会自动更新；红色虚线表示未知路线或仅有方向。\n• Wiki 读取失败：确认网络可以访问 Gamerch、链接属于 BlueCG 数字任务页；也可以改用“粘贴明文”。\n• 更新失败：查看界面显示的阶段与原因，检查网络和代理后重试；旧程序会被保留或自动恢复。\n• 软件不会写进程内存、注入 DLL、创建远程线程、调用游戏函数或自动操作角色。",
+        "• 无法检测：确认已选择受支持的 BlueCG 或怀旧服 3.0 窗口。若提示权限不足，点击“管理员重启”并确认 UAC，程序会自动继续读取原窗口。\n• 地图无法读取：在设置中确认当前客户端目录包含对应的可执行文件（bluecg.exe 或 cg_se_3000.exe）和 map 文件夹。\n• 路线经过黑色区域：表示该区域尚未探明，接近后会自动更新；红色虚线表示未知路线或仅有方向。\n• Wiki 读取失败：确认网络可以访问 Gamerch、链接属于 BlueCG 数字任务页；也可以改用“粘贴明文”。\n• 更新失败：查看界面显示的阶段与原因，检查网络和代理后重试；旧程序会被保留或自动恢复。\n• 软件不会写进程内存、注入 DLL、创建远程线程、调用游戏函数或自动操作角色。",
     ),
 ];
 
@@ -356,7 +357,7 @@ impl MapperUi {
 
     fn game_time_tooltip(&self, info: GameTimeInfo) -> String {
         self.t(&format!(
-            "水蓝魔力时间（UTC+8，按本机现实时间换算）\n当前：{}\n剩余：{}分{}秒\n下一次：{} 转为{}",
+            "魔力宝贝世界时间（各服务器共用，以现实 UTC 时刻为锚，按 UTC+8 昼夜周期显示）\n当前：{}\n剩余：{}分{}秒\n下一次：{} 转为{}",
             info.period.label(),
             info.remaining_seconds / 60,
             info.remaining_seconds % 60,
@@ -740,7 +741,7 @@ impl MapperUi {
                 }
                 ui.horizontal_centered(|ui| {
                     ui.label(
-                        RichText::new(self.t("黑魔丸地图助手"))
+                        RichText::new(view.product_name.as_str())
                             .strong()
                             .size(18.0)
                             .color(theme.accent),
@@ -777,10 +778,11 @@ impl MapperUi {
                     };
                     ui.label(RichText::new(dot).color(color).strong());
                     ui.label(view.status_text());
-                    if ui
-                        .selectable_label(view.gathering.open, self.t("采集"))
-                        .on_hover_text(self.t("按技能和等级查找采集物"))
-                        .clicked()
+                    if !view.gathering.available_skills.is_empty()
+                        && ui
+                            .selectable_label(view.gathering.open, self.t("采集"))
+                            .on_hover_text(self.t("按技能和等级查找采集物"))
+                            .clicked()
                     {
                         actions.push(UiAction::SetGatheringOpen(!view.gathering.open));
                     }
@@ -864,7 +866,7 @@ impl MapperUi {
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.label(
-                    RichText::new(self.t("黑魔丸地图助手"))
+                    RichText::new(view.product_name.as_str())
                         .strong()
                         .size(17.0)
                         .color(theme.accent),
@@ -939,10 +941,11 @@ impl MapperUi {
                     self.show_right = true;
                 }
             }
-            if ui
-                .selectable_label(view.gathering.open, self.t("采集"))
-                .on_hover_text(self.t("按技能和等级查找采集物"))
-                .clicked()
+            if !view.gathering.available_skills.is_empty()
+                && ui
+                    .selectable_label(view.gathering.open, self.t("采集"))
+                    .on_hover_text(self.t("按技能和等级查找采集物"))
+                    .clicked()
             {
                 actions.push(UiAction::SetGatheringOpen(!view.gathering.open));
                 actions.push(UiAction::SetTasksOpen(false));
@@ -1061,7 +1064,14 @@ impl MapperUi {
                 }
                 ui.add_space(8.0);
                 let mut npc = view.npc_visible;
-                if ui.checkbox(&mut npc, self.t("显示 NPC")).changed() {
+                if ui
+                    .add_enabled(
+                        view.npc_supported,
+                        egui::Checkbox::new(&mut npc, self.t("显示 NPC")),
+                    )
+                    .on_disabled_hover_text(self.t("当前客户端尚未适配运行时 NPC 列表"))
+                    .changed()
+                {
                     actions.push(UiAction::SetNpcVisible(npc));
                 }
                 let mut follow = view.follow_player;
@@ -1391,12 +1401,8 @@ impl MapperUi {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            for (skill, label) in [
-                (GatheringSkill::Mining, "挖掘"),
-                (GatheringSkill::Hunting, "狩猎"),
-                (GatheringSkill::Logging, "伐木"),
-                (GatheringSkill::Cutting, "剪取"),
-            ] {
+            for skill in view.gathering.available_skills.iter().copied() {
+                let label = gathering_skill_label(skill);
                 if ui
                     .selectable_label(view.gathering.skill == skill, self.t(label))
                     .clicked()
@@ -1661,7 +1667,10 @@ impl MapperUi {
                             }
                             ui.separator();
                             if ui
-                                .add(egui::Button::new(self.t("NPC")).selected(view.npc_visible))
+                                .add_enabled(
+                                    view.npc_supported,
+                                    egui::Button::new(self.t("NPC")).selected(view.npc_visible),
+                                )
                                 .on_hover_text(self.t("显示或隐藏附近 NPC"))
                                 .clicked()
                             {
@@ -2601,10 +2610,16 @@ impl MapperUi {
                             .on_hover_text(game_time_tooltip.clone());
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if view.elevation_available && ui.button(self.t("管理员重启")).clicked()
+                            {
+                                actions.push(UiAction::RelaunchElevated);
+                            }
                             if ui.button(self.t("关于")).clicked() {
                                 self.modal = Some(Modal::About);
                             }
-                            if ui.button(self.t("支持作者")).clicked() {
+                            if view.support_author_available
+                                && ui.button(self.t("支持作者")).clicked()
+                            {
                                 self.modal = Some(Modal::Support);
                             }
                             if ui.button(self.t("使用说明")).clicked() {
@@ -2638,10 +2653,15 @@ impl MapperUi {
                     )
                     .on_hover_text(game_time_tooltip.clone());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if view.elevation_available && ui.button(self.t("管理员重启")).clicked()
+                        {
+                            actions.push(UiAction::RelaunchElevated);
+                        }
                         if ui.button(self.t("关于")).clicked() {
                             self.modal = Some(Modal::About);
                         }
-                        if ui.button(self.t("支持作者")).clicked() {
+                        if view.support_author_available && ui.button(self.t("支持作者")).clicked()
+                        {
                             self.modal = Some(Modal::Support);
                         }
                         if ui.button(self.t("使用说明")).clicked() {
@@ -2670,6 +2690,10 @@ impl MapperUi {
         };
         if modal == Modal::Coordinate {
             self.coordinate_popup(ctx, view, actions);
+            return;
+        }
+        if modal == Modal::Support && !view.support_author_available {
+            self.modal = None;
             return;
         }
         let mut open = true;
@@ -2702,9 +2726,9 @@ impl MapperUi {
                         Modal::Coordinate => {
                             unreachable!("coordinate uses its dedicated compact popup")
                         }
-                        Modal::Guide => self.guide_modal(ui),
-                        Modal::About => self.about_modal(ui),
-                        Modal::Support => self.support_modal(ui),
+                        Modal::Guide => self.guide_modal(ui, view),
+                        Modal::About => self.about_modal(ui, view),
+                        Modal::Support => self.support_modal(ui, view),
                         Modal::Settings => self.settings_modal(ui, view, actions),
                     });
             });
@@ -2820,7 +2844,7 @@ impl MapperUi {
         self.coordinate_error = None;
     }
 
-    fn guide_modal(&mut self, ui: &mut egui::Ui) {
+    fn guide_modal(&mut self, ui: &mut egui::Ui, view: &ViewModel) {
         ui.horizontal_wrapped(|ui| {
             for (index, (title, _)) in GUIDE_SECTIONS.iter().enumerate() {
                 if ui
@@ -2839,32 +2863,60 @@ impl MapperUi {
         ui.add_space(6.0);
         ui.label(self.t(text));
         if title == "采集资料" {
-            self.gathering_source_notes(ui);
+            self.gathering_source_notes(ui, &view.gathering.sources);
         }
     }
 
-    fn gathering_source_notes(&self, ui: &mut egui::Ui) {
+    fn gathering_source_notes(&self, ui: &mut egui::Ui, sources: &[GatheringSourceView]) {
         ui.add_space(10.0);
         ui.separator();
         ui.label(RichText::new(self.t("采集资料主要来源")).strong());
-        ui.hyperlink_to(
-            self.t("BlueCG 论坛 · 采集指南帖"),
-            GATHERING_SOURCE_FORUM_URL,
-        );
-        ui.hyperlink_to(
-            self.t("水蓝魔力 WIKI · 狩猎调查"),
-            GATHERING_SOURCE_WIKI_URL,
-        );
-        ui.label(
-            RichText::new(self.t(
-                "同站的采矿、伐木、纺织调查页用于补充遗漏内容；冲突处以运行中的游戏客户端实测结果为准。",
-            ))
-            .small(),
-        );
+        if sources.is_empty() {
+            ui.hyperlink_to(
+                self.t("BlueCG 论坛 · 采集指南帖"),
+                GATHERING_SOURCE_FORUM_URL,
+            );
+            ui.hyperlink_to(
+                self.t("水蓝魔力 WIKI · 狩猎调查"),
+                GATHERING_SOURCE_WIKI_URL,
+            );
+            ui.label(
+                RichText::new(self.t(
+                    "同站的采矿、伐木、纺织调查页用于补充遗漏内容；冲突处以运行中的游戏客户端实测结果为准。",
+                ))
+                .small(),
+            );
+        } else {
+            let mut seen_urls = Vec::new();
+            for source in sources {
+                if seen_urls.contains(&source.url.as_str()) {
+                    continue;
+                }
+                seen_urls.push(source.url.as_str());
+                let response = ui.hyperlink_to(self.t(&source.title), &source.url);
+                if !source.attribution.is_empty() {
+                    response.on_hover_text(self.t(&source.attribution));
+                }
+            }
+            ui.label(
+                RichText::new(
+                    self.t(
+                        "每个客户端只加载本端采集资料；同一物品在不同服务器使用各自核对的坐标。",
+                    ),
+                )
+                .small(),
+            );
+        }
     }
 
-    fn about_modal(&mut self, ui: &mut egui::Ui) {
-        ui.heading(self.t("黑魔丸地图助手"));
+    fn contact_info(&self, ui: &mut egui::Ui) {
+        ui.label(RichText::new(self.t("联系方式")).strong());
+        ui.add(egui::Label::new(self.t(&format!("QQ：{CONTACT_QQ}"))).selectable(true));
+        ui.add(egui::Label::new(self.t(&format!("微信：{CONTACT_WECHAT}"))).selectable(true));
+    }
+
+    fn about_modal(&mut self, ui: &mut egui::Ui, view: &ViewModel) {
+        ui.heading(self.t(&view.product_name));
         ui.label(format!("{} v{}", self.t("版本"), env!("CARGO_PKG_VERSION")));
         ui.label(self.t("免费、只读的本地地图助手"));
         ui.separator();
@@ -2874,12 +2926,17 @@ impl MapperUi {
         ui.label(self.t("许可证：MIT"));
         ui.label(self.t("隐私：不上传数据，不包含遥测，只读取用户选择的游戏进程与本地文件。"));
         ui.label(self.t("只读声明：不写进程内存、不注入 DLL、不创建远程线程、不自动操作。"));
-        self.gathering_source_notes(ui);
+        ui.separator();
+        self.contact_info(ui);
+        self.gathering_source_notes(ui, &view.gathering.sources);
     }
 
-    fn support_modal(&mut self, ui: &mut egui::Ui) {
+    fn support_modal(&mut self, ui: &mut egui::Ui, view: &ViewModel) {
         ui.heading(self.t("支持作者"));
-        ui.label(self.t("如果黑魔丸地图助手对你有帮助，可以在游戏里用道具支持我。"));
+        ui.label(self.t(&format!(
+            "如果{}对你有帮助，可以在游戏里用道具支持我。",
+            view.product_name
+        )));
         ui.add_space(8.0);
         egui::Frame::group(ui.style())
             .inner_margin(16.0)
@@ -2907,11 +2964,20 @@ impl MapperUi {
                 "所有功能始终免费，支持完全自愿，不会解锁额外功能或优先更新；请不要相信任何代收或转账。",
             ),
         );
+        ui.add_space(8.0);
+        ui.separator();
+        self.contact_info(ui);
     }
 
     fn settings_modal(&mut self, ui: &mut egui::Ui, view: &ViewModel, actions: &mut Vec<UiAction>) {
-        ui.label(RichText::new(self.t("BlueCG 游戏目录")).strong());
-        let directory_hint = self.t("请点击右侧按钮选择 BlueCG 文件夹");
+        let client = view.active_client;
+        let directory_label = format!("{} 游戏目录", client.display_name());
+        ui.label(RichText::new(self.t(&directory_label)).strong());
+        let directory_hint = format!(
+            "请点击右侧按钮选择包含 {} 的文件夹",
+            client.directory_executable()
+        );
+        let directory_hint = self.t(&directory_hint);
         let mut selected_directory = None;
         ui.horizontal(|ui| {
             let button_width = 128.0;
@@ -2922,10 +2988,13 @@ impl MapperUi {
                     .hint_text(directory_hint)
                     .desired_width(edit_width),
             );
-            if directory_response.changed() && is_valid_game_directory(self.settings_dir.trim()) {
-                actions.push(UiAction::SetGameDirectory(
-                    self.settings_dir.trim().to_owned(),
-                ));
+            if directory_response.changed()
+                && is_valid_game_directory(self.settings_dir.trim(), client)
+            {
+                actions.push(UiAction::SetGameDirectory {
+                    client,
+                    directory: self.settings_dir.trim().to_owned(),
+                });
             }
             if ui
                 .add_sized(
@@ -2934,7 +3003,8 @@ impl MapperUi {
                 )
                 .clicked()
             {
-                let mut dialog = rfd::FileDialog::new().set_title(self.t("选择 BlueCG 游戏目录"));
+                let dialog_title = format!("选择 {} 游戏目录", client.display_name());
+                let mut dialog = rfd::FileDialog::new().set_title(self.t(&dialog_title));
                 let current = std::path::PathBuf::from(self.settings_dir.trim());
                 if current.is_dir() {
                     dialog = dialog.set_directory(current);
@@ -2946,33 +3016,34 @@ impl MapperUi {
             }
         });
         if let Some(directory) = selected_directory {
-            actions.push(UiAction::SetGameDirectory(directory));
+            actions.push(UiAction::SetGameDirectory { client, directory });
         }
-        ui.label(
-            RichText::new(self.t(
-                "请选择包含 bluecg.exe 和 map 文件夹的 BlueCG 根目录；游戏目录需要在这里手动选择。",
-            ))
-            .small(),
+        let requirement = format!(
+            "请选择包含 {} 和 map 文件夹的 {} 根目录；游戏目录需要在这里手动选择。",
+            client.directory_executable(),
+            client.display_name()
         );
+        ui.label(RichText::new(self.t(&requirement)).small());
         if self.settings_dir.trim().is_empty() {
             ui.label(
                 RichText::new(self.t("尚未设置游戏目录。"))
                     .small()
                     .color(ui.visuals().weak_text_color()),
             );
-        } else if is_valid_game_directory(self.settings_dir.trim()) {
+        } else if is_valid_game_directory(self.settings_dir.trim(), client) {
             ui.label(
                 RichText::new(self.t("目录有效，已立即应用并自动保存。"))
                     .small()
                     .color(ui.visuals().widgets.inactive.fg_stroke.color),
             );
         } else {
+            let incomplete = format!(
+                "目录尚不完整：需要包含 {} 和 map 文件夹。路径有效后会自动应用并保存；在此之前保留上次已保存的目录。",
+                client.directory_executable()
+            );
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                RichText::new(self.t(
-                    "目录尚不完整：需要包含 bluecg.exe 和 map 文件夹。路径有效后会自动应用并保存；在此之前保留上次已保存的目录。",
-                ))
-                .small(),
+                RichText::new(self.t(&incomplete)).small(),
             );
         }
         ui.label(
@@ -2997,39 +3068,37 @@ impl MapperUi {
             RichText::new(self.t("切换后立即生效，无需重启；缓存仍保存游戏原始文本。")).small(),
         );
         ui.add_space(8.0);
-        let mut gathering_visible = view.gathering_visible;
-        if ui
-            .checkbox(&mut gathering_visible, self.t("显示采集坐标"))
-            .changed()
-        {
-            actions.push(UiAction::SetGatheringVisible(gathering_visible));
-        }
-        ui.label(
-            RichText::new(self.t(
-                "总开关打开后，主地图同时显示下面已勾选分类的全部采集点；右侧选中的物品只用于聚焦和闪烁。",
-            ))
-                .small(),
-        );
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(self.t("主地图显示分类：")).small());
-            for (skill, label) in [
-                (GatheringSkill::Mining, "挖掘"),
-                (GatheringSkill::Hunting, "狩猎"),
-                (GatheringSkill::Logging, "伐木"),
-                (GatheringSkill::Cutting, "剪取"),
-            ] {
-                let mut visible = view.gathering_visibility.is_visible(skill);
-                if ui
-                    .add_enabled(
-                        gathering_visible,
-                        egui::Checkbox::new(&mut visible, self.t(label)),
-                    )
-                    .changed()
-                {
-                    actions.push(UiAction::SetGatheringSkillVisible(skill, visible));
-                }
+        if !view.gathering.available_skills.is_empty() {
+            let mut gathering_visible = view.gathering_visible;
+            if ui
+                .checkbox(&mut gathering_visible, self.t("显示采集坐标"))
+                .changed()
+            {
+                actions.push(UiAction::SetGatheringVisible(gathering_visible));
             }
-        });
+            ui.label(
+                RichText::new(self.t(
+                    "总开关打开后，主地图同时显示下面已勾选分类的全部采集点；右侧选中的物品只用于聚焦和闪烁。",
+                ))
+                    .small(),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(self.t("主地图显示分类：")).small());
+                for skill in view.gathering.available_skills.iter().copied() {
+                    let label = gathering_skill_label(skill);
+                    let mut visible = view.gathering_visibility.is_visible(skill);
+                    if ui
+                        .add_enabled(
+                            gathering_visible,
+                            egui::Checkbox::new(&mut visible, self.t(label)),
+                        )
+                        .changed()
+                    {
+                        actions.push(UiAction::SetGatheringSkillVisible(skill, visible));
+                    }
+                }
+            });
+        }
         ui.add_space(8.0);
         ui.separator();
         ui.label(RichText::new(self.t("主地图显示玩家标注")).strong());
@@ -3576,12 +3645,9 @@ fn hovered_marker_at(pointer: Pos2, markers: &[HoveredMapMarker]) -> Option<&Hov
         })
 }
 
-fn is_valid_game_directory(directory: &str) -> bool {
+fn is_valid_game_directory(directory: &str, client: ClientKind) -> bool {
     let path = std::path::Path::new(directory.trim());
-    !directory.trim().is_empty()
-        && path.is_dir()
-        && path.join("bluecg.exe").is_file()
-        && path.join("map").is_dir()
+    !directory.trim().is_empty() && client.matches_directory(path)
 }
 
 fn is_compact_layout(_width: f32) -> bool {
@@ -3819,7 +3885,55 @@ fn point_label(view: &ViewModel, cell: Cell, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::view_model::{RouteView, WindowChoice};
+    use crate::view_model::{GatheringView, RouteView, WindowChoice};
+    use cg_guide::GatheringSkill;
+
+    fn collect_shape_text(shape: &Shape, output: &mut Vec<String>) {
+        match shape {
+            Shape::Text(text) => output.push(text.galley.text().to_owned()),
+            Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_shape_text(shape, output);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn rendered_text_with_mapper(view: &ViewModel, mapper: &mut MapperUi) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 800.0))),
+            ..Default::default()
+        };
+        let mut text = Vec::new();
+        for _ in 0..3 {
+            let output = ctx.run_ui(input.clone(), |ui| {
+                let _ = mapper.show(ui, view);
+            });
+            for clipped in &output.shapes {
+                collect_shape_text(&clipped.shape, &mut text);
+            }
+        }
+        text
+    }
+
+    fn rendered_text(view: &ViewModel) -> Vec<String> {
+        rendered_text_with_mapper(view, &mut MapperUi::default())
+    }
+
+    fn gathering_view(skills: Vec<GatheringSkill>) -> ViewModel {
+        ViewModel {
+            chinese_script: ChineseScript::Simplified,
+            gathering_visible: true,
+            gathering: GatheringView {
+                open: true,
+                available_skills: skills,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
 
     #[test]
     fn current_map_badge_wraps_within_a_narrow_canvas() {
@@ -3846,6 +3960,88 @@ mod tests {
         assert!(map_width >= 384.0);
         assert_eq!(compact_drawer_width(520.0), COMPACT_DRAWER_MIN_WIDTH);
         assert_eq!(compact_drawer_width(1000.0), COMPACT_DRAWER_MAX_WIDTH);
+    }
+
+    #[test]
+    fn main_gathering_tabs_render_the_profile_skill_subset() {
+        let bluecg = rendered_text(&gathering_view(vec![
+            GatheringSkill::Mining,
+            GatheringSkill::Hunting,
+            GatheringSkill::Logging,
+            GatheringSkill::Cutting,
+        ]));
+        for label in ["挖掘", "狩猎", "伐木", "剪取"] {
+            assert!(
+                bluecg.iter().any(|text| text == label),
+                "BlueCG tab missing: {label}"
+            );
+        }
+
+        let classic = rendered_text(&gathering_view(vec![
+            GatheringSkill::Mining,
+            GatheringSkill::Hunting,
+            GatheringSkill::Logging,
+        ]));
+        for label in ["挖掘", "狩猎", "伐木"] {
+            assert!(
+                classic.iter().any(|text| text == label),
+                "classic tab missing: {label}"
+            );
+        }
+        assert!(!classic.iter().any(|text| text == "剪取"));
+    }
+
+    #[test]
+    fn support_author_is_capability_gated_and_contacts_are_shared() {
+        let enabled = rendered_text(&ViewModel {
+            chinese_script: ChineseScript::Simplified,
+            support_author_available: true,
+            ..Default::default()
+        });
+        assert!(enabled.iter().any(|text| text == "支持作者"));
+
+        let disabled = rendered_text(&ViewModel {
+            chinese_script: ChineseScript::Simplified,
+            support_author_available: false,
+            ..Default::default()
+        });
+        assert!(!disabled.iter().any(|text| text == "支持作者"));
+
+        for support_author_available in [true, false] {
+            let view = ViewModel {
+                chinese_script: ChineseScript::Simplified,
+                support_author_available,
+                ..Default::default()
+            };
+            let mut mapper = MapperUi {
+                modal: Some(Modal::About),
+                ..Default::default()
+            };
+            let about = rendered_text_with_mapper(&view, &mut mapper);
+            assert!(
+                about.iter().any(|text| text == "QQ：119985151"),
+                "{about:#?}"
+            );
+            assert!(
+                about.iter().any(|text| text == "微信：heitong2008"),
+                "{about:#?}"
+            );
+        }
+
+        let mut blocked_support = MapperUi {
+            modal: Some(Modal::Support),
+            ..Default::default()
+        };
+        let classic = rendered_text_with_mapper(
+            &ViewModel {
+                chinese_script: ChineseScript::Simplified,
+                support_author_available: false,
+                ..Default::default()
+            },
+            &mut blocked_support,
+        );
+        assert!(!classic.iter().any(|text| text == "支持作者"));
+        assert!(blocked_support.modal.is_none());
     }
 
     #[test]
@@ -3913,6 +4109,7 @@ mod tests {
                 process_id: 42,
                 display: "露比 I · 小黑-A".to_owned(),
                 native_title: "BlueCG [露比 I] 小黑-A".to_owned(),
+                client: ClientKind::BlueCg,
             }],
             selected_process_id: Some(42),
             ..ViewModel::default()
@@ -4054,6 +4251,7 @@ mod tests {
                 process_id: index,
                 display: format!("露比 {index} · 测试角色{index}"),
                 native_title: format!("BlueCG [露比 {index}] 测试角色{index}"),
+                client: ClientKind::BlueCg,
             })
             .collect();
         view.selected_process_id = Some(2);
@@ -4324,7 +4522,7 @@ mod tests {
     }
 
     #[test]
-    fn bluecg_game_clock_uses_the_utc8_period_boundaries() {
+    fn game_clock_uses_the_world_anchored_period_boundaries() {
         let at_utc8 = |hour: u64, minute: u64, second: u64| {
             let local_seconds = hour * 3600 + minute * 60 + second;
             game_time_at_unix((local_seconds + 86_400 - 8 * 3600) % 86_400)

@@ -1,0 +1,12 @@
+[package]
+name = "cg-adapter-mainland-classic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cg-adapter-api = { path = "../cg-adapter-api" }
+cg-core = { path = "../cg-core" }
+encoding_rs.workspace = true
+
+[dev-dependencies]

@@ -1,0 +1,11 @@
+[package]
+name = "update-signer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cg-update-protocol = { path = "../../crates/cg-update-protocol" }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+serde_json.workspace = true
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }

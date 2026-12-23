@@ -1,5 +1,21 @@
 //! Game identity parsing for line names and character names.
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientTextEncoding {
+    Big5,
+    Gbk,
+}
+
+impl ClientTextEncoding {
+    fn decode(self, raw: &[u8]) -> String {
+        let (text, _, _) = match self {
+            Self::Big5 => encoding_rs::BIG5.decode(raw),
+            Self::Gbk => encoding_rs::GBK.decode(raw),
+        };
+        text.into_owned()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MemoryIdentity {
     pub line_name: String,
@@ -33,16 +49,23 @@ impl Identity {
 }
 
 pub fn decode_character_name(raw: &[u8]) -> String {
+    decode_character_name_with(raw, ClientTextEncoding::Big5)
+}
+
+pub fn decode_character_name_with(raw: &[u8], encoding: ClientTextEncoding) -> String {
     let end = raw
         .iter()
         .position(|value| *value == 0)
         .unwrap_or(raw.len());
-    let (text, _, _) = encoding_rs::BIG5.decode(&raw[..end]);
-    text.trim().to_owned()
+    encoding.decode(&raw[..end]).trim().to_owned()
 }
 
 pub fn decode_line_name(raw: &[u8]) -> String {
-    let (text, _, _) = encoding_rs::BIG5.decode(raw);
+    decode_line_name_with(raw, ClientTextEncoding::Big5)
+}
+
+pub fn decode_line_name_with(raw: &[u8], encoding: ClientTextEncoding) -> String {
+    let text = encoding.decode(raw);
     let end = text
         .find(['】', '，', '\r', '\n', '\0'])
         .unwrap_or(text.len());

@@ -5,14 +5,13 @@ use crate::app::{
 use crate::icon_cache::GatheringIconCache;
 use crate::theme::Theme;
 use crate::view_model::{
-    map_file_stem_id, AnnotationView, GatheringPointView, LibrarySearchTarget, MapRouteView,
-    MapScene, UiAction, ViewModel,
+    gathering_filter_options, map_file_stem_id, AnnotationView, GatheringPointView,
+    LibrarySearchTarget, MapRouteView, MapScene, UiAction, ViewModel,
 };
 use cg_core::chinese::{ui_text, ChineseScript};
 use cg_core::Cell;
 use cg_guide::{
-    AnnotationKind, AnnotationSchemeOrigin, CoordinatePrecision, GatheringSkill, RouteDirection,
-    RouteStyle,
+    AnnotationKind, AnnotationSchemeOrigin, CoordinatePrecision, RouteDirection, RouteStyle,
 };
 use eframe::egui::{
     self, pos2, vec2, Color32, Id, Pos2, RichText, Sense, Shape, Stroke, TextureHandle,
@@ -470,27 +469,25 @@ impl MapLibraryUi {
                             .size(14.0)
                             .color(secondary_color(theme)),
                     );
-                    ui.separator();
-                    ui.label(
-                        RichText::new(self.t("采集图层", view.chinese_script))
-                            .size(14.0)
-                            .color(secondary_color(theme)),
-                    );
-                    for (filter, label) in [
-                        (None, "全部"),
-                        (Some(GatheringSkill::Mining), "挖掘"),
-                        (Some(GatheringSkill::Hunting), "狩猎"),
-                        (Some(GatheringSkill::Logging), "伐木"),
-                        (Some(GatheringSkill::Cutting), "剪取"),
-                    ] {
-                        if ui
-                            .selectable_label(
-                                view.library.gathering_filter == filter,
-                                self.t(label, view.chinese_script),
-                            )
-                            .clicked()
+                    if !view.gathering.available_skills.is_empty() {
+                        ui.separator();
+                        ui.label(
+                            RichText::new(self.t("采集图层", view.chinese_script))
+                                .size(14.0)
+                                .color(secondary_color(theme)),
+                        );
+                        for (filter, label) in
+                            gathering_filter_options(&view.gathering.available_skills)
                         {
-                            actions.push(UiAction::SetLibraryGatheringFilter(filter));
+                            if ui
+                                .selectable_label(
+                                    view.library.gathering_filter == filter,
+                                    self.t(label, view.chinese_script),
+                                )
+                                .clicked()
+                            {
+                                actions.push(UiAction::SetLibraryGatheringFilter(filter));
+                            }
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -832,12 +829,14 @@ impl MapLibraryUi {
                 self.scheme_shelf(ui, view, theme, actions);
                 ui.separator();
                 ui.heading(self.t("查找地图", view.chinese_script));
+                let search_hint = if view.library.server_content_available {
+                    "输入名称、别名、编号、地方、采集物或玩家标注"
+                } else {
+                    "输入地图名称、编号、文件名或玩家标注"
+                };
                 ui.label(secondary_text(
                     theme,
-                    self.t(
-                        "输入名称、别名、编号、地方、采集物或玩家标注",
-                        view.chinese_script,
-                    ),
+                    self.t(search_hint, view.chinese_script),
                 ));
                 ui.add_space(4.0);
                 let hint = self.t("例如：盖雷布伦森林、鐵、神秘商人", view.chinese_script);
@@ -1473,6 +1472,7 @@ impl MapLibraryUi {
                         });
                 }
 
+                if view.library.server_content_available {
                 ui.separator();
                 ui.label(RichText::new(self.t("采集物", view.chinese_script)).strong());
                 if !view.gathering_visible {
@@ -1604,6 +1604,7 @@ impl MapLibraryUi {
                             ui.add_space(2.0);
                         }
                     });
+                }
             });
     }
 

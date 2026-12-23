@@ -12,7 +12,7 @@ pub use annotation::{
 };
 pub use catalog::{
     is_fixed_map_path, is_runtime_map_path, LearnedMap, LearnedMapStore, MapBinding, MapCatalog,
-    MapEntry,
+    MapEntry, BLUECG_PROFILE, MAINLAND_CLASSIC_PROFILE,
 };
 pub use gathering::{
     CoordinatePrecision, GatheringItem, GatheringLibrary, GatheringLocation, GatheringMarker,

@@ -2,6 +2,54 @@ use cg_guide::catalog::{LearnedMapStore, MapCatalog};
 use std::path::Path;
 
 #[test]
+fn mainland_classic_catalog_has_only_classic_identities_and_bindings() {
+    let catalog = MapCatalog::mainland_classic_bundled().unwrap();
+
+    assert_eq!(catalog.profile(), cg_guide::MAINLAND_CLASSIC_PROFILE);
+    assert!(!catalog.entries().is_empty());
+    assert!(catalog
+        .entries()
+        .iter()
+        .all(|entry| entry.id.starts_with("mainland-classic-3000:")));
+    assert!(catalog.entries().iter().all(|entry| {
+        entry
+            .bindings
+            .iter()
+            .all(|binding| binding.profile == cg_guide::MAINLAND_CLASSIC_PROFILE)
+    }));
+    let bank = catalog
+        .entry("mainland-classic-3000:map/0/1121.dat")
+        .unwrap();
+    assert_eq!(bank.name, "银行");
+    assert_eq!(
+        bank.binding_for_profile(cg_guide::MAINLAND_CLASSIC_PROFILE),
+        Some(r"map\0\1121.dat")
+    );
+    for (suffix, name) in [
+        ("100", "芙蕾雅"),
+        ("33000", "米内葛尔岛"),
+        ("43000", "库鲁克斯岛"),
+        ("11013", "国营第24坑道 地下1楼"),
+        ("11501", "国营第24坑道 地下4楼"),
+        ("15001", "莎莲娜海底洞窟 地下2楼"),
+        ("34000", "南恰拉山第1通路（1楼）"),
+        ("34001", "南恰拉山第1通路（2楼）"),
+        ("34013", "海峡通道 地下1楼"),
+        ("46015", "伊利斯矿山 地下1楼"),
+        ("33200", "阿凯鲁法村"),
+        ("46005", "哥拉尔镇"),
+    ] {
+        let id = format!("mainland-classic-3000:map/0/{suffix}.dat");
+        let entry = catalog.entry(&id).unwrap_or_else(|| panic!("missing {id}"));
+        assert_eq!(entry.name, name);
+    }
+    assert!(catalog
+        .search("海贼岛")
+        .iter()
+        .any(|entry| entry.id == "mainland-classic-3000:map/0/15203.dat"));
+}
+
+#[test]
 fn name_search_normalizes_scripts_and_aliases() {
     let catalog = MapCatalog::bundled().unwrap();
     let simplified = catalog.search("法兰城");

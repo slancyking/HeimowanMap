@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "profiles": {
+    "bluecg": {
+      "display_name": "水蓝魔力（BlueCG）",
+      "product_name": "黑魔丸地图助手",
+      "executable_name": "heimowan-map.exe",
+      "cargo_feature": "client-bluecg",
+      "artifact_suffix": "",
+      "output_directory": "bluecg",
+      "target_directory": "clients/bluecg"
+    },
+    "mainland-classic-3000": {
+      "display_name": "大陆怀旧服 3.0.0",
+      "product_name": "黑魔丸怀旧服地图助手",
+      "executable_name": "heimowan-map-classic.exe",
+      "cargo_feature": "client-classic-3000",
+      "artifact_suffix": "-mainland-classic",
+      "output_directory": "mainland-classic-3000",
+      "target_directory": "clients/mainland-classic-3000"
+    }
+  }
+}

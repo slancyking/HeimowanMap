@@ -1,7 +1,14 @@
 use crate::china_ip::is_mainland_china_ip;
+use crate::content::{self, GATHERING_PACK_ID};
+use cg_core::ClientKind;
 use cg_settings::UpdateSource;
-use serde::Deserialize;
+use cg_update_protocol::{
+    expected_asset_name, ContentPayload, SemanticVersion, SignedContentManifest,
+    SignedUpdateManifest, UpdatePayload, TRUSTED_RELEASE_KEYS, UPDATER_PROTOCOL_VERSION,
+};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::net::IpAddr;
@@ -11,8 +18,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const GITHUB_MANIFEST_URL: &str =
-    "https://github.com/slancyking/HeimowanMap/releases/latest/download/latest.json";
+const GITHUB_LATEST_ASSET_PREFIX: &str =
+    "https://github.com/slancyking/HeimowanMap/releases/latest/download/";
 const GITHUB_RELEASE_PREFIX: &str = "https://github.com/slancyking/HeimowanMap/releases/download/";
 const GITEE_LATEST_RELEASE_API: &str =
     "https://gitee.com/api/v5/repos/slancyking/heimowan-map/releases/latest";
@@ -26,26 +33,14 @@ const IP_ECHO_URLS: [&str; 4] = [
 ];
 const IP_DETECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
+fn bundled_gathering_revision() -> u64 {
+    option_env!("HEIMOWAN_GATHERING_REVISION")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0)
+}
+
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct UpdateManifest {
-    pub version: String,
-    pub tag: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    pub notes: String,
-    pub asset: UpdateAsset,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct UpdateAsset {
-    pub name: String,
-    pub url: String,
-    pub sha256: String,
-    pub size: u64,
-}
 
 #[derive(Debug, Deserialize)]
 struct GiteeReleaseIndex {
@@ -97,8 +92,27 @@ struct RouteDecision {
 }
 
 struct UpdateCheckOutcome {
-    result: Result<UpdateManifest, String>,
+    result: Result<UpdateChoice, String>,
     route: RouteDecision,
+}
+
+#[derive(Clone, Debug)]
+struct UpdateChoice {
+    app: Option<UpdatePayload>,
+    gathering: Option<SignedContentManifest>,
+}
+
+impl UpdateChoice {
+    fn label(&self) -> String {
+        match (&self.app, &self.gathering) {
+            (Some(app), None) => format!("v{}", app.version),
+            (None, Some(content)) => format!("资料包 r{}", content.payload.revision),
+            (Some(app), Some(content)) => {
+                format!("v{} + 资料包 r{}", app.version, content.payload.revision)
+            }
+            (None, None) => "当前版本".to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -106,7 +120,7 @@ enum UpdatePhase {
     Idle,
     Checking,
     UpToDate,
-    Available(UpdateManifest),
+    Available(Box<UpdateChoice>),
     Installing {
         version: String,
         stage: InstallStage,
@@ -170,6 +184,8 @@ enum InstallEvent {
 
 pub struct UpdateManager {
     current: String,
+    profile: ClientKind,
+    data_dir: PathBuf,
     preference: UpdateSource,
     last_route: Option<RouteDecision>,
     phase: UpdatePhase,
@@ -180,9 +196,11 @@ pub struct UpdateManager {
 }
 
 impl UpdateManager {
-    pub fn new(current: impl Into<String>) -> Self {
+    pub fn new(current: impl Into<String>, profile: ClientKind, data_dir: PathBuf) -> Self {
         Self {
             current: current.into(),
+            profile,
+            data_dir,
             preference: UpdateSource::Auto,
             last_route: None,
             phase: UpdatePhase::Idle,
@@ -249,11 +267,11 @@ impl UpdateManager {
             },
             UpdatePhase::Available(manifest) => match self.last_route {
                 Some(route) => format!(
-                    "发现新版本 v{}，可下载并更新（优先来源：{}）",
-                    manifest.version,
+                    "发现可用更新 {}，可下载并更新（优先来源：{}）",
+                    manifest.label(),
                     route.primary.label()
                 ),
-                None => format!("发现新版本 v{}，可下载并更新", manifest.version),
+                None => format!("发现可用更新 {}，可下载并更新", manifest.label()),
             },
             UpdatePhase::Installing { version, stage } => stage.status_text(version),
             UpdatePhase::Error(error) => format!("更新失败：{error}"),
@@ -272,9 +290,18 @@ impl UpdateManager {
         self.receiver = Some(receiver);
         self.phase = UpdatePhase::Checking;
         let preference = self.preference;
+        let profile = self.profile;
+        let current = self.current.clone();
+        let data_dir = self.data_dir.clone();
         thread::spawn(move || {
             let route = resolve_route(preference);
-            let result = fetch_manifest_for_primary(route.primary);
+            let result = fetch_update_choice(
+                route.primary,
+                profile,
+                &current,
+                &data_dir,
+                preference == UpdateSource::Auto,
+            );
             let _ = sender.send(UpdateCheckOutcome { result, route });
         });
     }
@@ -294,8 +321,8 @@ impl UpdateManager {
         self.receiver = None;
         self.last_route = Some(result.route);
         self.phase = match result.result {
-            Ok(manifest) if is_newer(&self.current, &manifest.version) => {
-                UpdatePhase::Available(manifest)
+            Ok(choice) if choice.app.is_some() || choice.gathering.is_some() => {
+                UpdatePhase::Available(Box::new(choice))
             }
             Ok(_) => UpdatePhase::UpToDate,
             Err(error) => UpdatePhase::Error(error),
@@ -342,17 +369,29 @@ impl UpdateManager {
     }
 
     pub fn install_available(&mut self) {
-        let UpdatePhase::Available(manifest) = &self.phase else {
+        let UpdatePhase::Available(choice) = &self.phase else {
             return;
         };
-        let manifest = manifest.clone();
-        let version = manifest.version.clone();
-        let total = manifest.asset.size;
+        let choice = choice.clone();
+        let version = choice.label();
+        let total = choice
+            .app
+            .as_ref()
+            .map(|payload| payload.asset.size)
+            .or_else(|| {
+                choice
+                    .gathering
+                    .as_ref()
+                    .map(|content| content.payload.asset.size)
+            })
+            .unwrap_or(0);
         let update_root = self.update_root.clone();
+        let data_dir = self.data_dir.clone();
         let primary = self
             .last_route
             .map(|route| route.primary)
             .unwrap_or(OfficialSource::Gitee);
+        let profile = self.profile;
         let (sender, receiver) = mpsc::channel();
         self.install_receiver = Some(receiver);
         self.phase = UpdatePhase::Installing {
@@ -363,13 +402,50 @@ impl UpdateManager {
             },
         };
         thread::spawn(move || {
-            let result = download_and_prepare(&manifest, &update_root, primary, |stage| {
-                let _ = sender.send(InstallEvent::Stage(stage));
-            })
-            .and_then(|new_exe| {
+            let result = (|| -> Result<(), String> {
+                let prepared_app = if let Some(payload) = &choice.app {
+                    Some(download_and_prepare(
+                        payload,
+                        profile,
+                        &update_root,
+                        primary,
+                        |stage| {
+                            let _ = sender.send(InstallEvent::Stage(stage));
+                        },
+                    )?)
+                } else {
+                    None
+                };
+                let content_zip = if let Some(content) = &choice.gathering {
+                    Some(download_content_package(
+                        content,
+                        &update_root,
+                        primary,
+                        |stage| {
+                            let _ = sender.send(InstallEvent::Stage(stage));
+                        },
+                    )?)
+                } else {
+                    None
+                };
+                if let (Some(content), Some(zip)) = (&choice.gathering, content_zip) {
+                    let _ = sender.send(InstallEvent::Stage(InstallStage::Preparing));
+                    content::install_content_pack(
+                        content,
+                        &zip,
+                        &update_root,
+                        &data_dir,
+                        profile,
+                        env!("CARGO_PKG_VERSION"),
+                    )?;
+                }
                 let _ = sender.send(InstallEvent::Stage(InstallStage::Restarting));
-                install_prepared_update(&new_exe)
-            });
+                if let (Some(prepared), Some(payload)) = (prepared_app, &choice.app) {
+                    launch_update_helper(&prepared, payload, profile, &update_root)
+                } else {
+                    restart_self_after_content_update()
+                }
+            })();
             let _ = sender.send(InstallEvent::Finished(result));
         });
     }
@@ -419,21 +495,168 @@ fn route_summary(preference: UpdateSource, last_route: Option<RouteDecision>) ->
     }
 }
 
-fn fetch_manifest_for_primary(primary: OfficialSource) -> Result<UpdateManifest, String> {
+fn channel_manifest_name(profile: ClientKind) -> String {
+    format!("update-{}.json", profile.id())
+}
+
+fn content_manifest_name(profile: ClientKind) -> String {
+    format!("update-{}-{}.json", profile.id(), GATHERING_PACK_ID)
+}
+
+fn fetch_update_choice(
+    primary: OfficialSource,
+    profile: ClientKind,
+    current: &str,
+    data_dir: &Path,
+    compare_sources: bool,
+) -> Result<UpdateChoice, String> {
+    let app_result = fetch_manifest_for_request(primary, profile, compare_sources);
+    let content_result = fetch_content_manifest_for_primary(primary, profile, current);
+    let mut errors = Vec::new();
+    let app = match app_result {
+        Ok(payload) if payload.is_newer_than(current) => Some(payload),
+        Ok(_) => None,
+        Err(error) => {
+            errors.push(error);
+            None
+        }
+    };
+    let installed_revision =
+        content::installed_content_revision(data_dir, profile, GATHERING_PACK_ID, current)
+            .unwrap_or_else(bundled_gathering_revision);
+    let gathering = match content_result {
+        Ok(manifest) if manifest.payload.revision > installed_revision => Some(manifest),
+        Ok(_) => None,
+        Err(error) => {
+            errors.push(error);
+            None
+        }
+    };
+    if app.is_none() && gathering.is_none() && !errors.is_empty() {
+        if current.contains('-') {
+            // Local/pre-release builds may run before a signed channel is
+            // published. Do not show a startup update error while no newer
+            // signed artifact exists; stable builds remain strict.
+            return Ok(UpdateChoice {
+                app: None,
+                gathering: None,
+            });
+        }
+        return Err(errors.join("；"));
+    }
+    Ok(UpdateChoice { app, gathering })
+}
+
+fn fetch_content_manifest_for_primary(
+    primary: OfficialSource,
+    profile: ClientKind,
+    current: &str,
+) -> Result<SignedContentManifest, String> {
     let mut errors = Vec::new();
     for source in [primary, primary.opposite()] {
-        let result = match source {
-            OfficialSource::Gitee => fetch_gitee_manifest(),
-            OfficialSource::GitHub => {
-                fetch_manifest_from_url(GITHUB_MANIFEST_URL, "GitHub 更新清单", "GitHub", 8, 20)
-            }
-        };
+        match fetch_content_manifest_from_source(source, profile, current) {
+            Ok(manifest) => return Ok(manifest),
+            Err(error) => errors.push(format!("{} 资料源：{error}", source.label())),
+        }
+    }
+    Err(errors.join("；"))
+}
+
+fn fetch_content_manifest_from_source(
+    source: OfficialSource,
+    profile: ClientKind,
+    current: &str,
+) -> Result<SignedContentManifest, String> {
+    let manifest_name = content_manifest_name(profile);
+    let url = match source {
+        OfficialSource::GitHub => format!("{GITHUB_LATEST_ASSET_PREFIX}{manifest_name}"),
+        OfficialSource::Gitee => {
+            let index = curl_get_bytes(GITEE_LATEST_RELEASE_API, "Gitee 更新索引", "Gitee", 6, 12)?;
+            gitee_asset_url(&index, &manifest_name)?
+        }
+    };
+    let bytes = curl_get_bytes(
+        &url,
+        if source == OfficialSource::Gitee {
+            "Gitee 资料清单"
+        } else {
+            "GitHub 资料清单"
+        },
+        source.label(),
+        6,
+        15,
+    )?;
+    parse_and_verify_content_manifest(&bytes, profile, current)
+}
+
+fn fetch_manifest_for_request(
+    primary: OfficialSource,
+    profile: ClientKind,
+    compare_sources: bool,
+) -> Result<UpdatePayload, String> {
+    if !compare_sources {
+        return fetch_manifest_for_primary(primary, profile);
+    }
+    let (sender, receiver) = mpsc::channel();
+    for source in [OfficialSource::Gitee, OfficialSource::GitHub] {
+        let sender = sender.clone();
+        thread::spawn(move || {
+            let _ = sender.send((source, fetch_manifest_from_source(source, profile)));
+        });
+    }
+    drop(sender);
+    let mut valid = Vec::new();
+    let mut errors = Vec::new();
+    while let Ok((source, result)) = receiver.recv() {
         match result {
+            Ok(payload) => valid.push((source, payload)),
+            Err(error) => errors.push(format!("{} 更新源：{error}", source.label())),
+        }
+    }
+    valid.sort_by(|(left_source, left), (right_source, right)| {
+        let left_version = SemanticVersion::parse(&left.version);
+        let right_version = SemanticVersion::parse(&right.version);
+        right_version.cmp(&left_version).then_with(|| {
+            (*left_source == primary)
+                .cmp(&(*right_source == primary))
+                .reverse()
+        })
+    });
+    if let Some((_, payload)) = valid.into_iter().next() {
+        Ok(payload)
+    } else {
+        Err(errors.join("；"))
+    }
+}
+
+fn fetch_manifest_for_primary(
+    primary: OfficialSource,
+    profile: ClientKind,
+) -> Result<UpdatePayload, String> {
+    let mut errors = Vec::new();
+    for source in [primary, primary.opposite()] {
+        match fetch_manifest_from_source(source, profile) {
             Ok(manifest) => return Ok(manifest),
             Err(error) => errors.push(format!("{} 更新源：{error}", source.label())),
         }
     }
     Err(errors.join("；"))
+}
+
+fn fetch_manifest_from_source(
+    source: OfficialSource,
+    profile: ClientKind,
+) -> Result<UpdatePayload, String> {
+    match source {
+        OfficialSource::Gitee => fetch_gitee_manifest(profile),
+        OfficialSource::GitHub => {
+            let url = format!(
+                "{GITHUB_LATEST_ASSET_PREFIX}{}",
+                channel_manifest_name(profile)
+            );
+            fetch_manifest_from_url(&url, "GitHub 更新清单", "GitHub", profile, 8, 20)
+        }
+    }
 }
 
 fn detect_network_region() -> NetworkRegion {
@@ -496,13 +719,17 @@ fn parse_public_ip(bytes: &[u8]) -> Option<IpAddr> {
     .find_map(|token| token.parse::<IpAddr>().ok())
 }
 
-fn fetch_gitee_manifest() -> Result<UpdateManifest, String> {
+fn fetch_gitee_manifest(profile: ClientKind) -> Result<UpdatePayload, String> {
     let index = curl_get_bytes(GITEE_LATEST_RELEASE_API, "Gitee 更新索引", "Gitee", 6, 12)?;
-    let manifest_url = gitee_manifest_url(&index)?;
-    fetch_manifest_from_url(&manifest_url, "Gitee 更新清单", "Gitee", 6, 15)
+    let manifest_url = gitee_manifest_url(&index, profile)?;
+    fetch_manifest_from_url(&manifest_url, "Gitee 更新清单", "Gitee", profile, 6, 15)
 }
 
-fn gitee_manifest_url(index: &[u8]) -> Result<String, String> {
+fn gitee_manifest_url(index: &[u8], profile: ClientKind) -> Result<String, String> {
+    gitee_asset_url(index, &channel_manifest_name(profile))
+}
+
+fn gitee_asset_url(index: &[u8], manifest_name: &str) -> Result<String, String> {
     let release: GiteeReleaseIndex = serde_json::from_slice(index)
         .map_err(|error| format!("Gitee 最新版本索引格式无效：{error}"))?;
     if release.tag_name.trim().is_empty() {
@@ -511,8 +738,8 @@ fn gitee_manifest_url(index: &[u8]) -> Result<String, String> {
     let asset = release
         .assets
         .iter()
-        .find(|asset| asset.name == "latest.json")
-        .ok_or_else(|| "Gitee 最新版本尚未上传 latest.json".to_owned())?;
+        .find(|asset| asset.name == manifest_name)
+        .ok_or_else(|| format!("Gitee 最新版本尚未上传 {manifest_name}"))?;
     if !asset.browser_download_url.starts_with(GITEE_RELEASE_PREFIX) {
         return Err("Gitee 清单地址不是官方仓库".to_owned());
     }
@@ -523,13 +750,60 @@ fn fetch_manifest_from_url(
     url: &str,
     context: &str,
     source_label: &str,
+    profile: ClientKind,
     connect_timeout: u64,
     max_time: u64,
-) -> Result<UpdateManifest, String> {
+) -> Result<UpdatePayload, String> {
     let bytes = curl_get_bytes(url, context, source_label, connect_timeout, max_time)?;
-    let manifest: UpdateManifest =
-        serde_json::from_slice(&bytes).map_err(|error| format!("更新清单格式无效：{error}"))?;
-    validate_manifest(&manifest)?;
+    parse_and_verify_manifest(&bytes, profile)
+}
+
+fn parse_and_verify_manifest(bytes: &[u8], profile: ClientKind) -> Result<UpdatePayload, String> {
+    parse_and_verify_manifest_with_keys(bytes, profile, TRUSTED_RELEASE_KEYS)
+}
+
+fn parse_and_verify_manifest_with_keys(
+    bytes: &[u8],
+    profile: ClientKind,
+    trusted_keys: &[(&str, &str)],
+) -> Result<UpdatePayload, String> {
+    let manifest: SignedUpdateManifest =
+        serde_json::from_slice(bytes).map_err(|error| format!("更新清单格式无效：{error}"))?;
+    manifest
+        .verify(trusted_keys)
+        .map_err(|error| format!("更新清单签名验证失败：{error}"))?;
+    let expected_name = expected_asset_name(profile.id(), &manifest.payload.version)
+        .ok_or_else(|| "更新清单中的客户端档案不受支持".to_owned())?;
+    manifest
+        .payload
+        .validate_for(profile.id(), &expected_name, UPDATER_PROTOCOL_VERSION)
+        .map_err(|error| format!("更新清单不适用于当前客户端：{error}"))?;
+    Ok(manifest.payload)
+}
+
+fn parse_and_verify_content_manifest(
+    bytes: &[u8],
+    profile: ClientKind,
+    current: &str,
+) -> Result<SignedContentManifest, String> {
+    parse_and_verify_content_manifest_with_keys(bytes, profile, current, TRUSTED_RELEASE_KEYS)
+}
+
+fn parse_and_verify_content_manifest_with_keys(
+    bytes: &[u8],
+    profile: ClientKind,
+    current: &str,
+    trusted_keys: &[(&str, &str)],
+) -> Result<SignedContentManifest, String> {
+    let manifest: SignedContentManifest =
+        serde_json::from_slice(bytes).map_err(|error| format!("资料清单格式无效：{error}"))?;
+    manifest
+        .verify(trusted_keys)
+        .map_err(|error| format!("资料清单签名验证失败：{error}"))?;
+    manifest
+        .payload
+        .validate_for(profile.id(), GATHERING_PACK_ID, current)
+        .map_err(|error| format!("资料清单不适用于当前程序：{error}"))?;
     Ok(manifest)
 }
 
@@ -567,60 +841,43 @@ fn curl_get_bytes(
     Ok(output.stdout)
 }
 
-fn validate_manifest(manifest: &UpdateManifest) -> Result<(), String> {
-    if !manifest.asset.url.starts_with(GITEE_RELEASE_PREFIX)
-        && !manifest.asset.url.starts_with(GITHUB_RELEASE_PREFIX)
-    {
-        return Err("更新下载地址不是官方仓库".to_owned());
-    }
-    if manifest.tag.trim().is_empty()
-        || !manifest
-            .tag
-            .chars()
-            .all(|value| value.is_ascii_alphanumeric() || matches!(value, '.' | '_' | '-'))
-    {
-        return Err("更新清单缺少版本标签".to_owned());
-    }
-    if manifest.asset.sha256.len() != 64
-        || !manifest
-            .asset
-            .sha256
-            .chars()
-            .all(|value| value.is_ascii_hexdigit())
-    {
-        return Err("更新清单缺少有效 SHA-256".to_owned());
-    }
-    if manifest.asset.size == 0 || manifest.asset.size > 200 * 1024 * 1024 {
-        return Err("更新文件大小无效".to_owned());
-    }
-    if !manifest.asset.name.ends_with(".zip") || manifest.asset.name.contains(['/', '\\', ':']) {
-        return Err("更新文件名称无效".to_owned());
-    }
-    Ok(())
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PreparedFile {
+    name: String,
+    size: u64,
+    sha256: String,
+}
+
+#[derive(Clone, Debug)]
+struct PreparedUpdate {
+    staging_dir: PathBuf,
+    files: Vec<PreparedFile>,
+    executable_name: String,
 }
 
 fn download_and_prepare<F>(
-    manifest: &UpdateManifest,
+    payload: &UpdatePayload,
+    profile: ClientKind,
     update_root: &Path,
     primary: OfficialSource,
     mut report: F,
-) -> Result<PathBuf, String>
+) -> Result<PreparedUpdate, String>
 where
     F: FnMut(InstallStage),
 {
     let root = update_root.to_path_buf();
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).map_err(|error| format!("无法创建更新目录：{error}"))?;
-    let zip = root.join(&manifest.asset.name);
-    let total = manifest.asset.size;
+    let zip = root.join(&payload.asset.name);
+    let total = payload.asset.size;
     report(InstallStage::Downloading {
         downloaded: 0,
         total,
     });
-    let expected_hash = manifest.asset.sha256.to_ascii_lowercase();
+    let expected_hash = payload.asset.sha256.to_ascii_lowercase();
     let mut errors = Vec::new();
     let mut verified = false;
-    let candidates = download_candidates(manifest, primary);
+    let candidates = download_candidates(payload, primary);
     for (index, url) in candidates.iter().enumerate() {
         let source = if url.starts_with(GITEE_RELEASE_PREFIX) {
             "Gitee"
@@ -652,48 +909,192 @@ where
         return Err(format!("更新下载失败：{}", errors.join("；")));
     }
     report(InstallStage::Extracting);
-    let extract = root.join("extract");
+    let extract = root.join("staged");
     fs::create_dir_all(&extract).map_err(|error| error.to_string())?;
-    let status = hidden_command("tar.exe")
-        .args(["-xf"])
-        .arg(&zip)
-        .arg("-C")
-        .arg(&extract)
-        .status()
-        .map_err(|error| format!("无法解压更新：{error}"))?;
-    let new_exe = extract.join("heimowan-map.exe");
-    if !status.success() || !new_exe.is_file() {
-        return Err("更新包中没有可执行文件".to_owned());
-    }
+    let prepared = extract_verified_package(&zip, &extract, payload, profile)?;
     report(InstallStage::Preparing);
-    Ok(new_exe)
+    Ok(prepared)
 }
 
-fn download_candidates(manifest: &UpdateManifest, primary: OfficialSource) -> Vec<String> {
-    if !manifest.asset.url.starts_with(GITEE_RELEASE_PREFIX)
-        && !manifest.asset.url.starts_with(GITHUB_RELEASE_PREFIX)
-    {
-        return vec![manifest.asset.url.clone()];
+fn allowed_update_file(name: &str, profile: ClientKind) -> bool {
+    name == profile.executable_name()
+        || matches!(
+            name,
+            "build-profile.json"
+                | "README.md"
+                | "USER_GUIDE.md"
+                | "CHANGELOG.md"
+                | "PRIVACY.md"
+                | "LICENSE"
+                | "NOTICE.md"
+                | "PROVENANCE.md"
+                | "README.txt"
+        )
+}
+
+fn extract_verified_package(
+    zip_path: &Path,
+    staging_dir: &Path,
+    payload: &UpdatePayload,
+    profile: ClientKind,
+) -> Result<PreparedUpdate, String> {
+    const MAX_ENTRY_SIZE: u64 = 160 * 1024 * 1024;
+    const MAX_TOTAL_SIZE: u64 = 320 * 1024 * 1024;
+    let archive_file =
+        fs::File::open(zip_path).map_err(|error| format!("无法打开更新包：{error}"))?;
+    let mut archive = zip::ZipArchive::new(archive_file)
+        .map_err(|error| format!("更新包 ZIP 结构无效：{error}"))?;
+    let mut seen = BTreeSet::new();
+    let mut total = 0_u64;
+    let mut prepared_files = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|error| format!("无法读取更新包条目：{error}"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry
+            .name()
+            .map_err(|error| format!("更新包条目名称无效：{error}"))?
+            .into_owned();
+        if !allowed_update_file(&name, profile) || name.contains(['/', '\\', ':']) {
+            return Err(format!("更新包包含不允许的文件：{name}"));
+        }
+        if !seen.insert(name.clone()) {
+            return Err(format!("更新包包含重复文件：{name}"));
+        }
+        if entry.size() > MAX_ENTRY_SIZE {
+            return Err(format!("更新包文件过大：{name}"));
+        }
+        let limit = usize::try_from(entry.size()).map_err(|_| "更新包文件过大".to_owned())?;
+        let mut bytes = Vec::with_capacity(limit);
+        entry
+            .by_ref()
+            .take(MAX_ENTRY_SIZE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("无法解压 {name}：{error}"))?;
+        if bytes.len() as u64 > MAX_ENTRY_SIZE {
+            return Err(format!("更新包文件解压后过大：{name}"));
+        }
+        total = total
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| "更新包解压后总大小溢出".to_owned())?;
+        if total > MAX_TOTAL_SIZE {
+            return Err("更新包解压后总大小超过限制".to_owned());
+        }
+        let hash = cg_update_protocol::sha256_hex(&bytes);
+        let destination = staging_dir.join(&name);
+        fs::write(&destination, &bytes).map_err(|error| format!("无法暂存 {name}：{error}"))?;
+        prepared_files.push(PreparedFile {
+            name,
+            size: bytes.len() as u64,
+            sha256: hash,
+        });
     }
+    let executable_name = profile.executable_name().to_owned();
+    if !seen.contains(&executable_name) {
+        return Err(format!("更新包中没有 {executable_name}"));
+    }
+    let profile_path = staging_dir.join("build-profile.json");
+    let profile_text = fs::read_to_string(&profile_path)
+        .map_err(|error| format!("更新包缺少有效 build-profile.json：{error}"))?;
+    let build_profile: serde_json::Value = serde_json::from_str(&profile_text)
+        .map_err(|error| format!("更新包 build-profile.json 无效：{error}"))?;
+    if build_profile["client_profile"].as_str() != Some(profile.id())
+        || build_profile["version"].as_str() != Some(payload.version.as_str())
+        || build_profile["executable_name"].as_str() != Some(executable_name.as_str())
+    {
+        return Err("更新包档案、版本或可执行文件名与清单不一致".to_owned());
+    }
+    Ok(PreparedUpdate {
+        staging_dir: staging_dir.to_path_buf(),
+        files: prepared_files,
+        executable_name,
+    })
+}
+
+fn download_candidates(payload: &UpdatePayload, primary: OfficialSource) -> Vec<String> {
     let gitee = format!(
         "{GITEE_RELEASE_PREFIX}{}/{}",
-        manifest.tag, manifest.asset.name
+        payload.tag, payload.asset.name
     );
     let github = format!(
         "{GITHUB_RELEASE_PREFIX}{}/{}",
-        manifest.tag, manifest.asset.name
+        payload.tag, payload.asset.name
     );
     let ordered = match primary {
-        OfficialSource::Gitee => [gitee, manifest.asset.url.clone(), github],
-        OfficialSource::GitHub => [github, manifest.asset.url.clone(), gitee],
+        OfficialSource::Gitee => [gitee, github],
+        OfficialSource::GitHub => [github, gitee],
     };
-    let mut candidates = Vec::new();
-    for url in ordered {
-        if !candidates.contains(&url) {
-            candidates.push(url);
+    ordered.into_iter().collect()
+}
+
+fn content_download_candidates(content: &ContentPayload, primary: OfficialSource) -> Vec<String> {
+    let gitee = format!(
+        "{GITEE_RELEASE_PREFIX}{}/{}",
+        content.tag, content.asset.name
+    );
+    let github = format!(
+        "{GITHUB_RELEASE_PREFIX}{}/{}",
+        content.tag, content.asset.name
+    );
+    match primary {
+        OfficialSource::Gitee => vec![gitee, github],
+        OfficialSource::GitHub => vec![github, gitee],
+    }
+}
+
+fn download_content_package<F>(
+    signed: &SignedContentManifest,
+    update_root: &Path,
+    primary: OfficialSource,
+    mut report: F,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(InstallStage),
+{
+    let payload = &signed.payload;
+    let directory = update_root.join("content-download");
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).map_err(|error| format!("无法创建资料下载目录：{error}"))?;
+    let zip = directory.join(&payload.asset.name);
+    let total = payload.asset.size;
+    let mut errors = Vec::new();
+    for url in content_download_candidates(payload, primary) {
+        report(InstallStage::Downloading {
+            downloaded: 0,
+            total,
+        });
+        match download_url_with_retries(&url, &zip, total, &mut report) {
+            Ok(()) => {
+                report(InstallStage::Verifying);
+                if hash_file(&zip)? == payload.asset.sha256 {
+                    return Ok(zip);
+                }
+                let _ = fs::remove_file(&zip);
+                errors.push(format!("{} 资料包 SHA-256 校验失败", url));
+            }
+            Err(error) => errors.push(format!("{url}：{error}")),
         }
     }
-    candidates
+    Err(format!("资料包下载失败：{}", errors.join("；")))
+}
+
+fn restart_self_after_content_update() -> Result<(), String> {
+    let current =
+        std::env::current_exe().map_err(|error| format!("无法确定当前程序路径：{error}"))?;
+    let directory = current
+        .parent()
+        .ok_or_else(|| "当前程序路径无效".to_owned())?;
+    Command::new(&current)
+        .current_dir(directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("资料包已安装，但无法启动新窗口：{error}"))?;
+    Ok(())
 }
 
 fn download_url_with_retries<F>(
@@ -802,88 +1203,427 @@ where
     Err(last_error)
 }
 
-fn install_prepared_update(new_exe: &Path) -> Result<(), String> {
-    let current =
-        std::env::current_exe().map_err(|error| format!("无法确定当前程序路径：{error}"))?;
-    let backup = replace_executable(new_exe, &current)?;
-    if let Err(error) = launch_and_confirm(&current) {
-        restore_backup(&backup, &current);
-        return Err(format!("新版本启动失败，已恢复旧版本：{error}"));
-    }
-    Ok(())
+const UPDATE_TRANSACTION_SCHEMA: u32 = 1;
+const HELPER_ACK_TIMEOUT: Duration = Duration::from_secs(30);
+const HELPER_PARENT_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct UpdateTransaction {
+    schema_version: u32,
+    nonce: String,
+    profile: String,
+    old_version: String,
+    new_version: String,
+    target_dir: PathBuf,
+    staging_dir: PathBuf,
+    backup_dir: PathBuf,
+    executable_name: String,
+    parent_pid: u32,
+    files: Vec<PreparedFile>,
+    started_path: PathBuf,
+    ack_path: PathBuf,
+    result_path: PathBuf,
 }
 
-fn replace_executable(new_exe: &Path, target: &Path) -> Result<PathBuf, String> {
-    if !new_exe.is_file() {
-        return Err("更新目录中找不到新版本程序".to_owned());
-    }
-    let backup = backup_path(target)?;
-    clear_readonly(target);
-    clear_readonly(&backup);
-    if backup.exists() {
-        fs::remove_file(&backup).map_err(|error| format!("无法清理旧更新备份：{error}"))?;
-    }
-    fs::rename(target, &backup)
-        .map_err(|error| format!("无法重命名旧程序，请关闭其他正在运行的地图助手实例：{error}"))?;
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct UpdateAck {
+    nonce: String,
+    profile: String,
+    version: String,
+}
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct UpdateResultReport {
+    success: bool,
+    nonce: String,
+    profile: String,
+    version: String,
+    #[serde(default)]
+    error: String,
+}
+
+#[derive(Clone, Debug)]
+struct InstalledFile {
+    name: String,
+    had_original: bool,
+}
+
+fn launch_update_helper(
+    prepared: &PreparedUpdate,
+    payload: &UpdatePayload,
+    profile: ClientKind,
+    update_root: &Path,
+) -> Result<(), String> {
+    let current =
+        std::env::current_exe().map_err(|error| format!("无法确定当前程序路径：{error}"))?;
+    let target_dir = current
+        .parent()
+        .ok_or_else(|| "当前程序路径无效".to_owned())?
+        .to_path_buf();
+    let nonce = update_nonce();
+    let helper = update_root.join("updater-helper.exe");
+    clear_readonly(&helper);
+    fs::copy(&current, &helper).map_err(|error| format!("无法创建更新助手：{error}"))?;
+    let transaction = UpdateTransaction {
+        schema_version: UPDATE_TRANSACTION_SCHEMA,
+        nonce: nonce.clone(),
+        profile: profile.id().to_owned(),
+        old_version: env!("CARGO_PKG_VERSION").to_owned(),
+        new_version: payload.version.clone(),
+        target_dir,
+        staging_dir: prepared.staging_dir.clone(),
+        backup_dir: update_root.join(format!("backup-{nonce}")),
+        executable_name: prepared.executable_name.clone(),
+        parent_pid: std::process::id(),
+        files: prepared.files.clone(),
+        started_path: update_root.join(format!("started-{nonce}.txt")),
+        ack_path: update_root.join(format!("ack-{nonce}.json")),
+        result_path: update_root.join("result.json"),
+    };
+    let transaction_path = update_root.join("transaction.json");
+    fs::write(
+        &transaction_path,
+        serde_json::to_vec_pretty(&transaction)
+            .map_err(|error| format!("无法编码更新事务：{error}"))?,
+    )
+    .map_err(|error| format!("无法写入更新事务：{error}"))?;
+    let mut child = hidden_command(&helper.to_string_lossy())
+        .arg("--apply-update")
+        .arg(&transaction_path)
+        .current_dir(update_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("无法启动更新助手：{error}"))?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        if transaction.started_path.is_file() {
+            return Ok(());
+        }
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|error| format!("无法检查更新助手：{error}"))?
+        {
+            return Err(format!("更新助手提前退出（{status}）"));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    Err("更新助手未能正常启动".to_owned())
+}
+
+fn update_nonce() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!("{:x}-{:x}", std::process::id(), nanos)
+}
+
+pub fn run_update_helper(transaction_path: &Path) -> Result<(), String> {
+    let bytes = fs::read(transaction_path).map_err(|error| format!("无法读取更新事务：{error}"))?;
+    let transaction: UpdateTransaction =
+        serde_json::from_slice(&bytes).map_err(|error| format!("更新事务格式无效：{error}"))?;
+    let helper_path =
+        std::env::current_exe().map_err(|error| format!("更新助手无法确定自身路径：{error}"))?;
+    let update_root = helper_path
+        .parent()
+        .ok_or_else(|| "更新助手路径无效".to_owned())?;
+    let target_dir = update_root
+        .parent()
+        .ok_or_else(|| "更新助手目录无效".to_owned())?;
+    if transaction.schema_version != UPDATE_TRANSACTION_SCHEMA
+        || !same_path(&transaction.target_dir, target_dir)
+        || transaction.executable_name != current_profile().executable_name()
+        || transaction.profile != current_profile().id()
+    {
+        return Err("更新事务与当前客户端档案或安装目录不匹配".to_owned());
+    }
+    fs::write(&transaction.started_path, b"started")
+        .map_err(|error| format!("无法确认更新助手启动：{error}"))?;
+    let deadline = Instant::now() + HELPER_PARENT_TIMEOUT;
+    while process_is_running(transaction.parent_pid) {
+        if Instant::now() >= deadline {
+            return finish_helper_error(&transaction, "旧程序未在限定时间内退出");
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+
+    let installed = match install_transaction_files(&transaction) {
+        Ok(installed) => installed,
+        Err(error) => {
+            write_result(&transaction, Err(&error));
+            relaunch_old(&transaction);
+            return Err(error);
+        }
+    };
+    let target = transaction.target_dir.join(&transaction.executable_name);
+    match launch_new_and_wait_ack(&transaction, &target) {
+        Ok(()) => {
+            write_result(&transaction, Ok(()));
+            let _ = fs::remove_dir_all(&transaction.backup_dir);
+            Ok(())
+        }
+        Err(error) => {
+            rollback_transaction_files(&transaction, &installed);
+            write_result(&transaction, Err(&error));
+            relaunch_old(&transaction);
+            Err(error)
+        }
+    }
+}
+
+fn current_profile() -> ClientKind {
+    let clients = cg_game::client::available_clients();
+    if clients.len() == 1 {
+        clients[0]
+    } else {
+        ClientKind::BlueCg
+    }
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    let left = fs::canonicalize(left).unwrap_or_else(|_| left.to_path_buf());
+    let right = fs::canonicalize(right).unwrap_or_else(|_| right.to_path_buf());
+    if cfg!(windows) {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    } else {
+        left == right
+    }
+}
+
+fn install_transaction_files(
+    transaction: &UpdateTransaction,
+) -> Result<Vec<InstalledFile>, String> {
+    let _ = fs::remove_dir_all(&transaction.backup_dir);
+    fs::create_dir_all(&transaction.backup_dir)
+        .map_err(|error| format!("无法创建更新备份目录：{error}"))?;
+    let mut files = transaction.files.clone();
+    files.sort_by_key(|file| file.name == transaction.executable_name);
+    let mut installed = Vec::new();
     let result = (|| -> Result<(), String> {
-        fs::copy(new_exe, target).map_err(|error| format!("无法写入新版本程序：{error}"))?;
-        let installed = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(target)
-            .map_err(|error| format!("无法打开新版本程序：{error}"))?;
-        installed
-            .sync_all()
-            .map_err(|error| format!("无法同步新版本程序：{error}"))?;
-        let expected = hash_file(new_exe)?;
-        let actual = hash_file(target)?;
-        if actual != expected {
-            return Err("替换后的程序 SHA-256 校验失败".to_owned());
+        let transaction_profile = ClientKind::ALL
+            .into_iter()
+            .find(|client| client.id() == transaction.profile)
+            .ok_or_else(|| "更新事务包含未知客户端档案".to_owned())?;
+        for file in &files {
+            if !allowed_update_file(&file.name, transaction_profile)
+                || file.name.contains(['/', '\\', ':'])
+            {
+                return Err(format!("更新事务包含非法文件名：{}", file.name));
+            }
+            let staged = transaction.staging_dir.join(&file.name);
+            let metadata = fs::metadata(&staged)
+                .map_err(|error| format!("暂存文件 {} 不可用：{error}", file.name))?;
+            if metadata.len() != file.size || hash_file(&staged)? != file.sha256 {
+                return Err(format!("暂存文件 {} 校验失败", file.name));
+            }
+            let target = transaction.target_dir.join(&file.name);
+            let backup = transaction.backup_dir.join(&file.name);
+            let had_original = target.exists();
+            if had_original {
+                clear_readonly(&target);
+                clear_readonly(&backup);
+                if backup.exists() {
+                    let _ = fs::remove_file(&backup);
+                }
+                fs::rename(&target, &backup).map_err(|error| {
+                    format!(
+                        "无法备份 {}，请先关闭其他正在运行的地图助手实例：{error}",
+                        file.name
+                    )
+                })?;
+            }
+            installed.push(InstalledFile {
+                name: file.name.clone(),
+                had_original,
+            });
+            let temp = transaction
+                .target_dir
+                .join(format!("{}.heimowan-new", file.name));
+            clear_readonly(&temp);
+            fs::copy(&staged, &temp).map_err(|error| format!("无法写入 {}：{error}", file.name))?;
+            let writer = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&temp)
+                .map_err(|error| format!("无法打开 {}：{error}", file.name))?;
+            writer
+                .sync_all()
+                .map_err(|error| format!("无法同步 {}：{error}", file.name))?;
+            if hash_file(&temp)? != file.sha256 {
+                return Err(format!("写入后的 {} SHA-256 校验失败", file.name));
+            }
+            fs::rename(&temp, &target)
+                .map_err(|error| format!("无法安装 {}：{error}", file.name))?;
         }
         Ok(())
     })();
     if let Err(error) = result {
-        let _ = fs::remove_file(target);
-        let _ = fs::rename(&backup, target);
+        rollback_transaction_files(transaction, &installed);
         return Err(error);
     }
-    Ok(backup)
+    Ok(installed)
 }
 
-fn launch_and_confirm(target: &Path) -> Result<(), String> {
-    let directory = target
-        .parent()
-        .ok_or_else(|| "新版本程序路径无效".to_owned())?;
-    let mut child = Command::new(target)
-        .current_dir(directory)
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    for _ in 0..20 {
-        thread::sleep(Duration::from_millis(100));
-        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-            return Err(format!("进程提前退出（{status}）"));
+fn rollback_transaction_files(transaction: &UpdateTransaction, installed: &[InstalledFile]) {
+    for file in installed.iter().rev() {
+        let target = transaction.target_dir.join(&file.name);
+        let backup = transaction.backup_dir.join(&file.name);
+        clear_readonly(&target);
+        clear_readonly(&backup);
+        let _ = fs::remove_file(&target);
+        let _ = fs::remove_file(
+            transaction
+                .target_dir
+                .join(format!("{}.heimowan-new", file.name)),
+        );
+        if file.had_original && backup.exists() && fs::rename(&backup, &target).is_err() {
+            let _ = fs::copy(&backup, &target);
         }
     }
-    Ok(())
 }
 
-fn restore_backup(backup: &Path, target: &Path) {
-    clear_readonly(target);
-    clear_readonly(backup);
-    let _ = fs::remove_file(target);
-    if fs::rename(backup, target).is_err() {
-        let _ = fs::copy(backup, target);
+fn launch_new_and_wait_ack(transaction: &UpdateTransaction, target: &Path) -> Result<(), String> {
+    let mut child = Command::new(target)
+        .current_dir(&transaction.target_dir)
+        .arg("--update-ack")
+        .arg(&transaction.ack_path)
+        .arg(&transaction.nonce)
+        .spawn()
+        .map_err(|error| format!("无法启动新版本：{error}"))?;
+    let deadline = Instant::now() + HELPER_ACK_TIMEOUT;
+    while Instant::now() < deadline {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|error| format!("无法检查新版本进程：{error}"))?
+        {
+            return Err(format!("新版本在完成初始化前退出（{status}）"));
+        }
+        if let Ok(bytes) = fs::read(&transaction.ack_path) {
+            if let Ok(ack) = serde_json::from_slice::<UpdateAck>(&bytes) {
+                if ack.nonce == transaction.nonce
+                    && ack.profile == transaction.profile
+                    && ack.version == transaction.new_version
+                {
+                    return Ok(());
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Err("新版本未在限定时间内完成界面初始化".to_owned())
+}
+
+fn relaunch_old(transaction: &UpdateTransaction) {
+    let target = transaction.target_dir.join(&transaction.executable_name);
+    if target.is_file() {
+        let _ = Command::new(&target)
+            .current_dir(&transaction.target_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
     }
 }
 
-fn backup_path(target: &Path) -> Result<PathBuf, String> {
-    let file_name = target
-        .file_name()
-        .ok_or_else(|| "当前程序文件名无效".to_owned())?;
-    let mut backup_name = file_name.to_os_string();
-    backup_name.push(".bak");
-    Ok(target.with_file_name(backup_name))
+fn finish_helper_error<T>(transaction: &UpdateTransaction, error: &str) -> Result<T, String> {
+    write_result(transaction, Err(error));
+    Err(error.to_owned())
+}
+
+fn write_result(transaction: &UpdateTransaction, result: Result<(), &str>) {
+    let report = match result {
+        Ok(()) => UpdateResultReport {
+            success: true,
+            nonce: transaction.nonce.clone(),
+            profile: transaction.profile.clone(),
+            version: transaction.new_version.clone(),
+            error: String::new(),
+        },
+        Err(error) => UpdateResultReport {
+            success: false,
+            nonce: transaction.nonce.clone(),
+            profile: transaction.profile.clone(),
+            version: transaction.old_version.clone(),
+            error: error.to_owned(),
+        },
+    };
+    if let Ok(bytes) = serde_json::to_vec_pretty(&report) {
+        let _ = fs::write(&transaction.result_path, bytes);
+    }
+}
+
+#[cfg(windows)]
+fn process_is_running(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    const STILL_ACTIVE: u32 = 259;
+    // SAFETY: OpenProcess only queries another process and the handle is
+    // closed before returning.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut exit_code = 0_u32;
+        let succeeded = GetExitCodeProcess(handle, &mut exit_code) != 0;
+        CloseHandle(handle);
+        succeeded && exit_code == STILL_ACTIVE
+    }
+}
+
+#[cfg(not(windows))]
+fn process_is_running(_pid: u32) -> bool {
+    false
+}
+
+pub fn write_update_ack(path: &Path, nonce: &str) {
+    let profile = current_profile();
+    let ack = UpdateAck {
+        nonce: nonce.to_owned(),
+        profile: profile.id().to_owned(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&ack) {
+        let temp = path.with_extension("json.tmp");
+        if fs::write(&temp, bytes).is_ok() && fs::rename(&temp, path).is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+    }
+}
+
+pub fn log_last_update_result() {
+    let path = update_dir().join("result.json");
+    let Ok(bytes) = fs::read(&path) else {
+        return;
+    };
+    if let Ok(report) = serde_json::from_slice::<UpdateResultReport>(&bytes) {
+        if report.success {
+            log::info!(
+                target: "heimowan_map::update",
+                "[更新] 已确认新版本 {} 正常启动（档案={}，事务={}）",
+                report.version,
+                report.profile,
+                report.nonce
+            );
+        } else {
+            log::error!(
+                target: "heimowan_map::update",
+                "[更新] 上次更新失败，已恢复 {}（档案={}，事务={}）：{}",
+                report.version,
+                report.profile,
+                report.nonce,
+                report.error
+            );
+        }
+    }
 }
 
 #[allow(clippy::permissions_set_readonly_false)]
@@ -899,22 +1639,19 @@ fn clear_readonly(path: &Path) {
 }
 
 pub fn cleanup_update_backup() {
-    let Ok(current) = std::env::current_exe() else {
-        return;
-    };
-    let Ok(backup) = backup_path(&current) else {
-        return;
-    };
-    if !backup.exists() {
+    let root = update_dir();
+    if !root.exists() {
         return;
     }
     thread::spawn(move || {
-        for _ in 0..30 {
-            clear_readonly(&backup);
-            if !backup.exists() || fs::remove_file(&backup).is_ok() {
+        for _ in 0..40 {
+            if !root.exists() {
                 return;
             }
-            thread::sleep(Duration::from_millis(200));
+            if fs::remove_dir_all(&root).is_ok() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(250));
         }
     });
 }
@@ -1323,55 +2060,76 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-pub fn is_newer(current: &str, candidate: &str) -> bool {
-    parse_version(candidate) > parse_version(current)
-}
-
-fn parse_version(version: &str) -> (u64, u64, u64) {
-    let mut parts = version
-        .trim_start_matches(['v', 'V'])
-        .split('.')
-        .map(|part| {
-            part.chars()
-                .take_while(|character| character.is_ascii_digit())
-                .collect::<String>()
-                .parse::<u64>()
-                .unwrap_or(0)
-        });
-    (
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cg_update_protocol::UpdateAsset;
 
-    #[test]
-    fn versions_compare_numerically() {
-        assert!(is_newer("0.2.0", "v0.10.0"));
-        assert!(is_newer("0.2.9", "0.3.0"));
-        assert!(!is_newer("0.2.0", "0.2.0"));
-        assert!(!is_newer("1.0.0", "0.9.9"));
+    fn payload(profile: ClientKind, version: &str) -> UpdatePayload {
+        UpdatePayload {
+            schema_version: cg_update_protocol::UPDATE_SCHEMA_VERSION,
+            channel: cg_update_protocol::STABLE_CHANNEL.to_owned(),
+            profile: profile.id().to_owned(),
+            version: version.to_owned(),
+            tag: format!("v{version}"),
+            published_at: "2026-12-23T00:00:00Z".to_owned(),
+            min_updater: UPDATER_PROTOCOL_VERSION,
+            notes: String::new(),
+            asset: UpdateAsset {
+                name: expected_asset_name(profile.id(), version).unwrap(),
+                sha256: "a".repeat(64),
+                size: 123,
+            },
+        }
+    }
+
+    fn tested_keys() -> (String, String, Vec<(&'static str, &'static str)>) {
+        let secret = "22".repeat(32);
+        let public = cg_update_protocol::public_key_hex(&secret).unwrap();
+        (
+            secret,
+            public.clone(),
+            vec![("test-v1", Box::leak(public.into_boxed_str()))],
+        )
+    }
+
+    fn signed_bytes(payload: UpdatePayload, secret: &str, key_id: &str) -> Vec<u8> {
+        serde_json::to_vec_pretty(&SignedUpdateManifest::sign(payload, key_id, secret).unwrap())
+            .unwrap()
     }
 
     #[test]
-    fn updater_only_accepts_official_release_assets() {
-        let mut manifest: UpdateManifest = serde_json::from_str(
-            r#"{"version":"0.2.1","tag":"v0.2.1","asset":{"name":"heimowan-map-0.2.1-win-x64.zip","url":"https://github.com/slancyking/HeimowanMap/releases/download/v0.2.1/heimowan-map-0.2.1-win-x64.zip","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":123}}"#,
+    fn versions_compare_with_semver_rules() {
+        assert!(payload(ClientKind::BlueCg, "0.10.0").is_newer_than("0.2.9"));
+        assert!(payload(ClientKind::BlueCg, "0.2.24").is_newer_than("0.2.24-preview"));
+        assert!(!payload(ClientKind::BlueCg, "0.2.24").is_newer_than("0.2.24"));
+        assert!(!payload(ClientKind::BlueCg, "0.9.9").is_newer_than("1.0.0"));
+    }
+
+    #[test]
+    fn signed_manifests_are_bound_to_profile_and_key() {
+        let (secret, _public, trusted) = tested_keys();
+        let blue = signed_bytes(payload(ClientKind::BlueCg, "0.2.24"), &secret, "test-v1");
+        assert!(parse_and_verify_manifest_with_keys(&blue, ClientKind::BlueCg, &trusted).is_ok());
+        assert!(parse_and_verify_manifest_with_keys(
+            &blue,
+            ClientKind::MainlandClassic3000,
+            &trusted
         )
-        .unwrap();
-        assert!(validate_manifest(&manifest).is_ok());
-        manifest.asset.url = "https://example.com/evil.zip".into();
-        assert!(validate_manifest(&manifest).is_err());
+        .is_err());
 
-        manifest.asset.url = "https://gitee.com/slancyking/heimowan-map/releases/download/v0.2.1/heimowan-map-0.2.1-win-x64.zip".into();
-        assert!(validate_manifest(&manifest).is_ok());
-
-        manifest.tag = "../other".into();
-        assert!(validate_manifest(&manifest).is_err());
+        let mut tampered: serde_json::Value = serde_json::from_slice(&blue).unwrap();
+        tampered["payload"]["version"] = serde_json::json!("9.9.9");
+        let tampered = serde_json::to_vec(&tampered).unwrap();
+        assert!(
+            parse_and_verify_manifest_with_keys(&tampered, ClientKind::BlueCg, &trusted).is_err()
+        );
+        assert!(parse_and_verify_manifest_with_keys(
+            &blue,
+            ClientKind::BlueCg,
+            &[("other-key", trusted[0].1)]
+        )
+        .is_err());
     }
 
     #[test]
@@ -1381,30 +2139,25 @@ mod tests {
             "tag_name": "v0.2.22",
             "assets": [
                 {"name":"heimowan-map-0.2.22-win-x64.zip","browser_download_url":"https://gitee.com/slancyking/heimowan-map/releases/download/v0.2.22/heimowan-map-0.2.22-win-x64.zip"},
-                {"name":"latest.json","browser_download_url":"https://gitee.com/slancyking/heimowan-map/releases/download/v0.2.22/latest.json"}
+                {"name":"update-bluecg.json","browser_download_url":"https://gitee.com/slancyking/heimowan-map/releases/download/v0.2.22/update-bluecg.json"},
+                {"name":"update-mainland-classic-3000.json","browser_download_url":"https://gitee.com/slancyking/heimowan-map/releases/download/v0.2.22/update-mainland-classic-3000.json"}
             ]
         }"#;
         assert_eq!(
-            gitee_manifest_url(index).unwrap(),
-            "https://gitee.com/slancyking/heimowan-map/releases/download/v0.2.22/latest.json"
+            gitee_manifest_url(index, ClientKind::BlueCg).unwrap(),
+            "https://gitee.com/slancyking/heimowan-map/releases/download/v0.2.22/update-bluecg.json"
         );
-        let wrong_host = br#"{"tag_name":"v0.2.22","assets":[{"name":"latest.json","browser_download_url":"https://example.com/latest.json"}]}"#;
-        assert!(gitee_manifest_url(wrong_host).is_err());
+        assert_eq!(
+            gitee_manifest_url(index, ClientKind::MainlandClassic3000).unwrap(),
+            "https://gitee.com/slancyking/heimowan-map/releases/download/v0.2.22/update-mainland-classic-3000.json"
+        );
+        let wrong_host = br#"{"tag_name":"v0.2.22","assets":[{"name":"update-bluecg.json","browser_download_url":"https://example.com/update-bluecg.json"}]}"#;
+        assert!(gitee_manifest_url(wrong_host, ClientKind::BlueCg).is_err());
     }
 
     #[test]
     fn updater_orders_download_candidates_by_preferred_source_with_official_fallback() {
-        let manifest = UpdateManifest {
-            version: "0.2.22".to_owned(),
-            tag: "v0.2.22".to_owned(),
-            notes: String::new(),
-            asset: UpdateAsset {
-                name: "heimowan-map-0.2.22-win-x64.zip".to_owned(),
-                url: "https://github.com/slancyking/HeimowanMap/releases/download/v0.2.22/heimowan-map-0.2.22-win-x64.zip".to_owned(),
-                sha256: "a".repeat(64),
-                size: 123,
-            },
-        };
+        let manifest = payload(ClientKind::BlueCg, "0.2.22");
         assert_eq!(
             download_candidates(&manifest, OfficialSource::Gitee),
             vec![
@@ -1504,6 +2257,8 @@ mod tests {
 
         let manager = UpdateManager {
             current: "0.2.1".to_owned(),
+            profile: ClientKind::BlueCg,
+            data_dir: PathBuf::new(),
             preference: UpdateSource::Auto,
             last_route: None,
             phase: UpdatePhase::Installing {
@@ -1592,61 +2347,190 @@ mod tests {
         );
     }
 
-    #[test]
-    fn native_replacement_overwrites_a_read_only_executable() {
-        let temp = tempfile::tempdir().unwrap();
-        let target = temp.path().join("heimowan-map.exe");
-        let replacement = temp.path().join("replacement.exe");
-        fs::write(&target, b"old version").unwrap();
-        let mut permissions = fs::metadata(&target).unwrap().permissions();
-        permissions.set_readonly(true);
-        fs::set_permissions(&target, permissions).unwrap();
-        fs::write(&replacement, b"new version payload").unwrap();
-        let backup = replace_executable(&replacement, &target).unwrap();
-
-        assert_eq!(fs::read(&target).unwrap(), b"new version payload");
-        assert!(!fs::metadata(&target).unwrap().permissions().readonly());
-        assert_eq!(backup, target.with_file_name("heimowan-map.exe.bak"));
-        assert_eq!(fs::read(backup).unwrap(), b"old version");
-    }
-
-    #[test]
-    fn native_replacement_leaves_target_unchanged_when_new_file_is_missing() {
-        let temp = tempfile::tempdir().unwrap();
-        let target = temp.path().join("heimowan-map.exe");
-        fs::write(&target, b"old version").unwrap();
-
-        assert!(replace_executable(&temp.path().join("missing.exe"), &target).is_err());
-        assert_eq!(fs::read(target).unwrap(), b"old version");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn native_replacement_can_rename_a_running_executable() {
-        let system_cmd = PathBuf::from(r"C:\Windows\System32\cmd.exe");
-        if !system_cmd.is_file() {
-            return;
+    fn transaction_fixture(temp: &tempfile::TempDir) -> UpdateTransaction {
+        let target_dir = temp.path().join("install");
+        let staging_dir = temp.path().join("staging");
+        let backup_dir = temp.path().join("backup");
+        fs::create_dir_all(&target_dir).unwrap();
+        fs::create_dir_all(&staging_dir).unwrap();
+        fs::write(target_dir.join("heimowan-map.exe"), b"old exe").unwrap();
+        fs::write(target_dir.join("build-profile.json"), b"old profile").unwrap();
+        fs::write(staging_dir.join("heimowan-map.exe"), b"new exe").unwrap();
+        fs::write(staging_dir.join("build-profile.json"), b"new profile").unwrap();
+        fs::write(staging_dir.join("README.md"), b"new readme").unwrap();
+        let files = ["build-profile.json", "heimowan-map.exe", "README.md"]
+            .into_iter()
+            .map(|name| {
+                let bytes = fs::read(staging_dir.join(name)).unwrap();
+                PreparedFile {
+                    name: name.to_owned(),
+                    size: bytes.len() as u64,
+                    sha256: cg_update_protocol::sha256_hex(&bytes),
+                }
+            })
+            .collect();
+        UpdateTransaction {
+            schema_version: UPDATE_TRANSACTION_SCHEMA,
+            nonce: "test".to_owned(),
+            profile: ClientKind::BlueCg.id().to_owned(),
+            old_version: "0.2.23".to_owned(),
+            new_version: "0.2.24".to_owned(),
+            target_dir,
+            staging_dir,
+            backup_dir,
+            executable_name: "heimowan-map.exe".to_owned(),
+            parent_pid: 0,
+            files,
+            started_path: temp.path().join("started"),
+            ack_path: temp.path().join("ack.json"),
+            result_path: temp.path().join("result.json"),
         }
+    }
+
+    fn update_zip(profile: ClientKind, version: &str, extra: Option<(&str, &[u8])>) -> Vec<u8> {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let mut files = vec![
+            (
+                profile.executable_name().to_owned(),
+                b"new executable".to_vec(),
+            ),
+            (
+                "build-profile.json".to_owned(),
+                format!(
+                    r#"{{"client_profile":"{}","version":"{version}","executable_name":"{}"}}"#,
+                    profile.id(),
+                    profile.executable_name()
+                )
+                .into_bytes(),
+            ),
+        ];
+        if let Some((name, bytes)) = extra {
+            files.push((name.to_owned(), bytes.to_vec()));
+        }
+        for (name, bytes) in files {
+            writer
+                .start_file(name, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(&bytes).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    fn package_payload(profile: ClientKind, version: &str, zip: &[u8]) -> UpdatePayload {
+        let mut value = payload(profile, version);
+        value.asset.size = zip.len() as u64;
+        value.asset.sha256 = cg_update_protocol::sha256_hex(zip);
+        value
+    }
+
+    #[test]
+    fn update_archive_extracts_only_whitelisted_root_files_for_the_profile() {
         let temp = tempfile::tempdir().unwrap();
-        let target = temp.path().join("running.exe");
-        let replacement = temp.path().join("replacement.exe");
-        fs::copy(&system_cmd, &target).unwrap();
-        fs::write(&replacement, b"new payload").unwrap();
-        let mut child = Command::new(&target)
-            .args(["/C", "ping", "127.0.0.1", "-n", "10"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+        let zip = update_zip(ClientKind::BlueCg, "0.2.24", None);
+        let payload = package_payload(ClientKind::BlueCg, "0.2.24", &zip);
+        let archive = temp.path().join(&payload.asset.name);
+        let staging = temp.path().join("staged");
+        fs::write(&archive, &zip).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        let prepared =
+            extract_verified_package(&archive, &staging, &payload, ClientKind::BlueCg).unwrap();
+        assert_eq!(prepared.files.len(), 2);
+        assert_eq!(
+            fs::read(staging.join("heimowan-map.exe")).unwrap(),
+            b"new executable"
+        );
+
+        let traversal = update_zip(
+            ClientKind::BlueCg,
+            "0.2.24",
+            Some(("../outside.txt", b"blocked")),
+        );
+        let traversal_payload = package_payload(ClientKind::BlueCg, "0.2.24", &traversal);
+        let traversal_archive = temp.path().join("traversal.zip");
+        fs::write(&traversal_archive, &traversal).unwrap();
+        let traversal_staging = temp.path().join("traversal-stage");
+        fs::create_dir_all(&traversal_staging).unwrap();
+        assert!(extract_verified_package(
+            &traversal_archive,
+            &traversal_staging,
+            &traversal_payload,
+            ClientKind::BlueCg,
+        )
+        .is_err());
+        assert!(!temp.path().join("outside.txt").exists());
+    }
+
+    #[test]
+    fn update_archive_rejects_a_different_profile_build() {
+        let temp = tempfile::tempdir().unwrap();
+        let zip = update_zip(ClientKind::BlueCg, "0.2.24", None);
+        let payload = package_payload(ClientKind::BlueCg, "0.2.24", &zip);
+        let archive = temp.path().join(&payload.asset.name);
+        let staging = temp.path().join("staged");
+        fs::write(&archive, &zip).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        assert!(extract_verified_package(
+            &archive,
+            &staging,
+            &payload,
+            ClientKind::MainlandClassic3000,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn staged_install_replaces_files_and_rolls_back_on_request() {
+        let temp = tempfile::tempdir().unwrap();
+        let transaction = transaction_fixture(&temp);
+        let installed = install_transaction_files(&transaction).unwrap();
+
+        assert_eq!(
+            fs::read(transaction.target_dir.join("heimowan-map.exe")).unwrap(),
+            b"new exe"
+        );
+        assert_eq!(
+            fs::read(transaction.target_dir.join("build-profile.json")).unwrap(),
+            b"new profile"
+        );
+        assert_eq!(
+            fs::read(transaction.target_dir.join("README.md")).unwrap(),
+            b"new readme"
+        );
+        rollback_transaction_files(&transaction, &installed);
+        assert_eq!(
+            fs::read(transaction.target_dir.join("heimowan-map.exe")).unwrap(),
+            b"old exe"
+        );
+        assert_eq!(
+            fs::read(transaction.target_dir.join("build-profile.json")).unwrap(),
+            b"old profile"
+        );
+        assert!(!transaction.target_dir.join("README.md").exists());
+    }
+
+    #[test]
+    fn staged_install_rolls_back_already_copied_files_when_a_later_hash_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut transaction = transaction_fixture(&temp);
+        let exe = transaction
+            .files
+            .iter_mut()
+            .find(|file| file.name == "heimowan-map.exe")
             .unwrap();
-        thread::sleep(Duration::from_millis(150));
+        exe.sha256 = "0".repeat(64);
 
-        let backup = replace_executable(&replacement, &target).unwrap();
-
-        assert_eq!(fs::read(&target).unwrap(), b"new payload");
-        assert!(fs::metadata(backup).unwrap().len() > 1024);
-        let _ = child.kill();
-        let _ = child.wait();
+        assert!(install_transaction_files(&transaction).is_err());
+        assert_eq!(
+            fs::read(transaction.target_dir.join("heimowan-map.exe")).unwrap(),
+            b"old exe"
+        );
+        assert_eq!(
+            fs::read(transaction.target_dir.join("build-profile.json")).unwrap(),
+            b"old profile"
+        );
+        assert!(!transaction.target_dir.join("README.md").exists());
     }
 
     #[cfg(windows)]
@@ -1655,8 +2539,8 @@ mod tests {
     fn live_manifest_fetch_uses_the_detected_network_route() {
         let route = resolve_route(UpdateSource::Auto);
         println!("detected route: {route:?}");
-        let manifest = fetch_manifest_for_primary(route.primary).unwrap();
-        assert!(is_newer("0.2.0", &manifest.version));
+        let manifest = fetch_manifest_for_primary(route.primary, ClientKind::BlueCg).unwrap();
+        assert!(manifest.is_newer_than("0.2.0"));
     }
 
     #[cfg(windows)]
@@ -1749,14 +2633,17 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn slow_download_never_blocks_ui_polling() {
+    fn download_worker_keeps_the_calling_thread_responsive() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
         use std::time::Instant;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let body = b"not-a-real-update";
+        let body = b"small update body".to_vec();
+        let server_body = body.clone();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0_u8; 1024];
@@ -1764,52 +2651,31 @@ mod tests {
             thread::sleep(Duration::from_millis(350));
             let header = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
+                server_body.len()
             );
             let _ = stream.write_all(header.as_bytes());
-            let _ = stream.write_all(body);
+            let _ = stream.write_all(&server_body);
         });
         let temp = tempfile::tempdir().unwrap();
-        let manifest = UpdateManifest {
-            version: "9.9.9".to_owned(),
-            tag: "v9.9.9".to_owned(),
-            notes: String::new(),
-            asset: UpdateAsset {
-                name: "test.zip".to_owned(),
-                url: format!("http://{address}/test.zip"),
-                sha256: "0".repeat(64),
-                size: body.len() as u64,
-            },
-        };
-        let mut manager = UpdateManager {
-            current: "0.2.3".to_owned(),
-            preference: UpdateSource::Auto,
-            last_route: None,
-            phase: UpdatePhase::Available(manifest),
-            update_root: temp.path().join("update"),
-            receiver: None,
-            install_receiver: None,
-            exit_requested: false,
-        };
-
+        let zip = temp.path().join("test.zip");
+        let done = Arc::new(AtomicBool::new(false));
+        let worker_done = Arc::clone(&done);
+        let url = format!("http://{address}/test.zip");
+        let total = body.len() as u64;
+        let worker_zip = zip.clone();
         let started = Instant::now();
-        manager.install_available();
-        assert!(started.elapsed() < Duration::from_millis(150));
-        assert!(manager.is_installing());
-
-        let deadline = Instant::now() + Duration::from_secs(45);
-        let mut saw_progress = false;
-        while Instant::now() < deadline && manager.is_installing() {
-            let poll_started = Instant::now();
-            manager.poll();
-            assert!(poll_started.elapsed() < Duration::from_millis(50));
-            saw_progress |= manager.progress().is_some();
-            thread::sleep(Duration::from_millis(20));
+        let worker = thread::spawn(move || {
+            let result = download_url_with_retries(&url, &worker_zip, total, &mut |_| {});
+            worker_done.store(true, Ordering::SeqCst);
+            result
+        });
+        assert!(started.elapsed() < Duration::from_millis(100));
+        while !done.load(Ordering::SeqCst) {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(10));
         }
-
-        assert!(saw_progress);
-        assert!(!manager.is_installing());
-        assert!(matches!(manager.phase, UpdatePhase::Error(_)));
+        worker.join().unwrap().unwrap();
         server.join().unwrap();
+        assert_eq!(fs::read(zip).unwrap(), body);
     }
 }

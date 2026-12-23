@@ -1,7 +1,7 @@
+use cg_adapter_api::{MemorySource, ProcessError};
+use cg_adapter_bluecg::profile_bluecg::BLUECG;
+use cg_adapter_bluecg::reader::{read_active_player, read_snapshot};
 use cg_core::{Cell, CollisionMode};
-use cg_game::game_reader::{read_active_player, read_snapshot, MemorySource};
-use cg_game::profile::bluecg_2026_12::BLUECG;
-use cg_game::readonly_process::ProcessError;
 use std::collections::HashMap;
 
 struct FakeMemory(HashMap<usize, Vec<u8>>);

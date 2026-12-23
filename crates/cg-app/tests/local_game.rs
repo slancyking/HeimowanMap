@@ -1,4 +1,6 @@
+use cg_core::ClientKind;
 use cg_core::{Cell, CollisionMode};
+use cg_game::client::resource_profile;
 use cg_game::game_reader::GameReader;
 use cg_game::windows::list_game_windows;
 use cg_map::{
@@ -34,7 +36,7 @@ fn reads_a_live_online_window_when_available() {
         return;
     };
 
-    let Ok(reader) = GameReader::open(window.process_id) else {
+    let Ok(reader) = GameReader::open(window.process_id, window.client) else {
         return;
     };
     let snapshot = reader.read(true);
@@ -70,7 +72,8 @@ fn bluecg_map_65200_route_avoids_the_former_northward_zigzag() {
         return;
     };
     let map = MapData::load(game_dir.join(r"map\0\65200.dat")).expect("verified map should load");
-    let catalog = load_graphic_catalog(&game_dir, &map);
+    let resources = resource_profile(ClientKind::BlueCg).expect("bluecg adapter");
+    let catalog = load_graphic_catalog(&game_dir, &map, &resources);
     let terrain = TerrainMap::classify(&map, &catalog);
     let from = Cell::new(493, 605);
     let to = Cell::new(582, 617);
@@ -100,7 +103,8 @@ fn bluecg_map_65200_route_to_north_is_not_marked_as_a_red_fallback() {
         return;
     };
     let map = MapData::load(game_dir.join(r"map\0\65200.dat")).expect("verified map should load");
-    let catalog = load_graphic_catalog(&game_dir, &map);
+    let resources = resource_profile(ClientKind::BlueCg).expect("bluecg adapter");
+    let catalog = load_graphic_catalog(&game_dir, &map, &resources);
     let terrain = TerrainMap::classify(&map, &catalog);
     let from = Cell::new(493, 605);
     let to = Cell::new(535, 166);

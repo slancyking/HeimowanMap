@@ -37,22 +37,29 @@ jobs:
         shell: pwsh
         run: |
           cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
-      - name: Build release
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
+          cargo test --workspace --all-features
+      - name: Build per-client release packages
         shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
-          cargo build --release --locked --target x86_64-pc-windows-msvc
-          cargo run --locked --package embed-icon -- target/x86_64-pc-windows-msvc/release/cg-app.exe assets/app-icon.png
           $version = "${{ github.ref_type == 'tag' && github.ref_name || 'edge' }}".TrimStart('v')
+          $releaseTag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v$version" }
+          $revision = [uint64]$env:GITHUB_RUN_NUMBER
+          if ([string]::IsNullOrWhiteSpace($env:UPDATE_SIGNING_KEY)) {
+            throw "UPDATE_SIGNING_KEY secret is required to sign release manifests."
+          }
+          $env:HEIMOWAN_UPDATE_SIGNING_KEY = $env:UPDATE_SIGNING_KEY.Trim()
+          $env:HEIMOWAN_GATHERING_REVISION = [string]$revision
+          & ./packaging/build-content-packs.ps1 -Revision $revision
+          if (-not $?) { throw "build-content-packs.ps1 failed" }
+          foreach ($profile in @("bluecg", "mainland-classic-3000")) {
+            & ./packaging/release.ps1 -Version $version -ClientProfile $profile -SkipChecks
+            if (-not $?) { throw "release.ps1 failed for $profile" }
+          }
           $asset = "heimowan-map-$version-win-x64.zip"
-          $stage = "dist/staging"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/cg-app.exe "$stage/heimowan-map.exe"
-          Copy-Item README.md,USER_GUIDE.md,CHANGELOG.md,PRIVACY.md,LICENSE,NOTICE.md,PROVENANCE.md,packaging/README.txt $stage
-          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$asset" -CompressionLevel Optimal
           $hash = (Get-FileHash "dist/$asset" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $asset" | Set-Content "dist/$asset.sha256" -Encoding ascii
           $url = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/$asset"
           $manifest = @{
             version = $version
@@ -62,6 +69,35 @@ jobs:
             asset = @{ name = $asset; url = $url; sha256 = $hash; size = (Get-Item "dist/$asset").Length }
           }
           $manifest | ConvertTo-Json -Depth 5 | Set-Content dist/latest.json -Encoding utf8
+          $publishedAt = (Get-Date).ToUniversalTime().ToString('o')
+          foreach ($profile in @("bluecg", "mainland-classic-3000")) {
+            $contentAsset = "heimowan-content-$profile-gathering-r$revision.zip"
+            & cargo run --release --locked --package update-signer -- sign-content `
+              --profile $profile `
+              --pack gathering `
+              --version $version `
+              --tag $releaseTag `
+              --revision $revision `
+              --min-app $version `
+              --asset (Join-Path dist $contentAsset) `
+              --out (Join-Path dist "update-$profile-gathering.json") `
+              --published-at $publishedAt `
+              --notes "采集资料内容包。"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to sign gathering pack for $profile." }
+          }
+          foreach ($entry in @(
+            @{ Profile = "bluecg"; Manifest = "update-bluecg.json"; Asset = $asset },
+            @{ Profile = "mainland-classic-3000"; Manifest = "update-mainland-classic-3000.json"; Asset = "heimowan-map-$version-mainland-classic-win-x64.zip" }
+          )) {
+            & cargo run --release --locked --package update-signer -- sign `
+              --profile $entry.Profile `
+              --version $version `
+              --asset (Join-Path dist $entry.Asset) `
+              --out (Join-Path dist $entry.Manifest) `
+              --published-at $publishedAt `
+              --notes "更新说明见 Release 页面与 CHANGELOG.md。"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to sign $($entry.Profile) manifest." }
+          }
       - name: Publish GitHub Release
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
@@ -71,6 +107,7 @@ jobs:
             dist/*.zip
             dist/*.sha256
             dist/latest.json
+            dist/update-*.json
       - name: Sync main and release tag to Gitee
         if: github.ref_type == 'tag'
         shell: pwsh

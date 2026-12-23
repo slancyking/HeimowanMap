@@ -6,9 +6,11 @@ use crate::tasks::{ResolvedTaskMap, TaskState};
 use crate::update::UpdateManager;
 use cg_clues::chat_log::ChatLogReader;
 use cg_clues::{find_farthest_excluding_arrival, ClueCache};
-use cg_core::{Cell, CollisionMode};
+use cg_core::{Cell, ClientKind, CollisionMode};
+use cg_game::client::{available_clients, capabilities as client_capabilities, resource_profile};
 use cg_game::game_reader::{GameReader, GameSnapshot};
 use cg_game::identity::{extract_line_name, format_display_name, Identity};
+use cg_game::readonly_process::ProcessError;
 use cg_game::session::{ConnectionState, DetectionTracker, PollInput};
 use cg_game::windows::{list_game_windows, WindowInfo};
 use cg_guide::{AnnotationKind, CoordinatePrecision, GatheringSkill, NavigationRejection};
@@ -54,6 +56,7 @@ fn migrate_window_layout(settings: &mut Settings) -> bool {
 
 struct LoadedMap {
     key: String,
+    client: ClientKind,
     pixels: Arc<MapPixels>,
     terrain: Arc<TerrainMap>,
     catalog: Option<Arc<GraphicCatalog>>,
@@ -93,6 +96,7 @@ pub struct AppController {
     clue_reader: ChatLogReader,
     clue_initialized: bool,
     status_error: Option<String>,
+    elevation_available: bool,
     last_connection_log: Option<ConnectionState>,
     last_memory_state: Option<(bool, bool)>,
     last_map_error_log: Option<String>,
@@ -108,6 +112,20 @@ pub struct AppController {
 }
 
 impl AppController {
+    fn selected_client(&self) -> Option<ClientKind> {
+        let process_id = self.selected_process_id?;
+        self.windows
+            .iter()
+            .find(|window| window.process_id == process_id)
+            .map(|window| window.client)
+    }
+
+    fn active_client(&self) -> ClientKind {
+        self.selected_client()
+            .or_else(|| self.reader.as_ref().map(|(_, reader)| reader.client()))
+            .unwrap_or_else(|| available_clients().first().copied().unwrap_or_default())
+    }
+
     pub fn new() -> Self {
         log::info!(target: "heimowan_map::startup", "[控制器] 解析程序目录与设置路径");
         let exe_dir = std::env::current_exe()
@@ -158,24 +176,30 @@ impl AppController {
                 WINDOW_LAYOUT_VERSION
             );
         }
+        if settings.migrate_client_directories() {
+            dirty = true;
+        }
+        let invalid_client_dirs: Vec<ClientKind> = settings
+            .client_dirs
+            .iter()
+            .filter_map(|(client, directory)| {
+                (!client.matches_directory(directory)).then_some(*client)
+            })
+            .collect();
+        for client in invalid_client_dirs {
+            settings.remove_client_dir(client);
+            dirty = true;
+        }
         log::info!(
             target: "heimowan_map::startup",
             "[控制器] 读取设置：完成，已配置游戏目录={}，线索数={}，内存地图缩放记录数={}",
-            settings.cg_dir.is_some(),
+            settings.client_dirs.len(),
             settings.clues.len(),
             settings.map_zooms.len()
         );
         let active_clues = ClueCache::from_records(settings.clues.clone()).records(unix_now());
         if active_clues != settings.clues {
             settings.clues = active_clues;
-            dirty = true;
-        }
-        if settings
-            .cg_dir
-            .as_ref()
-            .is_some_and(|directory| !directory.is_dir())
-        {
-            settings.cg_dir = None;
             dirty = true;
         }
         if dirty {
@@ -203,12 +227,16 @@ impl AppController {
         let guide = GuideState::load(exe_dir.clone());
         let tasks = TaskState::load_portable(&exe_dir, &legacy_data);
         log::info!(target: "heimowan_map::startup", "[控制器] 载入指南与采集资料：完成");
-        let mut update = UpdateManager::new(env!("CARGO_PKG_VERSION"));
+        let mut update = UpdateManager::new(
+            env!("CARGO_PKG_VERSION"),
+            available_clients().first().copied().unwrap_or_default(),
+            exe_dir.clone(),
+        );
         update.set_preference(settings.update_source);
         log::info!(target: "heimowan_map::startup", "[控制器] 启动后台更新检查");
         update.check_async();
         log::info!(target: "heimowan_map::startup", "[控制器] 初始化完成");
-        Self {
+        let mut controller = Self {
             settings_store,
             settings,
             windows,
@@ -229,6 +257,7 @@ impl AppController {
             clue_reader: ChatLogReader::default(),
             clue_initialized: false,
             status_error: None,
+            elevation_available: false,
             last_connection_log: None,
             last_memory_state: None,
             last_map_error_log: None,
@@ -241,7 +270,21 @@ impl AppController {
             tasks,
             task_map_choices_cache: RefCell::new(None),
             update,
+        };
+        if let Some(process_id) = requested_autostart_pid() {
+            if controller
+                .windows
+                .iter()
+                .any(|window| window.process_id == process_id)
+            {
+                log::info!(
+                    target: "heimowan_map::startup",
+                    "[控制器] 接续管理员重启前的游戏窗口：pid={process_id}"
+                );
+                controller.apply(UiAction::Start(process_id));
+            }
         }
+        controller
     }
 
     pub fn poll_if_due(&mut self) {
@@ -306,10 +349,22 @@ impl AppController {
                     self.refresh_windows();
                 }
             }
+            UiAction::RelaunchElevated => {
+                if self.elevation_available {
+                    log::info!(target: "heimowan_map::runtime", "[操作] 请求以管理员身份重新启动");
+                    if !relaunch_elevated(self.selected_process_id) {
+                        self.status_error = Some(
+                            "未能发起管理员权限请求；可以关闭本程序后右键选择“以管理员身份运行”"
+                                .to_owned(),
+                        );
+                    }
+                }
+            }
             UiAction::SelectWindow(process_id) => {
                 if !self.tracker.is_running() {
                     self.selected_process_id = Some(process_id);
                     self.status_error = None;
+                    self.elevation_available = false;
                     log::info!(
                         target: "heimowan_map::runtime",
                         "[操作] 选择游戏窗口：pid={process_id}，标题={:?}",
@@ -335,6 +390,7 @@ impl AppController {
                 self.arrival_map_path = None;
                 self.arrival_cell = None;
                 self.status_error = None;
+                self.elevation_available = false;
                 self.last_connection_log = None;
                 self.last_memory_state = None;
                 self.last_map_error_log = None;
@@ -361,6 +417,7 @@ impl AppController {
                 self.arrival_map_path = None;
                 self.arrival_cell = None;
                 self.status_error = None;
+                self.elevation_available = false;
                 self.last_connection_log = None;
                 self.last_memory_state = None;
                 self.last_map_error_log = None;
@@ -439,13 +496,17 @@ impl AppController {
             UiAction::SetZoom(zoom) => {
                 self.current_zoom = zoom.clamp(1.0, 16.0);
                 if let Some(path) = self.tracker.visible_map_path() {
-                    self.settings
-                        .map_zooms
-                        .insert(path.to_ascii_lowercase(), self.current_zoom);
+                    let key = map_setting_key(self.active_client(), path);
+                    self.settings.map_zooms.insert(key, self.current_zoom);
                     self.save_settings();
                 }
             }
             UiAction::SaveZoom { key, zoom } => {
+                let key = if key.contains('|') {
+                    key
+                } else {
+                    map_setting_key(self.active_client(), &key)
+                };
                 self.settings.map_zooms.insert(key, zoom);
                 self.save_settings();
             }
@@ -544,15 +605,16 @@ impl AppController {
                 self.route = None;
                 self.route_key = None;
             }
-            UiAction::SetGameDirectory(directory) => {
+            UiAction::SetGameDirectory { client, directory } => {
                 let path = PathBuf::from(directory);
-                if path.is_dir() && path.join("bluecg.exe").is_file() && path.join("map").is_dir() {
+                if client.matches_directory(&path) {
                     log::info!(
                         target: "heimowan_map::runtime",
-                        "[操作] 设置游戏目录：{}",
+                        "[操作] 设置游戏目录：client={}，路径={}",
+                        client.id(),
                         path.display()
                     );
-                    self.settings.cg_dir = Some(path);
+                    self.settings.set_client_dir(client, path);
                     self.catalog_cache = GraphicCatalogCache::default();
                     self.loaded = None;
                     self.arrival_map_path = None;
@@ -562,13 +624,15 @@ impl AppController {
                 } else {
                     log::warn!(
                         target: "heimowan_map::runtime",
-                        "[操作] 游戏目录无效：{}",
+                        "[操作] 游戏目录无效：client={}，路径={}",
+                        client.id(),
                         path.display()
                     );
-                    self.status_error = Some(
-                        "所选文件夹不是有效的 BlueCG 根目录，需要包含 bluecg.exe 和 map 文件夹"
-                            .to_owned(),
-                    );
+                    self.status_error = Some(format!(
+                        "所选文件夹不是有效的 {} 根目录，需要包含 {} 和 map 文件夹",
+                        client.display_name(),
+                        client.directory_executable()
+                    ));
                 }
             }
             UiAction::OpenLibrary => {
@@ -581,7 +645,10 @@ impl AppController {
                 self.guide.set_library_query(query);
             }
             UiAction::OpenLibraryMap(map_id) => {
-                let game_dir = self.settings.cg_dir.clone();
+                let game_dir = self
+                    .settings
+                    .client_dir(self.guide.library_profile())
+                    .map(Path::to_path_buf);
                 if let Err(error) = self.guide.open_library_map(
                     &map_id,
                     game_dir.as_deref(),
@@ -596,7 +663,7 @@ impl AppController {
             UiAction::ExportMapPackage(path) => {
                 self.guide.export_package(
                     Path::new(&path),
-                    self.settings.cg_dir.as_deref(),
+                    self.settings.client_dir(self.guide.library_profile()),
                     unix_now(),
                 );
             }
@@ -855,7 +922,7 @@ impl AppController {
                             });
                         if let Err(error) = self.guide.open_library_map(
                             &map_id,
-                            self.settings.cg_dir.as_deref(),
+                            self.settings.client_dir(ClientKind::BlueCg),
                             self.settings.dark_mode,
                         ) {
                             self.guide
@@ -1027,7 +1094,7 @@ impl AppController {
     }
 
     pub fn window_title(&self) -> String {
-        let product = self.ui_text("黑魔丸地图助手");
+        let product = self.ui_text(self.active_client().product_name());
         let title = format!("{product} v{}", env!("CARGO_PKG_VERSION"));
         match self.tracker.connection() {
             ConnectionState::Stopped => title,
@@ -1074,8 +1141,9 @@ impl AppController {
                 };
                 WindowChoice {
                     process_id: window.process_id,
-                    display,
+                    display: format!("{} · {display}", window.client.short_name()),
                     native_title: self.game_text(&window.title),
+                    client: window.client,
                 }
             })
             .collect();
@@ -1089,9 +1157,20 @@ impl AppController {
             },
         };
         let visible_path = self.tracker.visible_map_path();
-        let current_map_id = visible_path
-            .and_then(|path| self.guide.map_id_for_path(path))
-            .map(str::to_owned);
+        let guide_profile = self.guide.library_profile();
+        let profile_content_enabled = self.active_client() == guide_profile
+            && self
+                .loaded
+                .as_ref()
+                .is_none_or(|loaded| loaded.client == guide_profile);
+        let bluecg_content_enabled = profile_content_enabled && guide_profile == ClientKind::BlueCg;
+        let current_map_id = if profile_content_enabled {
+            visible_path
+                .and_then(|path| self.guide.map_id_for_path(path))
+                .map(str::to_owned)
+        } else {
+            None
+        };
         let gathering_visibility = GatheringVisibility {
             mining: self.settings.gathering_mining_visible,
             hunting: self.settings.gathering_hunting_visible,
@@ -1101,7 +1180,10 @@ impl AppController {
         let gathering_script = self.settings.game_text_script;
         let live_gathering = if self.settings.gathering_visible {
             current_map_id.as_deref().map_or_else(Vec::new, |map_id| {
-                GatheringSkill::ALL
+                self.guide
+                    .gathering()
+                    .pack()
+                    .available_skills()
                     .into_iter()
                     .filter(|skill| gathering_visibility.is_visible(*skill))
                     .flat_map(|skill| {
@@ -1122,7 +1204,9 @@ impl AppController {
         let gathering_areas = if self.settings.gathering_visible {
             current_map_id.as_deref().map_or_else(Vec::new, |map_id| {
                 let library = self.guide.gathering();
-                GatheringSkill::ALL
+                library
+                    .pack()
+                    .available_skills()
                     .into_iter()
                     .filter(|skill| gathering_visibility.is_visible(*skill))
                     .flat_map(|skill| library.pack().items_by_skill(skill))
@@ -1159,15 +1243,19 @@ impl AppController {
             }
             let now = unix_now();
             let clue_cache = ClueCache::from_records(self.settings.clues.clone());
-            let clues = clue_cache
-                .for_source_map(path, now)
-                .into_iter()
-                .map(|clue| NamedPoint {
-                    cell: Cell::new(clue.east, clue.south),
-                    name: self.game_text(&clue.name),
-                    key: clue_selection_key(&clue.name, clue.east, clue.south),
-                })
-                .collect();
+            let clues = if bluecg_content_enabled {
+                clue_cache
+                    .for_source_map(path, now)
+                    .into_iter()
+                    .map(|clue| NamedPoint {
+                        cell: Cell::new(clue.east, clue.south),
+                        name: self.game_text(&clue.name),
+                        key: clue_selection_key(&clue.name, clue.east, clue.south),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let npcs = if self.settings.npc_visible {
                 self.snapshot
                     .npcs
@@ -1225,7 +1313,11 @@ impl AppController {
                 teleports: loaded.teleports.clone(),
                 npcs,
                 clues,
-                gathering: live_gathering.clone(),
+                gathering: if profile_content_enabled {
+                    live_gathering.clone()
+                } else {
+                    Vec::new()
+                },
             }))
         });
         let player = visible_scene.as_ref().and(self.snapshot.player);
@@ -1250,7 +1342,7 @@ impl AppController {
             special_event: self.settings.annotation_event_visible,
             location: self.settings.annotation_location_visible,
         };
-        let map_annotations = if visible_scene.is_some() {
+        let map_annotations = if bluecg_content_enabled && visible_scene.is_some() {
             visible_path
                 .map(|path| self.guide.annotation_views(path))
                 .unwrap_or_default()
@@ -1262,7 +1354,7 @@ impl AppController {
             .filter(|annotation| annotation_visibility.is_visible(annotation.kind))
             .cloned()
             .collect();
-        let live_routes = if visible_scene.is_some() {
+        let live_routes = if bluecg_content_enabled && visible_scene.is_some() {
             visible_path
                 .map(|path| self.guide.route_views(path))
                 .unwrap_or_default()
@@ -1319,11 +1411,12 @@ impl AppController {
         );
         let library = MapLibraryView {
             open: self.guide.library_open(),
+            server_content_available: !self.guide.gathering().pack().items().is_empty(),
             reveal_request: self.guide.library_reveal_request(),
             query: self.guide.library_query().to_owned(),
             results: if self.guide.library_open() {
                 self.guide.library_results(
-                    self.settings.cg_dir.as_deref(),
+                    self.settings.client_dir(self.guide.library_profile()),
                     self.settings.game_text_script,
                 )
             } else {
@@ -1347,6 +1440,7 @@ impl AppController {
         };
         ViewModel {
             version: env!("CARGO_PKG_VERSION").to_owned(),
+            product_name: self.ui_text(self.active_client().product_name()),
             windows,
             selected_process_id: self.selected_process_id,
             detection_running: self.tracker.is_running(),
@@ -1356,6 +1450,10 @@ impl AppController {
                 .as_deref()
                 .map(|error| self.ui_text(error))
                 .unwrap_or_else(|| self.ui_text("只读检测运行中")),
+            active_client: self.active_client(),
+            npc_supported: client_capabilities(self.active_client()).dynamic_npcs,
+            support_author_available: client_capabilities(self.active_client()).author_support,
+            elevation_available: self.elevation_available,
             identity_display: self.game_text(&self.tracker.display_name()),
             map_name: self.game_text(&self.snapshot.map_name),
             map_path: visible_path.map(str::to_owned),
@@ -1376,8 +1474,7 @@ impl AppController {
             zoom: self.current_zoom,
             cg_dir: self
                 .settings
-                .cg_dir
-                .as_ref()
+                .client_dir(self.active_client())
                 .map(|path| path.display().to_string()),
             status_error: self
                 .status_error
@@ -1454,6 +1551,7 @@ impl AppController {
         let Some(process_id) = self.selected_process_id else {
             return;
         };
+        let active_client = self.active_client();
         let title = self
             .windows
             .iter()
@@ -1482,16 +1580,21 @@ impl AppController {
         }
 
         if self.reader.as_ref().map(|(pid, _)| *pid) != Some(process_id) {
-            match GameReader::open(process_id) {
+            match GameReader::open(process_id, active_client) {
                 Ok(reader) => {
                     log::info!(
                         target: "heimowan_map::runtime",
-                        "[游戏] 打开进程成功：pid={process_id}，内存布局={:?}",
-                        reader.resolved_layout()
+                        "[游戏] 打开进程成功：pid={process_id}，客户端={}，能力={:?}，内存布局={:?}",
+                        reader.client().id(),
+                        reader.capabilities(),
+                        reader.layout_debug()
                     );
                     self.reader = Some((process_id, reader));
+                    self.elevation_available = false;
                 }
                 Err(error) => {
+                    let access_denied = matches!(error, ProcessError::AccessDenied);
+                    self.elevation_available = access_denied;
                     if self.last_memory_state != Some((false, false)) {
                         log::error!(
                             target: "heimowan_map::runtime",
@@ -1500,9 +1603,14 @@ impl AppController {
                         );
                         self.last_memory_state = Some((false, false));
                     }
-                    self.status_error = Some(
-                        "无法打开游戏进程；若游戏以管理员身份运行，请以相同权限启动".to_owned(),
-                    );
+                    self.status_error = Some(if access_denied {
+                        format!(
+                            "无法打开{}游戏进程：权限不足，可点击“管理员重启”",
+                            active_client.display_name()
+                        )
+                    } else {
+                        format!("无法打开{}游戏进程：{error}", active_client.display_name())
+                    });
                     return;
                 }
             }
@@ -1628,12 +1736,14 @@ impl AppController {
         }
         self.snapshot = snapshot;
         if let Some(path) = self.tracker.visible_map_path().map(str::to_owned) {
-            self.guide.learn_runtime_map(
-                self.settings.cg_dir.as_deref(),
-                &path,
-                &self.snapshot.map_name,
-                unix_now(),
-            );
+            if active_client == self.guide.library_profile() {
+                self.guide.learn_runtime_map(
+                    self.settings.client_dir(self.guide.library_profile()),
+                    &path,
+                    &self.snapshot.map_name,
+                    unix_now(),
+                );
+            }
             self.record_map_arrival(&path, self.snapshot.player);
             if self
                 .loaded
@@ -1644,7 +1754,9 @@ impl AppController {
             } else {
                 self.refresh_loaded_map_if_changed(&path);
             }
-            self.poll_chat_clues(&path);
+            if active_client == ClientKind::BlueCg {
+                self.poll_chat_clues(&path);
+            }
             self.rebuild_route();
         }
     }
@@ -1704,16 +1816,19 @@ impl AppController {
     }
 
     fn refresh_loaded_map_if_changed(&mut self, relative_path: &str) {
-        let Some(game_dir) = self.settings.cg_dir.as_deref() else {
+        let Some(loaded) = self.loaded.as_ref() else {
+            return;
+        };
+        let client = loaded.client;
+        let Some(game_dir) = self.settings.client_dir(client) else {
             return;
         };
         let Some(stamp) = file_stamp(&game_dir.join(relative_path)) else {
             return;
         };
-        let shared_stamp = file_stamp(&shared_map_path(self.guide.data_dir(), relative_path));
-        let Some(loaded) = self.loaded.as_ref() else {
-            return;
-        };
+        let shared_stamp = (client == ClientKind::BlueCg)
+            .then(|| file_stamp(&shared_map_path(self.guide.data_dir(), relative_path)))
+            .flatten();
         if !loaded.key.eq_ignore_ascii_case(relative_path)
             || (loaded.source_stamp == Some(stamp) && loaded.shared_stamp == shared_stamp)
         {
@@ -1723,13 +1838,22 @@ impl AppController {
     }
 
     fn reload_map(&mut self, relative_path: &str, preserve_navigation: bool) {
-        let Some(game_dir) = self.settings.cg_dir.clone() else {
+        let client = if preserve_navigation {
+            self.loaded
+                .as_ref()
+                .map(|loaded| loaded.client)
+                .unwrap_or_else(|| self.active_client())
+        } else {
+            self.active_client()
+        };
+        let Some(game_dir) = self.settings.client_dir(client).map(Path::to_path_buf) else {
+            let message = format!("尚未设置 {} 游戏目录", client.display_name());
             self.note_map_error(
                 "game-directory-missing".to_owned(),
                 false,
-                format!("[地图] 无法载入 map={relative_path}：尚未设置 BlueCG 游戏目录"),
+                format!("[地图] 无法载入 map={relative_path}：{message}"),
             );
-            self.status_error = Some("尚未设置 BlueCG 游戏目录".to_owned());
+            self.status_error = Some(message);
             self.loaded = None;
             return;
         };
@@ -1737,14 +1861,16 @@ impl AppController {
         if !preserve_navigation && self.last_map_error_log.is_none() {
             log::info!(
                 target: "heimowan_map::runtime",
-                "[地图] 开始载入：map={relative_path}，路径={}，地图名={:?}",
+                "[地图] 开始载入：client={}，map={relative_path}，路径={}，地图名={:?}",
+                client.id(),
                 full_path.display(),
                 self.snapshot.map_name
             );
         }
         let stamp_before = file_stamp(&full_path);
         let shared_path = shared_map_path(self.guide.data_dir(), relative_path);
-        let shared_stamp_before = file_stamp(&shared_path);
+        let shared_enabled = client == ClientKind::BlueCg;
+        let shared_stamp_before = shared_enabled.then(|| file_stamp(&shared_path)).flatten();
         let map = match MapData::load(&full_path) {
             Ok(map) => map,
             Err(error) => {
@@ -1773,7 +1899,7 @@ impl AppController {
         };
         let imported_result = shared_stamp_before.map(|_| MapData::load(&shared_path));
         let stamp_after = file_stamp(&full_path);
-        let shared_stamp_after = file_stamp(&shared_path);
+        let shared_stamp_after = shared_enabled.then(|| file_stamp(&shared_path)).flatten();
         if stamp_before != stamp_after || shared_stamp_before != shared_stamp_after {
             self.note_map_error(
                 format!("updating|{relative_path}"),
@@ -1854,7 +1980,11 @@ impl AppController {
                     target: "heimowan_map::runtime",
                     "[地图] 载入 GraphicInfo 通行资料：开始，map={relative_path}"
                 );
-                let catalog = Arc::new(self.catalog_cache.load_for_map(&game_dir, &map));
+                let catalog = Arc::new(if let Some(resources) = resource_profile(client) {
+                    self.catalog_cache.load_for_map(&game_dir, &map, &resources)
+                } else {
+                    GraphicCatalog::new()
+                });
                 log::info!(
                     target: "heimowan_map::runtime",
                     "[地图] 载入 GraphicInfo 通行资料：完成，map={relative_path}"
@@ -1879,7 +2009,7 @@ impl AppController {
             .map(|(cell, kind)| StairPoint { cell, kind })
             .collect();
         let teleports = find_teleports(&terrain);
-        let zoom_key = relative_path.to_ascii_lowercase();
+        let zoom_key = map_setting_key(client, relative_path);
         if let Some(zoom) = self.settings.map_zooms.get(&zoom_key).copied() {
             let clamped = zoom.clamp(1.0, 16.0);
             if (clamped - zoom).abs() > f32::EPSILON {
@@ -1897,6 +2027,7 @@ impl AppController {
         }
         self.loaded = Some(LoadedMap {
             key: relative_path.to_owned(),
+            client,
             pixels,
             terrain,
             catalog,
@@ -1987,7 +2118,7 @@ impl AppController {
     }
 
     fn poll_chat_clues(&mut self, path: &str) {
-        let Some(game_dir) = self.settings.cg_dir.as_deref() else {
+        let Some(game_dir) = self.settings.client_dir(ClientKind::BlueCg) else {
             return;
         };
         let include_existing = self.clue_initialized;
@@ -2047,6 +2178,64 @@ fn should_hold_title_drop(
     }
     let started = *dropped_at.get_or_insert(now);
     now.saturating_duration_since(started) < ONLINE_TITLE_GRACE
+}
+
+#[cfg(windows)]
+fn relaunch_elevated(selected_process_id: Option<u32>) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
+        value.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    let Ok(executable) = std::env::current_exe() else {
+        return false;
+    };
+    let operation = wide(std::ffi::OsStr::new("runas"));
+    let file = wide(executable.as_os_str());
+    let directory = executable
+        .parent()
+        .map(|path| wide(path.as_os_str()))
+        .unwrap_or_else(|| vec![0]);
+    // SAFETY: all strings are NUL-terminated UTF-16 buffers that outlive the
+    // synchronous ShellExecuteW call. No shell process handle is retained.
+    let parameters = selected_process_id
+        .map(|process_id| wide(std::ffi::OsStr::new(&format!("--autostart {process_id}"))))
+        .unwrap_or_else(|| vec![0]);
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            parameters.as_ptr(),
+            directory.as_ptr(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize <= 32 {
+        false
+    } else {
+        // The elevated instance reads the same portable settings and log. The
+        // old token exits after the elevated process has been created.
+        std::process::exit(0);
+    }
+}
+
+#[cfg(not(windows))]
+fn relaunch_elevated(_selected_process_id: Option<u32>) -> bool {
+    false
+}
+
+fn requested_autostart_pid() -> Option<u32> {
+    let mut arguments = std::env::args().skip(1);
+    while let Some(argument) = arguments.next() {
+        if argument == "--autostart" {
+            return arguments.next()?.parse().ok();
+        }
+    }
+    None
 }
 
 fn interval_due(last: Option<Instant>, now: Instant, interval: Duration) -> bool {
@@ -2111,6 +2300,17 @@ fn summarize_windows(windows: &[WindowInfo]) -> String {
         .join("；")
 }
 
+fn map_setting_key(client: ClientKind, relative_path: &str) -> String {
+    let path = relative_path.to_ascii_lowercase();
+    if client == ClientKind::BlueCg {
+        // Preserve existing BlueCG zoom records written before client
+        // namespaces were introduced.
+        path
+    } else {
+        format!("{}|{path}", client.id())
+    }
+}
+
 fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2142,7 +2342,11 @@ mod tests {
                 temp.path().join("fallback.json"),
             ),
             settings: Settings::default(),
-            windows: Vec::new(),
+            windows: vec![WindowInfo {
+                process_id: 42,
+                title: "BlueCG [露比 I] Map:测试 Name:角色 Hp:100".to_owned(),
+                client: ClientKind::BlueCg,
+            }],
             selected_process_id: Some(42),
             tracker: DetectionTracker::default(),
             reader: None,
@@ -2163,6 +2367,7 @@ mod tests {
             clue_reader: ChatLogReader::default(),
             clue_initialized: false,
             status_error: None,
+            elevation_available: false,
             last_connection_log: None,
             last_memory_state: None,
             last_map_error_log: None,
@@ -2174,7 +2379,7 @@ mod tests {
             guide: GuideState::load(temp.path().join("guide")),
             tasks: TaskState::load(temp.path()),
             task_map_choices_cache: RefCell::new(None),
-            update: UpdateManager::new("test"),
+            update: UpdateManager::new("test", ClientKind::BlueCg, temp.path().join("data")),
         };
         let map = MapData {
             width: 4,
@@ -2192,6 +2397,7 @@ mod tests {
         ));
         controller.loaded = Some(LoadedMap {
             key: "map\\0\\1.dat".to_owned(),
+            client: ClientKind::BlueCg,
             pixels,
             terrain,
             catalog: None,
@@ -2411,7 +2617,7 @@ mod tests {
     fn runtime_portals_are_added_to_the_visible_marker_scene() {
         let temp = TempDir::new().unwrap();
         let mut controller = controller_with_map(&temp);
-        controller.snapshot.portals.push(cg_game::npc::Portal {
+        controller.snapshot.portals.push(cg_game::entities::Portal {
             east: 116,
             south: 64,
             unit_id: 24286,
@@ -2543,7 +2749,10 @@ mod tests {
         let invalid = temp.path().join("not-a-game");
         std::fs::create_dir_all(&invalid).unwrap();
 
-        controller.apply(UiAction::SetGameDirectory(invalid.display().to_string()));
+        controller.apply(UiAction::SetGameDirectory {
+            client: ClientKind::BlueCg,
+            directory: invalid.display().to_string(),
+        });
 
         assert_eq!(controller.settings.cg_dir, None);
         assert!(controller.status_error.is_some());
@@ -2551,7 +2760,10 @@ mod tests {
         let valid = temp.path().join("BlueCG");
         std::fs::create_dir_all(valid.join("map")).unwrap();
         std::fs::write(valid.join("bluecg.exe"), b"stub").unwrap();
-        controller.apply(UiAction::SetGameDirectory(valid.display().to_string()));
+        controller.apply(UiAction::SetGameDirectory {
+            client: ClientKind::BlueCg,
+            directory: valid.display().to_string(),
+        });
 
         assert_eq!(controller.settings.cg_dir.as_deref(), Some(valid.as_path()));
         assert_eq!(controller.status_error, None);
@@ -2561,6 +2773,142 @@ mod tests {
         )
         .load();
         assert_eq!(saved.cg_dir.as_deref(), Some(valid.as_path()));
+
+        controller.apply(UiAction::SetGameDirectory {
+            client: ClientKind::MainlandClassic3000,
+            directory: valid.display().to_string(),
+        });
+        assert_eq!(
+            controller
+                .settings
+                .client_dir(ClientKind::MainlandClassic3000),
+            None,
+            "a BlueCG installation must not validate as the classic client"
+        );
+
+        let classic = temp.path().join("魔力宝贝怀旧");
+        std::fs::create_dir_all(classic.join("map")).unwrap();
+        std::fs::write(classic.join("cg_se_3000.exe"), b"stub").unwrap();
+        controller.apply(UiAction::SetGameDirectory {
+            client: ClientKind::MainlandClassic3000,
+            directory: classic.display().to_string(),
+        });
+        assert_eq!(
+            controller
+                .settings
+                .client_dir(ClientKind::MainlandClassic3000),
+            Some(classic.as_path())
+        );
+        assert_eq!(controller.settings.cg_dir.as_deref(), Some(valid.as_path()));
+        let reloaded = SettingsStore::new(
+            temp.path().join("portable.json"),
+            temp.path().join("fallback.json"),
+        )
+        .load();
+        assert_eq!(
+            reloaded.client_dir(ClientKind::MainlandClassic3000),
+            Some(classic.as_path())
+        );
+        assert_eq!(reloaded.cg_dir.as_deref(), Some(valid.as_path()));
+    }
+
+    #[test]
+    fn classic_view_enables_native_npcs_gathering_and_hides_bluecg_only_overlays() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.windows = vec![WindowInfo {
+            process_id: 42,
+            title: "魔力宝贝 3.0.0 [牧羊座 II]".to_owned(),
+            client: ClientKind::MainlandClassic3000,
+        }];
+        controller.selected_process_id = Some(42);
+        controller.loaded.as_mut().unwrap().client = ClientKind::MainlandClassic3000;
+        controller.loaded.as_mut().unwrap().key = r"map\0\100.dat".to_owned();
+        controller.guide = GuideState::load_for_profile(
+            temp.path().join("classic-guide"),
+            ClientKind::MainlandClassic3000,
+        );
+        controller.tracker.observe(PollInput {
+            process_id: 42,
+            title: "魔力宝贝 3.0.0 [牧羊座 II] Map:芙蕾雅 Name:角色 Hp:100",
+            memory_identity: Some(&MemoryIdentity::default()),
+            map_path: Some(r"map\0\100.dat"),
+        });
+        controller.settings.gathering_visible = true;
+
+        let view = controller.view_model();
+
+        assert_eq!(view.active_client, ClientKind::MainlandClassic3000);
+        assert!(view.npc_supported);
+        assert!(!view.support_author_available);
+        assert!(view.library.server_content_available);
+        assert_eq!(
+            view.gathering.available_skills,
+            vec![
+                GatheringSkill::Mining,
+                GatheringSkill::Hunting,
+                GatheringSkill::Logging,
+            ]
+        );
+        let scene = view.scene.expect("classic scene");
+        assert_eq!(scene.gathering.len(), 23);
+        assert!(
+            scene
+                .gathering
+                .iter()
+                .any(|point| point.item_id == "logging:apple-mint"
+                    && point.cell == Cell::new(500, 85))
+        );
+        assert!(scene
+            .gathering
+            .iter()
+            .all(|point| point.item_id != "hunting:soybean"
+                && !point.item_id.starts_with("cutting:")));
+        let area_items: Vec<_> = view
+            .gathering_areas
+            .iter()
+            .map(|area| area.item_id.as_str())
+            .collect();
+        for expected in [
+            "logging:lightwood",
+            "hunting:tomato",
+            "hunting:flour",
+            "hunting:milk",
+            "hunting:sugar",
+        ] {
+            assert!(area_items.contains(&expected));
+        }
+        assert!(view.map_annotations.is_empty());
+        assert!(view.live_annotations.is_empty());
+        assert!(view.live_routes.is_empty());
+    }
+
+    #[test]
+    fn bluecg_view_exposes_all_four_gathering_categories_including_cutting() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.settings.gathering_visible = true;
+
+        let view = controller.view_model();
+        assert!(view.support_author_available);
+        assert_eq!(
+            view.gathering.available_skills,
+            vec![
+                GatheringSkill::Mining,
+                GatheringSkill::Hunting,
+                GatheringSkill::Logging,
+                GatheringSkill::Cutting,
+            ]
+        );
+
+        controller.apply(UiAction::SetGatheringSkill(GatheringSkill::Cutting));
+        let cutting = controller.view_model().gathering;
+        assert_eq!(cutting.skill, GatheringSkill::Cutting);
+        assert_eq!(cutting.items.len(), 11);
+        assert!(cutting
+            .items
+            .iter()
+            .all(|item| item.id.starts_with("cutting:")));
     }
 
     #[test]
@@ -2629,7 +2977,7 @@ mod tests {
             map_path: Some("map\\0\\1.dat"),
         });
         controller.snapshot.map_name = "法蘭城".to_owned();
-        controller.snapshot.npcs = vec![cg_game::npc::Npc {
+        controller.snapshot.npcs = vec![cg_game::entities::Npc {
             east: 2,
             south: 2,
             name: "遺失物使者".to_owned(),
@@ -3076,6 +3424,29 @@ mod tests {
         assert_eq!(
             controller.window_title(),
             format!("黑魔丸地圖助手 v{}", env!("CARGO_PKG_VERSION"))
+        );
+    }
+
+    #[test]
+    fn classic_product_has_a_distinct_name_and_executable() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.tracker = DetectionTracker::default();
+        controller.windows[0].client = ClientKind::MainlandClassic3000;
+        controller.settings.game_text_script = cg_core::chinese::ChineseScript::Simplified;
+
+        assert_eq!(
+            controller.window_title(),
+            format!("黑魔丸怀旧服地图助手 v{}", env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(ClientKind::BlueCg.executable_name(), "heimowan-map.exe");
+        assert_eq!(
+            ClientKind::MainlandClassic3000.executable_name(),
+            "heimowan-map-classic.exe"
+        );
+        assert_ne!(
+            ClientKind::BlueCg.product_name(),
+            ClientKind::MainlandClassic3000.product_name()
         );
     }
 

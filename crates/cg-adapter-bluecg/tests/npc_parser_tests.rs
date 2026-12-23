@@ -1,6 +1,7 @@
+use cg_adapter_api::{Npc, Portal};
+use cg_adapter_bluecg::npc::{parse_npcs, parse_portals};
+use cg_adapter_bluecg::profile_bluecg::BLUECG;
 use cg_core::Cell;
-use cg_game::npc::{parse_npcs, parse_portals, Npc, Portal};
-use cg_game::profile::bluecg_2026_12::BLUECG;
 
 const EAST_KEY: i32 = 0x1234_5678;
 const SOUTH_KEY: i32 = 0x2345_6789;

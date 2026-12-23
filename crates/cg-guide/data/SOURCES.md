@@ -1,10 +1,10 @@
 # 内置采集资料说明
 
-`gathering.json` 是五份经人工整理的 ODT 指南生成的底包；`bluecg_hunting.json` 与 `bluecg_wiki_gathering.json` 是另行复核的 B 站水蓝魔力 WIKI 补充包。三者在程序启动时合并，均随程序离线打包。
+`gathering.json` 是五份经人工整理的 ODT 指南生成的底包；`bluecg_hunting.json` 与 `bluecg_wiki_gathering.json` 是另行复核的 B 站水蓝魔力 WIKI 补充包。BlueCG 档案在启动时合并这三份包；大陆怀旧服档案只加载 `mainland_classic_gathering.json`。所有包均随程序离线打包，但运行时严格按客户端档案选择。
 
 采集资料的两个主要来源是 [BlueCG 论坛采集指南帖](https://www.bluecg.net/forum.php?mod=viewthread&tid=238653&extra=page%3D2) 与 [水蓝魔力 WIKI「狩猎调查」](https://wiki.biligame.com/bluecg/%E7%8B%A9%E7%8C%8E%E8%B0%83%E6%9F%A5)。前者对应五份人工整理 ODT 底包的原始资料主线，后者用于核对并补全狩猎材料、任务道具和坐标；同站的采矿、伐木、纺织调查页作为额外增量补充。出现冲突时仍以运行中的 BlueCG 客户端实测结果为准。
 
-| 文件 | 程序内分类 | 物品 | 位置记录 |
+| BlueCG 文件 | 程序内分类 | 物品 | 位置记录 |
 | --- | --- | ---: | ---: |
 | `挖矿.odt` | 挖掘 `mining` | 19 | 34 |
 | `狩猎.odt` | 狩猎 `hunting` | 37 | 59 |
@@ -14,7 +14,7 @@
 | ODT 指南合计 | 四个技能分类 | 93 | 161 |
 | `bluecg_hunting.json` | 狩猎补充 | 15 | 37 |
 | `bluecg_wiki_gathering.json` | 采矿、伐木、纺织补充 | 1 | 76 |
-| 最终合计 | 四个技能分类 | 109 | 274 |
+| BlueCG 最终合计 | 四个技能分类 | 109 | 274 |
 
 花草与木头在游戏里同属伐木，因此界面只在“伐木”下列出这两份文档的 26 个物品，并按文档标注的等级分支（如 `8A`、`8B`、`10C`）和行顺序展示。剪取文档中的旧布名称、新布名称保存在物品别名中，可搜索，也会在展开物品时显示。
 
@@ -87,3 +87,32 @@ node tools/build_bluecg_collect_supplement.mjs
 ```powershell
 node tools/import_gmsv_map_names.mjs --map-trans "G:\欢乐魔力\GMSV本地改\data\MapTransName.txt" --client-map-dir "F:\BlueCG\map\0"
 ```
+
+## 大陆怀旧服采集资料
+
+`mainland_classic_gathering.json` 由 `tools/build_mainland_classic_gathering.mjs` 根据两篇魔力百科怀旧服文章整理；同脚本生成 `mainland_classic_maps.json`，只登记这批资料实际用到的 20 个怀旧服固定地图。运行时 `GatheringPack::bundled_for_profile("mainland-classic-3000")` 只读取这一个资料包，不会合并 BlueCG 的三份包。
+
+- [【怀旧服】1～10级花、木、矿的纯点坐标及采集时间](https://www.molibaike.com/Article/Detail/7bc9b8c5-3492-4114-a8f8-4c989b058b71)：文章由 wish° 发布，KING 标注 2024.12.23 更新。整理 12 种花、12 种木、12 种矿，共 36 种物品；保留每车耗时、组数、矿山钥匙与楼梯方向、压矿点和路线。原文的采集换算为 `100 魔≈12 分钟`、`10 分钟≈87 魔`。
+- [【转载】怀旧服料理食材狩猎指南](https://www.molibaike.com/Article/Detail/17a86f8f-52d4-460b-a9f8-a4a8a829856a)：转载自易玩通官方论坛，原作者剑指七星。整理 1～10 级 30 种料理食材，保留纯点或混合材料、耗时、耗魔、MISS 情况与路线；砂糖按原文保留为维诺亚村村长家小房间内 NPC 出售、每个 4G 的说明，不伪装成采集点。
+
+| 怀旧服分类 | 物品 | 位置记录 | 说明 |
+| --- | ---: | ---: | --- |
+| 挖掘 `mining` | 12 | 18 | 含达马斯矿与谢尔哈特矿共 4 条工房“压矿点／兑换”说明，均不是采矿格；铜、铁、银的楼梯参照及旧坐标不可行走项保留为附近参照 |
+| 狩猎 `hunting` | 30 | 61 | 含 1 条明确标为“附近”的青椒参照点、10 条无坐标范围说明，以及经实际地形核对后降为附近参照的旧坐标 |
+| 伐木 `logging` | 24 | 39 | 12 种花草 15 条位置、12 种木材 24 条位置；花草与木头同属伐木技能 |
+| 剪取 `cutting` | 0 | 0 | 本次怀旧服来源未提供剪取资料，界面不显示空分类 |
+| 合计 | 66 | 118 | `exact` 85 条、`nearby` 22 条、`area` 11 条 |
+
+整理时与 BlueCG 包逐项核对：66 个物品中有 64 个可以沿用 BlueCG 的物品 ID、名称、别名与配色，只有怀旧服文章独有的「赛希尔叶」(`logging:cecil-leaf`) 与「长木」(`logging:long-wood`) 新增定义。BlueCG 共有 109 个物品，其中挖掘 20、狩猎 52、伐木 26、剪取 11；怀旧服是它的较小子集，少掉多级分支、任务狩猎素材、活动／3.0 专属矿草和全部剪取物品。同名物品在 BlueCG 资料中往往有更多坐标；逐格比较后，24 条的物品、地图编号与坐标元组完全相同，14 条落在同地图 BlueCG 记录的相邻一格内，6 条为同一地图上的范围说明，其余 74 条保留怀旧服文章坐标或别的经典地图绑定。
+
+地图编号以当前大陆怀旧服实际安装的 MAP 几何为准，而不是照搬 BlueCG 新表。例如国营第24坑道地下四楼的实际采集几何是 `11501`（`11502` 的文章坐标落在墙体），海底洞窟地下二楼是 `15001`（`15006` 对应位置为空白），南恰拉山第一通路两层分别绑定 `34000`／`34001`；压矿点是工房兑换而不是挖掘，阿凯鲁法村绑定 `33200`、哥拉尔镇绑定 `46005`。这些编号如果只按同名或旧服务端名称表猜测，会把坐标绑定到无法到达的地图。
+
+全部 85 条 `exact` 位置都使用怀旧服实际 `GraphicInfo_20` 等资源走 `CollisionMode::GraphicInfo`，确认目标格为 `Walkable`。文章给出的楼梯传送格（铜、铁）、墙体（银）、工房兑换点、当前 MAP 为空白／不可行走的旧坐标，以及原文本来就写“附近”的青椒坐标，均保留原始数值和路线说明，但标记为 `nearby` 且不开放导航；没有数字坐标或属于 NPC 出售的条目使用 `area`。这样既保留资料原文，也不会把角色自动导向传送格、墙或空白区域。
+
+生成器会检查物品引用、来源引用、重复位置、技能与精度计数，并要求每个数值坐标落在对应 MAP 的宽高范围内；`test` 还会验证每条的档案前缀、导航可用性以及 64／2 的物品重合统计。设置 `HEIMOWAN_CLASSIC_CGDIR="D:\魔力宝贝怀旧"` 后，整机测试会用真实 MAP 与 `GraphicInfo_20` 碰撞资料再次确认全部 `exact` 位置为可行走格。重新生成命令：
+
+```powershell
+node tools/build_mainland_classic_gathering.mjs
+```
+
+发布时运行 `packaging/build-content-packs.ps1 -Revision <单调修订号>` 会把 BlueCG 的三份来源合并为完整 `gathering.json`，并把两端各自的采集 JSON 打成独立的 `heimowan-content-<profile>-gathering-r<修订号>.zip`。工作流随后使用 `update-signer sign-content` 生成签名清单；程序只读取与自身档案匹配、签名和文件哈希均通过校验且 `min_app` 不高于当前版本的内容包，否则回退本文件所述的 exe 内置资料。

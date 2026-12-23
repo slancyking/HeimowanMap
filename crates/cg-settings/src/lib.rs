@@ -1,6 +1,7 @@
 //! Portable settings and atomic persistence.
 
 use cg_clues::MapClue;
+use cg_core::ClientKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -30,7 +31,10 @@ pub struct WindowBounds {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Retained as the BlueCG directory for settings files written by older
+    /// releases. New adapters store their directories in `client_dirs`.
     pub cg_dir: Option<PathBuf>,
+    pub client_dirs: BTreeMap<ClientKind, PathBuf>,
     pub window: Option<WindowBounds>,
     pub window_layout_version: u8,
     pub dark_mode: bool,
@@ -58,6 +62,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             cg_dir: None,
+            client_dirs: BTreeMap::new(),
             window: None,
             window_layout_version: 0,
             dark_mode: false,
@@ -147,6 +152,47 @@ impl SettingsStore {
     pub fn save_fallback(&self, settings: &Settings) -> Result<PathBuf, SettingsError> {
         save_to(&self.fallback_path, settings)?;
         Ok(self.fallback_path.clone())
+    }
+}
+
+impl Settings {
+    /// Migrates the original single-directory setting into the per-client map.
+    /// Returns whether anything changed so callers can persist the upgrade.
+    pub fn migrate_client_directories(&mut self) -> bool {
+        let before = self.client_dirs.get(&ClientKind::BlueCg).cloned();
+        if before.is_none() {
+            if let Some(directory) = self.cg_dir.clone() {
+                self.client_dirs.insert(ClientKind::BlueCg, directory);
+            }
+        }
+        let canonical = self.client_dirs.get(&ClientKind::BlueCg).cloned();
+        let changed = before != canonical || self.cg_dir != canonical;
+        self.cg_dir = canonical;
+        changed
+    }
+
+    pub fn client_dir(&self, client: ClientKind) -> Option<&Path> {
+        if let Some(directory) = self.client_dirs.get(&client) {
+            Some(directory.as_path())
+        } else if client == ClientKind::BlueCg {
+            self.cg_dir.as_deref()
+        } else {
+            None
+        }
+    }
+
+    pub fn set_client_dir(&mut self, client: ClientKind, directory: PathBuf) {
+        self.client_dirs.insert(client, directory);
+        if client == ClientKind::BlueCg {
+            self.cg_dir = self.client_dirs.get(&ClientKind::BlueCg).cloned();
+        }
+    }
+
+    pub fn remove_client_dir(&mut self, client: ClientKind) {
+        self.client_dirs.remove(&client);
+        if client == ClientKind::BlueCg {
+            self.cg_dir = None;
+        }
     }
 }
 

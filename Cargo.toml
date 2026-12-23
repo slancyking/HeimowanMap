@@ -2,6 +2,10 @@
 resolver = "2"
 members = [
     "crates/cg-core",
+    "crates/cg-adapter-api",
+    "crates/cg-adapter-bluecg",
+    "crates/cg-adapter-mainland-classic",
+    "crates/cg-update-protocol",
     "crates/cg-map",
     "crates/cg-route",
     "crates/cg-game",
@@ -11,11 +15,12 @@ members = [
     "crates/cg-tasks",
     "crates/cg-ui",
     "crates/cg-app",
+    "tools/update-signer",
     "tools/embed-icon",
 ]
 
 [workspace.package]
-version = "0.2.23"
+version = "0.2.24"
 edition = "2021"
 license = "MIT"
 

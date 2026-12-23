@@ -1,30 +1,17 @@
 use crate::graphic_info::normalize_map_id;
 use crate::{GraphicCatalog, MapData};
+use cg_adapter_api::ResourceProfile;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// The client constructs 108 filename slots and opens enabled slots in this
-/// order. The V2 file is optional. The three `ga` files occupy slots 9, 18 and
-/// 107 and therefore override records from the base files.
-const GRAPHIC_INFO_PATHS: &[&str] = &[
-    "bin/GraphicInfo_66.bin",
-    "bin/GraphicInfoEX_5.bin",
-    "bin/GraphicInfoV2_1.bin",
-    "bin/GraphicInfoV3_19.bin",
-    "bin/Puk2/GraphicInfo_PUK2_2.bin",
-    "bin/Puk3/Graphicinfo_PUK3_1.bin",
-    "bin/GraphicInfo_Joy_54.bin",
-    "bin/GraphicInfo_Joy_EX_9.bin",
-    "bin/GraphicInfo_Joy_CH1.bin",
-    "bin/ga/graphicinfo_ga_1.bin",
-    "bin/ga/graphicinfo_ga_10.bin",
-    "bin/ga/graphicinfo_ga_99.bin",
-];
-
-pub fn load_graphic_catalog(game_dir: &Path, map: &MapData) -> GraphicCatalog {
-    GraphicCatalogCache::default().load_for_map(game_dir, map)
+pub fn load_graphic_catalog(
+    game_dir: &Path,
+    map: &MapData,
+    resources: &ResourceProfile,
+) -> GraphicCatalog {
+    GraphicCatalogCache::default().load_for_map(game_dir, map, resources)
 }
 
 #[derive(Default)]
@@ -40,8 +27,16 @@ pub struct GraphicCatalogCache {
 }
 
 impl GraphicCatalogCache {
-    pub fn load_for_map(&mut self, game_dir: &Path, map: &MapData) -> GraphicCatalog {
-        let paths: Vec<PathBuf> = GRAPHIC_INFO_PATHS
+    /// Loads the manifest supplied by the selected adapter. The map crate has
+    /// no knowledge of any client's filenames or version.
+    pub fn load_for_map(
+        &mut self,
+        game_dir: &Path,
+        map: &MapData,
+        resources: &ResourceProfile,
+    ) -> GraphicCatalog {
+        let paths: Vec<PathBuf> = resources
+            .graphic_info_paths
             .iter()
             .map(|relative| game_dir.join(relative))
             .collect();

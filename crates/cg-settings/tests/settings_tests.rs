@@ -1,4 +1,5 @@
 use cg_clues::MapClue;
+use cg_core::ClientKind;
 use cg_settings::{
     import_legacy_cg_stair_finder, GameTextScript, Settings, SettingsStore, UpdateSource,
     WindowBounds,
@@ -317,4 +318,37 @@ fn checkbox_preferences_round_trip_through_the_shared_mirror() {
     assert!(!reloaded.npc_visible);
     assert!(!reloaded.follow_player);
     assert!(!reloaded.stair_guidance);
+}
+
+#[test]
+fn legacy_single_directory_is_migrated_and_both_clients_round_trip() {
+    let root = tempdir().unwrap();
+    let portable = root.path().join("settings.json");
+    let blue = root.path().join("BlueCG");
+    let classic = root.path().join("魔力宝贝怀旧");
+    let mut settings: Settings =
+        serde_json::from_str(&serde_json::json!({ "cg_dir": blue }).to_string()).unwrap();
+    assert!(settings.client_dirs.is_empty());
+
+    assert!(settings.migrate_client_directories());
+    assert_eq!(
+        settings.client_dir(ClientKind::BlueCg),
+        Some(blue.as_path())
+    );
+    assert_eq!(settings.client_dir(ClientKind::MainlandClassic3000), None);
+    settings.set_client_dir(ClientKind::MainlandClassic3000, classic.clone());
+    settings.set_client_dir(ClientKind::BlueCg, blue.clone());
+
+    let store = SettingsStore::new(&portable, root.path().join("fallback.json"));
+    store.save(&settings).unwrap();
+    let reloaded = store.load();
+    assert_eq!(reloaded.cg_dir.as_deref(), Some(blue.as_path()));
+    assert_eq!(
+        reloaded.client_dir(ClientKind::BlueCg),
+        Some(blue.as_path())
+    );
+    assert_eq!(
+        reloaded.client_dir(ClientKind::MainlandClassic3000),
+        Some(classic.as_path())
+    );
 }
