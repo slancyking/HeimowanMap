@@ -2152,21 +2152,7 @@ impl MapLibraryUi {
                         } else if let Some(point) = hovering_gathering {
                             gathering_tooltip_text(point, view.chinese_script)
                         } else if let Some(route) = hovering_route {
-                            format!(
-                                "{} · {}\n{}：{}\n{}：{} 个路径点\n{}：{}",
-                                self.t("路线", view.chinese_script),
-                                route.name,
-                                self.t("方案", view.chinese_script),
-                                route.scheme_name,
-                                self.t("路径点", view.chinese_script),
-                                route.waypoints.len(),
-                                self.t("备注", view.chinese_script),
-                                if route.note.is_empty() {
-                                    self.t("无", view.chinese_script)
-                                } else {
-                                    route.note.clone()
-                                }
-                            )
+                            saved_route_tooltip_text(route, view.chinese_script)
                         } else {
                             self.t(&format!("东 {}, 南 {}", east, south), view.chinese_script)
                         };
@@ -3418,7 +3404,7 @@ pub(crate) fn annotation_glyph(kind: AnnotationKind) -> &'static str {
     }
 }
 
-fn hovered_saved_route(
+pub(crate) fn hovered_saved_route(
     routes: &[MapRouteView],
     cursor: Pos2,
     to_screen: impl Fn(Cell) -> Pos2,
@@ -3447,6 +3433,25 @@ fn hovered_saved_route(
         }
     }
     closest.map(|(route, _)| route)
+}
+
+pub(crate) fn saved_route_tooltip_text(route: &MapRouteView, script: ChineseScript) -> String {
+    format!(
+        "{} · {}\n{}：{}\n{}：{} {}\n{}：{}",
+        ui_text("路线", script),
+        route.name,
+        ui_text("方案", script),
+        route.scheme_name,
+        ui_text("路径点", script),
+        route.waypoints.len(),
+        ui_text("个路径点", script),
+        ui_text("备注", script),
+        if route.note.is_empty() {
+            ui_text("无", script)
+        } else {
+            route.note.clone()
+        }
+    )
 }
 
 fn point_to_segment_distance(point: Pos2, start: Pos2, end: Pos2) -> f32 {

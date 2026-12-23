@@ -1,9 +1,6 @@
 use cg_clues::MapClue;
 use cg_core::ClientKind;
-use cg_settings::{
-    import_legacy_cg_stair_finder, GameTextScript, Settings, SettingsStore, UpdateSource,
-    WindowBounds,
-};
+use cg_settings::{GameTextScript, Settings, SettingsStore, UpdateSource, WindowBounds};
 use std::fs;
 use tempfile::tempdir;
 
@@ -164,93 +161,6 @@ fn save_prefers_portable_file_and_round_trips() {
     assert_eq!(portable, store.save(&settings).unwrap());
     assert_eq!(settings, store.load());
     assert!(!root.path().join("portable.json.tmp").exists());
-}
-
-#[test]
-fn imports_portable_settings_from_the_previous_csharp_product() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("CgStairFinder.json");
-    fs::write(
-        &path,
-        r#"{
-          "version": 1,
-          "cgDir": "F:\\BlueCG",
-          "window": {"x": 1841, "y": 253, "width": 1636, "height": 1024},
-          "topMost": true,
-          "darkMode": true,
-          "npcVisible": true,
-          "followPlayer": true,
-          "mapClues": [{
-            "sourceMapPath": "map\\1\\3\\2855.dat",
-            "sourceMapName": "随机迷宫",
-            "name": "宝箱",
-            "east": 12,
-            "south": 34,
-            "observedAtUtcTicks": 639000000000000000
-          }],
-          "mapZooms": [{"mapPath": "map\\0\\1500.dat", "zoom": 2.5}]
-        }"#,
-    )
-    .unwrap();
-
-    let imported = import_legacy_cg_stair_finder(&path).expect("legacy settings");
-
-    assert_eq!(
-        imported.cg_dir.as_deref(),
-        Some(std::path::Path::new("F:\\BlueCG"))
-    );
-    assert_eq!(
-        imported.window,
-        Some(WindowBounds {
-            x: 1841,
-            y: 253,
-            width: 1636,
-            height: 1024,
-        })
-    );
-    assert!(imported.top_most);
-    assert!(imported.dark_mode);
-    assert!(imported.npc_visible);
-    assert!(imported.follow_player);
-    assert!(imported.stair_guidance);
-    assert_eq!(imported.map_zooms.get("map\\0\\1500.dat"), Some(&2.5));
-    assert_eq!(imported.clues.len(), 1);
-    assert_eq!(imported.clues[0].name, "宝箱");
-    assert_eq!((imported.clues[0].east, imported.clues[0].south), (12, 34));
-    assert_eq!(imported.clues[0].observed_at, 1_764_403_200);
-}
-
-#[test]
-fn invalid_legacy_settings_are_ignored_without_touching_the_file() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("CgStairFinder.json");
-    fs::write(&path, "{ broken").unwrap();
-
-    assert!(import_legacy_cg_stair_finder(&path).is_none());
-    assert!(path.exists());
-}
-
-#[test]
-fn legacy_null_collections_and_missing_fields_use_defaults() {
-    let root = tempdir().unwrap();
-    let path = root.path().join("CgStairFinder.json");
-    fs::write(
-        &path,
-        r#"{"version":1,"cgDir":"F:\\BlueCG","mapClues":null,"mapZooms":null}"#,
-    )
-    .unwrap();
-
-    let imported = import_legacy_cg_stair_finder(&path).expect("legacy settings");
-
-    assert_eq!(
-        imported.cg_dir.as_deref(),
-        Some(std::path::Path::new("F:\\BlueCG"))
-    );
-    assert!(imported.clues.is_empty());
-    assert!(imported.map_zooms.is_empty());
-    assert!(imported.npc_visible);
-    assert!(imported.follow_player);
-    assert!(imported.stair_guidance);
 }
 
 #[test]

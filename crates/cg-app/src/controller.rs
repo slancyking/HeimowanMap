@@ -19,10 +19,7 @@ use cg_map::{
     MapColors, MapData, MapPixels, MarkerKind, TeleportGroup, TerrainMap,
 };
 use cg_route::{RoutePlan, RoutePlanner};
-use cg_settings::{
-    import_legacy_cg_stair_finder, read_settings_without_writing, Settings, SettingsStore,
-    WindowBounds,
-};
+use cg_settings::{read_settings_without_writing, Settings, SettingsStore, WindowBounds};
 use cg_ui::app::{DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE, WINDOW_LAYOUT_VERSION};
 use cg_ui::view_model::{
     AnnotationVisibility, ConnectionStatus, GatheringAreaView, GatheringVisibility, MapLibraryView,
@@ -138,10 +135,6 @@ impl AppController {
             .map(PathBuf::from)
             .unwrap_or_else(|| exe_dir.clone());
         let fallback = portable.clone();
-        let legacy_paths = [
-            exe_dir.join("CgStairFinder.json"),
-            app_data.join("CgStairFinder").join("CgStairFinder.json"),
-        ];
         let settings_store = SettingsStore::new(portable.clone(), fallback.clone());
         log::info!(
             target: "heimowan_map::startup",
@@ -162,11 +155,7 @@ impl AppController {
             dirty = true;
             read_settings_without_writing(previous).unwrap_or_default()
         } else {
-            let imported = legacy_paths
-                .iter()
-                .find_map(|path| import_legacy_cg_stair_finder(path));
-            dirty = imported.is_some();
-            imported.unwrap_or_default()
+            Settings::default()
         };
         if migrate_window_layout(&mut settings) {
             dirty = true;
