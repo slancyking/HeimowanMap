@@ -3,14 +3,15 @@
 use crate::icon_cache::GatheringIconCache;
 use crate::map_view::{
     annotation_color, annotation_glyph, annotation_kind_label, gathering_tooltip_text,
-    overlapping_marker_centers, paint_annotation_marker, paint_saved_route, route_style_color,
-    MapLibraryUi,
+    hovered_saved_route, overlapping_marker_centers, paint_annotation_marker, paint_saved_route,
+    route_style_color, saved_route_tooltip_text, MapLibraryUi,
 };
 use crate::task_panel::TaskPanelUi;
 use crate::theme::Theme;
 use crate::view_model::{
     direction_arrow, map_file_name, ConnectionStatus, GatheringAreaView, GatheringItemView,
-    GatheringLocationView, GatheringPointView, MapScene, StairPoint, UiAction, ViewModel,
+    GatheringLocationView, GatheringPointView, MapRouteView, MapScene, StairPoint, UiAction,
+    ViewModel,
 };
 use cg_clues::parse_coordinate;
 use cg_core::chinese::{ui_text, ChineseScript};
@@ -2246,10 +2247,17 @@ impl MapperUi {
                         navigates_on_click: true,
                     });
                 }
-                let hovered_marker = response
+                let map_pointer = response
                     .hover_pos()
-                    .filter(|_| !pointer_on_map_chrome)
+                    .filter(|_| !pointer_on_map_chrome);
+                let hovered_marker = map_pointer
                     .and_then(|pointer| hovered_marker_at(pointer, &hover_markers));
+                let hovered_route = hovered_live_route(
+                    map_pointer,
+                    hovered_marker,
+                    &view.live_routes,
+                    to_screen,
+                );
                 let hovered_key = hovered_marker.map(|marker| marker.key.clone());
                 if self.hovered_map_marker != hovered_key {
                     self.hovered_map_marker = hovered_key;
@@ -2443,14 +2451,22 @@ impl MapperUi {
                     );
                 }
                 if let (Some(cursor), Some(cell)) = (response.hover_pos(), self.hover_cell) {
+                    let route_tooltip = hovered_route
+                        .map(|route| saved_route_tooltip_text(route, view.chinese_script));
+                    let route_is_hovered = route_tooltip.is_some();
                     let mut raw = hovered_marker
                         .and_then(|marker| marker.tooltip.as_ref())
                         .cloned()
+                        .or(route_tooltip)
                         .unwrap_or_else(|| format!("东 {}, 南 {}", cell.east, cell.south));
                     if hovered_marker.is_some_and(|marker| marker.navigates_on_click) {
                         raw.push_str("\n单击导航");
                     }
-                    let text = ui_text(&raw, view.chinese_script);
+                    let text = if route_is_hovered {
+                        raw
+                    } else {
+                        ui_text(&raw, view.chinese_script)
+                    };
                     let text_color = theme.text;
                     let tooltip_size = if hovered_marker
                         .is_some_and(|marker| marker.kind == HoveredMarkerKind::Annotation)
@@ -3576,6 +3592,18 @@ fn hovered_marker_at(pointer: Pos2, markers: &[HoveredMapMarker]) -> Option<&Hov
         })
 }
 
+fn hovered_live_route<'a>(
+    pointer: Option<Pos2>,
+    hovered_marker: Option<&HoveredMapMarker>,
+    routes: &'a [MapRouteView],
+    to_screen: impl Fn(Cell) -> Pos2,
+) -> Option<&'a MapRouteView> {
+    if hovered_marker.is_some() {
+        return None;
+    }
+    pointer.and_then(|pointer| hovered_saved_route(routes, pointer, to_screen))
+}
+
 fn is_valid_game_directory(directory: &str) -> bool {
     let path = std::path::Path::new(directory.trim());
     !directory.trim().is_empty()
@@ -4287,6 +4315,59 @@ mod tests {
             Some("npc:10:10")
         );
         assert!(hovered_marker_at(pos2(130.0, 100.0), &markers).is_none());
+    }
+
+    #[test]
+    fn main_map_hover_finds_visible_routes_but_keeps_markers_on_top() {
+        let routes = vec![MapRouteView {
+            id: "route".to_owned(),
+            scheme_id: "scheme".to_owned(),
+            scheme_name: "任务".to_owned(),
+            name: "沿墙路线".to_owned(),
+            note: "终点在宝箱旁".to_owned(),
+            waypoints: vec![Cell::new(0, 0), Cell::new(4, 4)],
+            direction: RouteDirection::None,
+            style: RouteStyle::Recommended,
+            visible: true,
+            accent: [47, 143, 112],
+            editing: false,
+        }];
+        let to_screen = |cell: Cell| pos2(cell.east as f32 * 10.0, cell.south as f32 * 10.0);
+        let marker = HoveredMapMarker {
+            key: "npc".to_owned(),
+            cell: Cell::new(2, 2),
+            position: pos2(20.0, 20.0),
+            radius: 14.0,
+            priority: 30,
+            tooltip: Some("NPC".to_owned()),
+            kind: HoveredMarkerKind::Standard,
+            navigates_on_click: true,
+        };
+
+        assert_eq!(
+            hovered_live_route(Some(pos2(20.0, 23.0)), None, &routes, to_screen)
+                .map(|route| route.id.as_str()),
+            Some("route")
+        );
+        assert!(
+            hovered_live_route(Some(pos2(20.0, 23.0)), Some(&marker), &routes, to_screen).is_none()
+        );
+        assert!(hovered_live_route(Some(pos2(20.0, 3.0)), None, &routes, to_screen).is_none());
+        assert!(hovered_live_route(None, None, &routes, to_screen).is_none());
+        assert_eq!(
+            saved_route_tooltip_text(&routes[0], ChineseScript::Simplified),
+            "路线 · 沿墙路线\n方案：任务\n路径点：2 个路径点\n备注：终点在宝箱旁"
+        );
+        let mut without_note = routes[0].clone();
+        without_note.note.clear();
+        assert_eq!(
+            saved_route_tooltip_text(&without_note, ChineseScript::Simplified),
+            "路线 · 沿墙路线\n方案：任务\n路径点：2 个路径点\n备注：无"
+        );
+        assert_eq!(
+            saved_route_tooltip_text(&routes[0], ChineseScript::Traditional),
+            "路線 · 沿墙路线\n方案：任务\n路徑點：2 個路徑點\n備註：终点在宝箱旁"
+        );
     }
 
     #[test]
