@@ -27,6 +27,7 @@ const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon.png");
 struct DesktopApp {
     controller: AppController,
     presentation: cg_ui::app::MapperUi,
+    npc_finder_notifier: NpcFinderNotifier,
     pending_update_ack: Option<(std::path::PathBuf, String)>,
     applied_window_level: Option<bool>,
     applied_title: Option<String>,
@@ -43,9 +44,12 @@ impl DesktopApp {
         log::info!(target: "heimowan_map::startup", "[界面] 创建界面状态");
         let presentation = cg_ui::app::MapperUi::default();
         log::info!(target: "heimowan_map::startup", "[界面] 界面状态已创建");
+        let npc_finder_notifier =
+            NpcFinderNotifier::starting_at(controller.npc_finder_notification_serial());
         Self {
             controller,
             presentation,
+            npc_finder_notifier,
             pending_update_ack,
             applied_window_level: None,
             applied_title: None,
@@ -53,6 +57,24 @@ impl DesktopApp {
             first_ui_logged: false,
             exit_logged: false,
         }
+    }
+
+    fn notify_npc_finder(&mut self, ctx: &egui::Context) {
+        let serial = self.controller.npc_finder_notification_serial();
+        let sound_enabled = self.controller.npc_finder_sound_enabled();
+        self.npc_finder_notifier.synchronize(
+            serial,
+            sound_enabled,
+            || {
+                let focused = ctx.input(|input| input.viewport().focused == Some(true));
+                if !focused {
+                    ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(
+                        egui::UserAttentionType::Informational,
+                    ));
+                }
+            },
+            notify_npc_found,
+        );
     }
 }
 
@@ -63,6 +85,7 @@ impl App for DesktopApp {
             log::info!(target: "heimowan_map::startup", "[运行] 已进入首个逻辑帧");
         }
         self.controller.poll_if_due();
+        self.notify_npc_finder(ctx);
         if self.controller.exit_requested() {
             if !self.exit_logged {
                 self.exit_logged = true;
@@ -420,6 +443,46 @@ fn run_desktop(
     }
 }
 
+#[derive(Default)]
+struct NpcFinderNotifier {
+    applied_serial: u64,
+}
+
+impl NpcFinderNotifier {
+    fn starting_at(serial: u64) -> Self {
+        Self {
+            applied_serial: serial,
+        }
+    }
+
+    fn synchronize(
+        &mut self,
+        serial: u64,
+        sound_enabled: bool,
+        mut request_attention: impl FnMut(),
+        mut play_sound: impl FnMut(),
+    ) -> bool {
+        if serial <= self.applied_serial {
+            return false;
+        }
+        self.applied_serial = serial;
+        request_attention();
+        if sound_enabled {
+            play_sound();
+        }
+        true
+    }
+}
+
+fn notify_npc_found() {
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(
+            windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK,
+        );
+    }
+}
+
 fn wgpu_configuration(software_only: bool) -> eframe::WgpuConfiguration {
     use eframe::egui_wgpu::{adapter_info_summary, WgpuConfiguration, WgpuSetup};
     use eframe::wgpu::{Backends, DeviceType};
@@ -475,4 +538,23 @@ fn wgpu_configuration(software_only: bool) -> eframe::WgpuConfiguration {
         }));
     }
     configuration
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notifier_emits_attention_once_and_respects_sound_preference() {
+        let mut notifier = NpcFinderNotifier::starting_at(0);
+        let mut attention = 0;
+        let mut sounds = 0;
+
+        assert!(notifier.synchronize(1, true, || attention += 1, || sounds += 1));
+        assert!(!notifier.synchronize(1, true, || attention += 1, || sounds += 1));
+        assert_eq!((attention, sounds), (1, 1));
+
+        assert!(notifier.synchronize(2, false, || attention += 1, || sounds += 1));
+        assert_eq!((attention, sounds), (2, 1));
+    }
 }
