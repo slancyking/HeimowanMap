@@ -472,6 +472,62 @@ pub struct MapLibraryView {
     pub route_save_revision: u64,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum NpcFinderViewState {
+    #[default]
+    Hidden,
+    Searching {
+        target_name: String,
+        paused: bool,
+    },
+    Found {
+        target_name: String,
+        matched_name: String,
+        cell: Cell,
+        matching_count: usize,
+        map_available: bool,
+        navigating: bool,
+        remaining_steps: Option<usize>,
+    },
+    Notice {
+        target_name: String,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NpcFinderView {
+    pub state: NpcFinderViewState,
+    pub sound_enabled: bool,
+    pub available_names: Vec<String>,
+}
+
+impl NpcFinderView {
+    pub fn target_name(&self) -> Option<&str> {
+        match &self.state {
+            NpcFinderViewState::Hidden => None,
+            NpcFinderViewState::Searching { target_name, .. }
+            | NpcFinderViewState::Found { target_name, .. }
+            | NpcFinderViewState::Notice { target_name } => Some(target_name),
+        }
+    }
+
+    pub fn overlays_map(&self) -> bool {
+        !matches!(self.state, NpcFinderViewState::Hidden)
+    }
+
+    pub fn found_target(&self) -> Option<(Cell, bool, bool)> {
+        match self.state {
+            NpcFinderViewState::Found {
+                cell,
+                map_available,
+                navigating,
+                ..
+            } => Some((cell, map_available, navigating)),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct ViewModel {
     pub version: String,
@@ -494,6 +550,7 @@ pub struct ViewModel {
     pub selected_key: Option<String>,
     pub selected_cell: Option<Cell>,
     pub npc_visible: bool,
+    pub npc_finder: NpcFinderView,
     pub chinese_script: ChineseScript,
     pub follow_player: bool,
     pub stair_guidance: bool,
@@ -542,6 +599,12 @@ pub enum UiAction {
     RelaunchElevated,
     Stop,
     SetNpcVisible(bool),
+    StartNpcFinder {
+        name: String,
+    },
+    DismissNpcFinder,
+    NavigateNpcFinder,
+    SetNpcFinderSound(bool),
     SetChineseScript(ChineseScript),
     SetFollow(bool),
     SetStairGuidance(bool),
@@ -745,5 +808,23 @@ mod tests {
                 (Some(GatheringSkill::Logging), "伐木"),
             ]
         );
+    }
+
+    #[test]
+    fn npc_finder_view_distinguishes_hidden_and_visible_states() {
+        let hidden = NpcFinderView::default();
+        assert_eq!(hidden.target_name(), None);
+        assert!(!hidden.overlays_map());
+
+        let searching = NpcFinderView {
+            state: NpcFinderViewState::Searching {
+                target_name: "仓库管理员".into(),
+                paused: false,
+            },
+            sound_enabled: true,
+            available_names: vec!["仓库管理员".into()],
+        };
+        assert_eq!(searching.target_name(), Some("仓库管理员"));
+        assert!(searching.overlays_map());
     }
 }

@@ -5,6 +5,7 @@ use crate::map_source::{
     enrich_teleports_for_map, file_stamp, merge_live_updates_into_imported,
     select_static_overlay_source, FileStamp, OverlayCache, OverlayCacheKey,
 };
+use crate::npc_finder::{NpcFinder, NpcFinderNotice};
 use crate::tasks::{ResolvedTaskMap, TaskState};
 use crate::update::UpdateManager;
 use cg_clues::chat_log::ChatLogReader;
@@ -26,7 +27,8 @@ use cg_settings::{read_settings_without_writing, Settings, SettingsStore, Window
 use cg_ui::app::{DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE, WINDOW_LAYOUT_VERSION};
 use cg_ui::view_model::{
     AnnotationVisibility, ConnectionStatus, GatheringAreaView, GatheringVisibility, MapLibraryView,
-    MapScene, NamedPoint, RouteView, StairPoint, UiAction, ViewModel, WindowChoice,
+    MapScene, NamedPoint, NpcFinderView, NpcFinderViewState, RouteView, StairPoint, UiAction,
+    ViewModel, WindowChoice,
 };
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -80,6 +82,7 @@ pub struct AppController {
     loaded: Option<LoadedMap>,
     overlay_cache: OverlayCache,
     snapshot: GameSnapshot,
+    npc_finder: NpcFinder,
     route: Option<Arc<RoutePlan>>,
     route_key: Option<(Cell, Cell, u64)>,
     selected_cell: Option<Cell>,
@@ -245,6 +248,7 @@ impl AppController {
             loaded: None,
             overlay_cache: OverlayCache::default(),
             snapshot: GameSnapshot::default(),
+            npc_finder: NpcFinder::default(),
             route: None,
             route_key: None,
             selected_cell: None,
@@ -378,6 +382,7 @@ impl AppController {
                     self.window_title_for_log(process_id)
                 );
                 self.selected_process_id = Some(process_id);
+                self.npc_finder.reset_session();
                 self.tracker.start(process_id);
                 self.reader = None;
                 self.snapshot = GameSnapshot::default();
@@ -407,6 +412,7 @@ impl AppController {
                     self.selected_process_id
                 );
                 self.tracker.stop();
+                self.npc_finder.reset_session();
                 self.reader = None;
                 self.snapshot = GameSnapshot::default();
                 self.route = None;
@@ -428,6 +434,35 @@ impl AppController {
                 self.settings.npc_visible = visible;
                 self.save_settings();
                 self.last_poll = None;
+            }
+            UiAction::StartNpcFinder { name } => {
+                if client_capabilities(self.active_client()).dynamic_npcs {
+                    if let Some(path) = self.tracker.visible_map_path().map(str::to_owned) {
+                        if self.npc_finder.start(&name, &path) {
+                            log::info!(
+                                target: "heimowan_map::runtime",
+                                "[操作] 开始寻找 NPC：name={name:?}，map={path:?}"
+                            );
+                            self.last_poll = None;
+                        }
+                    }
+                }
+            }
+            UiAction::DismissNpcFinder => self.npc_finder.dismiss(),
+            UiAction::NavigateNpcFinder => {
+                if let Some(cell) = self.npc_finder.found().map(|found| found.cell) {
+                    if self
+                        .tracker
+                        .visible_map_path()
+                        .is_some_and(|path| self.npc_finder.map_matches(path))
+                    {
+                        self.start_npc_finder_navigation(cell);
+                    }
+                }
+            }
+            UiAction::SetNpcFinderSound(enabled) => {
+                self.settings.npc_finder_sound = enabled;
+                self.save_settings();
             }
             UiAction::SetChineseScript(script) => {
                 self.settings.set_game_text_script(script);
@@ -977,6 +1012,43 @@ impl AppController {
         }
     }
 
+    fn start_npc_finder_navigation(&mut self, cell: Cell) {
+        self.automatic_target = false;
+        self.tracker
+            .select_item(Some(format!("npc-finder:{}:{}", cell.east, cell.south)));
+        self.selected_cell = Some(cell);
+        self.tracker.set_target(Some(cell));
+        self.rebuild_route();
+    }
+
+    fn advance_npc_finder(&mut self) {
+        if self
+            .npc_finder
+            .observe(&self.snapshot.npcs, self.snapshot.player)
+        {
+            if let Some(cell) = self.npc_finder.found().map(|found| found.cell) {
+                log::info!(
+                    target: "heimowan_map::runtime",
+                    "[NPC 寻找] 已发现目标并自动开始导航：cell=({}, {})，同名数量={}",
+                    cell.east,
+                    cell.south,
+                    self.npc_finder
+                        .found()
+                        .map_or(0, |found| found.matching_count)
+                );
+                self.start_npc_finder_navigation(cell);
+            }
+        }
+    }
+
+    pub fn npc_finder_notification_serial(&self) -> u64 {
+        self.npc_finder.notification_serial()
+    }
+
+    pub fn npc_finder_sound_enabled(&self) -> bool {
+        self.settings.npc_finder_sound
+    }
+
     fn visible_task_map_bounds(&self) -> Option<(i32, i32)> {
         let path = self.tracker.visible_map_path()?;
         let loaded = self.loaded.as_ref()?;
@@ -1116,6 +1188,56 @@ impl AppController {
                 );
                 format!("{title} - {}{dots}", self.ui_text("离线中"))
             }
+        }
+    }
+
+    fn npc_finder_view(&self) -> NpcFinderView {
+        let mut available_names = Vec::new();
+        for npc in &self.snapshot.npcs {
+            let name = self.game_text(&npc.name);
+            if !name.is_empty() && !available_names.contains(&name) {
+                available_names.push(name);
+            }
+        }
+        let state = if let Some(found) = self.npc_finder.found() {
+            let map_available = self
+                .tracker
+                .visible_map_path()
+                .is_none_or(|path| self.npc_finder.map_matches(path));
+            let navigating = map_available
+                && self.tracker.target() == Some(found.cell)
+                && self.route.is_some();
+            NpcFinderViewState::Found {
+                target_name: self.npc_finder.target_name().unwrap_or_default().to_owned(),
+                matched_name: self.game_text(&found.name),
+                cell: found.cell,
+                matching_count: found.matching_count,
+                map_available,
+                navigating,
+                remaining_steps: navigating.then(|| {
+                    self.route
+                        .as_ref()
+                        .map_or(0, |plan| plan.path.len().saturating_sub(1))
+                }),
+            }
+        } else if self.npc_finder.searching() {
+            NpcFinderViewState::Searching {
+                target_name: self.npc_finder.target_name().unwrap_or_default().to_owned(),
+                paused: self.tracker.connection() != ConnectionState::Online
+                    || self.tracker.visible_map_path().is_none(),
+            }
+        } else if let Some(NpcFinderNotice::MapChanged { target_name }) = self.npc_finder.notice()
+        {
+            NpcFinderViewState::Notice {
+                target_name: target_name.clone(),
+            }
+        } else {
+            NpcFinderViewState::Hidden
+        };
+        NpcFinderView {
+            state,
+            sound_enabled: self.settings.npc_finder_sound,
+            available_names,
         }
     }
 
@@ -1463,6 +1585,7 @@ impl AppController {
             selected_key: self.tracker.selected_item().map(str::to_owned),
             selected_cell: self.selected_cell,
             npc_visible: self.settings.npc_visible,
+            npc_finder: self.npc_finder_view(),
             chinese_script: self.settings.game_text_script,
             follow_player: self.settings.follow_player,
             stair_guidance: self.settings.stair_guidance,
@@ -1619,7 +1742,7 @@ impl AppController {
         let Some((_, reader)) = self.reader.as_ref() else {
             return;
         };
-        let mut snapshot = reader.read(self.settings.npc_visible);
+        let mut snapshot = reader.read(self.settings.npc_visible || self.npc_finder.searching());
         let raw_map_path = snapshot.map_path.clone();
         let title_line_name = extract_line_name(&title, "");
         let memory_line_name = snapshot.memory_identity.line_name.trim();
@@ -1706,6 +1829,8 @@ impl AppController {
             },
             memory_login_ready,
         );
+        self.npc_finder
+            .map_available(self.tracker.visible_map_path());
         let connection_detail = if raw_map_path.is_some() {
             format!(
                 "已连接：pid={process_id}，判定依据={}，地图路径={raw_map_path:?}，地图名={:?}，角色坐标={:?}",
@@ -1735,6 +1860,7 @@ impl AppController {
             return;
         }
         self.snapshot = snapshot;
+        self.advance_npc_finder();
         if let Some(path) = self.tracker.visible_map_path().map(str::to_owned) {
             if active_client == self.guide.library_profile() {
                 self.guide.learn_runtime_map(
@@ -2535,6 +2661,7 @@ mod tests {
                 player: Some(Cell::new(0, 0)),
                 ..GameSnapshot::default()
             },
+            npc_finder: NpcFinder::default(),
             route: None,
             route_key: None,
             selected_cell: None,
@@ -2640,6 +2767,76 @@ mod tests {
         assert_eq!(controller.tracker.selected_item(), Some("npc:2:2"));
         assert_eq!(controller.selected_cell, Some(Cell::new(2, 2)));
         assert!(controller.route.is_some());
+    }
+
+    #[test]
+    fn npc_finder_match_takes_over_navigation_once_and_alert_survives_cancel_navigation() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+
+        controller.apply(UiAction::StartNpcFinder {
+            name: "仓库管理员".to_owned(),
+        });
+        assert!(controller.npc_finder.searching());
+        controller.apply(UiAction::Navigate(Cell::new(3, 3)));
+        assert_eq!(controller.tracker.target(), Some(Cell::new(3, 3)));
+
+        controller.snapshot.npcs = vec![
+            cg_adapter_api::Npc {
+                east: 3,
+                south: 3,
+                name: "仓库管理员".into(),
+                unit_id: 0,
+                model_id: 0,
+            },
+            cg_adapter_api::Npc {
+                east: 1,
+                south: 2,
+                name: "仓库管理员".into(),
+                unit_id: 0,
+                model_id: 0,
+            },
+        ];
+        controller.advance_npc_finder();
+
+        assert_eq!(controller.tracker.target(), Some(Cell::new(1, 2)));
+        assert_eq!(controller.tracker.selected_item(), Some("npc-finder:1:2"));
+        assert!(controller.route.is_some());
+        assert_eq!(controller.npc_finder_notification_serial(), 1);
+        let view = controller.view_model();
+        assert!(matches!(
+            view.npc_finder.state,
+            cg_ui::view_model::NpcFinderViewState::Found {
+                cell: Cell { east: 1, south: 2 },
+                navigating: true,
+                matching_count: 2,
+                ..
+            }
+        ));
+
+        controller.advance_npc_finder();
+        assert_eq!(controller.npc_finder_notification_serial(), 1);
+
+        controller.apply(UiAction::CancelNavigation);
+        assert_eq!(controller.tracker.target(), None);
+        assert!(matches!(
+            controller.view_model().npc_finder.state,
+            cg_ui::view_model::NpcFinderViewState::Found {
+                navigating: false,
+                ..
+            }
+        ));
+
+        controller.apply(UiAction::NavigateNpcFinder);
+        assert_eq!(controller.tracker.target(), Some(Cell::new(1, 2)));
+        assert!(controller.route.is_some());
+
+        controller.apply(UiAction::DismissNpcFinder);
+        assert_eq!(controller.tracker.target(), Some(Cell::new(1, 2)));
+        assert_eq!(
+            controller.view_model().npc_finder.state,
+            cg_ui::view_model::NpcFinderViewState::Hidden
+        );
     }
 
     #[test]
