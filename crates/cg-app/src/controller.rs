@@ -1,7 +1,10 @@
 use crate::game_text::{display_text, display_ui_text};
 use crate::local_maps::{gathering_points, migrate_legacy_data, GatheringNavError, GuideState};
 use crate::map_package::shared_map_path;
-use crate::map_source::merge_live_updates_into_imported;
+use crate::map_source::{
+    enrich_teleports_for_map, file_stamp, merge_live_updates_into_imported,
+    select_static_overlay_source, FileStamp, OverlayCache, OverlayCacheKey,
+};
 use crate::tasks::{ResolvedTaskMap, TaskState};
 use crate::update::UpdateManager;
 use cg_clues::chat_log::ChatLogReader;
@@ -15,10 +18,10 @@ use cg_game::session::{ConnectionState, DetectionTracker, PollInput};
 use cg_game::windows::{list_game_windows, WindowInfo};
 use cg_guide::{AnnotationKind, CoordinatePrecision, GatheringSkill, NavigationRejection};
 use cg_map::{
-    find_stairs, find_teleports, infer_collision_mode, GraphicCatalog, GraphicCatalogCache,
-    MapColors, MapData, MapPixels, MarkerKind, TeleportGroup, TerrainMap,
+    find_stairs, find_teleports, infer_collision_mode, CompositeMap, GraphicCatalog,
+    GraphicCatalogCache, MapColors, MapData, MapPixels, MarkerKind, TeleportGroup, TerrainMap,
 };
-use cg_route::{RoutePlan, RoutePlanner};
+use cg_route::{map_graph_id_from_key, RoutePlan, RoutePlanner, WorldMapGraph};
 use cg_settings::{read_settings_without_writing, Settings, SettingsStore, WindowBounds};
 use cg_ui::app::{DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE, WINDOW_LAYOUT_VERSION};
 use cg_ui::view_model::{
@@ -66,12 +69,6 @@ struct LoadedMap {
     shared_stamp: Option<FileStamp>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FileStamp {
-    length: u64,
-    modified: Option<SystemTime>,
-}
-
 pub struct AppController {
     settings_store: SettingsStore,
     settings: Settings,
@@ -81,6 +78,7 @@ pub struct AppController {
     reader: Option<(u32, GameReader)>,
     catalog_cache: GraphicCatalogCache,
     loaded: Option<LoadedMap>,
+    overlay_cache: OverlayCache,
     snapshot: GameSnapshot,
     route: Option<Arc<RoutePlan>>,
     route_key: Option<(Cell, Cell, u64)>,
@@ -157,6 +155,17 @@ impl AppController {
         } else {
             Settings::default()
         };
+        let detected_script = crate::system_locale::preferred_ui_script();
+        if settings.apply_automatic_language(detected_script) {
+            dirty = true;
+        }
+        log::info!(
+            target: "heimowan_map::startup",
+            "[界面] 语言偏好={:?}，系统识别={:?}，当前界面与游戏文字={:?}",
+            settings.language_preference,
+            detected_script,
+            settings.game_text_script
+        );
         if migrate_window_layout(&mut settings) {
             dirty = true;
             log::info!(
@@ -234,6 +243,7 @@ impl AppController {
             reader: None,
             catalog_cache: GraphicCatalogCache::default(),
             loaded: None,
+            overlay_cache: OverlayCache::default(),
             snapshot: GameSnapshot::default(),
             route: None,
             route_key: None,
@@ -420,7 +430,7 @@ impl AppController {
                 self.last_poll = None;
             }
             UiAction::SetChineseScript(script) => {
-                self.settings.game_text_script = script;
+                self.settings.set_game_text_script(script);
                 self.save_settings();
             }
             UiAction::SetFollow(follow) => {
@@ -748,7 +758,9 @@ impl AppController {
                     style,
                     unix_now(),
                 ) {
-                    Ok(_) => self.guide.set_package_status("已保存路线"),
+                    Ok(_) => self
+                        .guide
+                        .set_package_status("路线已保存并启用，主地图中也会显示"),
                     Err(error) => self
                         .guide
                         .set_package_status(format!("保存路线失败：{error}")),
@@ -1002,66 +1014,64 @@ impl AppController {
             .guide
             .gathering_navigation_target(location_id, current_map_id.as_deref())
         {
-            Ok(cell) => {
-                let in_bounds = self.loaded.as_ref().is_some_and(|loaded| {
-                    cell.east >= 0
-                        && cell.south >= 0
-                        && cell.east < loaded.terrain.width()
-                        && cell.south < loaded.terrain.height()
-                });
-                if !in_bounds {
-                    self.guide.set_gathering_message(Some(
-                        "这条采集坐标超出当前地图范围，不能导航".to_owned(),
-                    ));
-                    return;
-                }
-                self.tracker.select_item(Some(location_id.to_owned()));
-                self.automatic_target = false;
-                self.selected_cell = Some(cell);
-                self.tracker.set_target(Some(cell));
-                self.rebuild_route();
-                if self.route.is_none() {
-                    self.guide.set_gathering_message(Some(
-                        "当前无法到达这个坐标，或角色位置尚未读取".to_owned(),
-                    ));
-                } else {
-                    self.guide.set_gathering_message(None);
-                }
-            }
-            Err(error) => {
-                let message = match error {
-                    GatheringNavError::NoCurrentMap => "请先开始检测并进入对应地图".to_owned(),
-                    GatheringNavError::Rejected { reason, location } => match reason {
-                        NavigationRejection::MissingLocation => "找不到这条采集坐标".to_owned(),
-                        NavigationRejection::DifferentMap => {
-                            let place = location
-                                .map(|(_, place, _)| place)
-                                .filter(|place| !place.is_empty())
-                                .unwrap_or_else(|| "另一张地图".to_owned());
-                            format!("这个坐标位于另一张地图，需要先到达：{place}")
-                        }
-                        NavigationRejection::Imprecise => {
-                            let detail = location
-                                .and_then(|(_, _, precision)| {
-                                    (precision != CoordinatePrecision::Exact).then_some(
-                                        match precision {
-                                            CoordinatePrecision::Nearby => "这是附近位置",
-                                            CoordinatePrecision::Area => "这是范围资料",
-                                            CoordinatePrecision::Exact => "",
-                                        },
-                                    )
-                                })
-                                .unwrap_or("资料精度不足");
-                            format!("{detail}，只能查看，不能直接导航")
-                        }
-                        NavigationRejection::OutOfBounds => {
-                            "这条采集坐标没有明确格子，不能导航".to_owned()
-                        }
-                    },
-                };
-                self.guide.set_gathering_message(Some(message));
-            }
+            Ok(cell) => self.start_local_gathering_navigation(location_id, cell),
+            Err(error) => self.set_gathering_navigation_error(error),
         }
+    }
+
+    fn start_local_gathering_navigation(&mut self, location_id: &str, cell: Cell) {
+        let in_bounds = self.loaded.as_ref().is_some_and(|loaded| {
+            cell.east >= 0
+                && cell.south >= 0
+                && cell.east < loaded.terrain.width()
+                && cell.south < loaded.terrain.height()
+        });
+        if !in_bounds {
+            self.guide
+                .set_gathering_message(Some("这条采集坐标超出当前地图范围，不能导航".to_owned()));
+            return;
+        }
+        self.tracker.select_item(Some(location_id.to_owned()));
+        self.automatic_target = false;
+        self.selected_cell = Some(cell);
+        self.tracker.set_target(Some(cell));
+        self.rebuild_route();
+        if self.route.is_none() {
+            self.guide
+                .set_gathering_message(Some("当前无法到达这个坐标，或角色位置尚未读取".to_owned()));
+        } else {
+            self.guide.set_gathering_message(None);
+        }
+    }
+
+    fn set_gathering_navigation_error(&mut self, error: GatheringNavError) {
+        let message = match error {
+            GatheringNavError::NoCurrentMap => "请先开始检测并进入对应地图".to_owned(),
+            GatheringNavError::Rejected { reason, location } => match reason {
+                NavigationRejection::MissingLocation => "找不到这条采集坐标".to_owned(),
+                NavigationRejection::DifferentMap => {
+                    let place = location
+                        .map(|(_, place, _)| place)
+                        .filter(|place| !place.is_empty())
+                        .unwrap_or_else(|| "另一张地图".to_owned());
+                    format!("这个坐标位于另一张地图，需要先到达：{place}")
+                }
+                NavigationRejection::Imprecise => {
+                    let detail = location
+                        .and_then(|(_, _, precision)| {
+                            (precision != CoordinatePrecision::Exact).then_some(match precision {
+                                CoordinatePrecision::Nearby => "这是附近位置",
+                                CoordinatePrecision::Area => "这是范围资料",
+                                CoordinatePrecision::Exact => "",
+                            })
+                        })
+                        .unwrap_or("资料精度不足");
+                    format!("{detail}，只能查看，不能直接导航")
+                }
+                NavigationRejection::OutOfBounds => "这条采集坐标没有明确格子，不能导航".to_owned(),
+            },
+        };
+        self.guide.set_gathering_message(Some(message));
     }
 
     pub fn top_most(&self) -> bool {
@@ -1320,7 +1330,6 @@ impl AppController {
                 uses_unknown: plan.uses_unknown,
                 approximate: plan.approximate,
             });
-
         let gathering = self
             .guide
             .gathering_view(current_map_id.as_deref(), self.settings.game_text_script);
@@ -1426,6 +1435,8 @@ impl AppController {
             marker_export_plaintext: self
                 .guide
                 .marker_export_plaintext(self.guide.selected_annotation_scheme()),
+            last_saved_route_id: self.guide.last_saved_route_id().map(str::to_owned),
+            route_save_revision: self.guide.route_save_revision(),
         };
         ViewModel {
             version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -1812,14 +1823,15 @@ impl AppController {
         let Some(game_dir) = self.settings.client_dir(client) else {
             return;
         };
-        let Some(stamp) = file_stamp(&game_dir.join(relative_path)) else {
-            return;
-        };
+        // Keep `None` as a real cache value. A map that was present and then
+        // disappears must fall back to the static base, and a missing map that
+        // later appears must refresh as soon as its first stamp is visible.
+        let stamp = file_stamp(&game_dir.join(relative_path));
         let shared_stamp = (client == ClientKind::BlueCg)
             .then(|| file_stamp(&shared_map_path(self.guide.data_dir(), relative_path)))
             .flatten();
         if !loaded.key.eq_ignore_ascii_case(relative_path)
-            || (loaded.source_stamp == Some(stamp) && loaded.shared_stamp == shared_stamp)
+            || (loaded.source_stamp == stamp && loaded.shared_stamp == shared_stamp)
         {
             return;
         }
@@ -1835,7 +1847,17 @@ impl AppController {
         } else {
             self.active_client()
         };
-        let Some(game_dir) = self.settings.client_dir(client).map(Path::to_path_buf) else {
+        let static_map = if client == ClientKind::BlueCg {
+            map_graph_id_from_key(relative_path).and_then(|id| self.guide.static_map(id))
+        } else {
+            None
+        };
+        let configured_game_dir = self.settings.client_dir(client).map(Path::to_path_buf);
+        let Some(game_dir) = configured_game_dir.or_else(|| {
+            static_map
+                .as_ref()
+                .map(|_| self.guide.data_dir().to_path_buf())
+        }) else {
             let message = format!("尚未设置 {} 游戏目录", client.display_name());
             self.note_map_error(
                 "game-directory-missing".to_owned(),
@@ -1860,32 +1882,7 @@ impl AppController {
         let shared_path = shared_map_path(self.guide.data_dir(), relative_path);
         let shared_enabled = client == ClientKind::BlueCg;
         let shared_stamp_before = shared_enabled.then(|| file_stamp(&shared_path)).flatten();
-        let map = match MapData::load(&full_path) {
-            Ok(map) => map,
-            Err(error) => {
-                if preserve_navigation {
-                    self.note_map_error(
-                        format!("refresh|{relative_path}|{error}"),
-                        true,
-                        format!(
-                            "[地图] 刷新时读取地图失败：map={relative_path}，错误={error}；暂时保留已载入地图"
-                        ),
-                    );
-                    return;
-                }
-                self.note_map_error(
-                    format!("load|{relative_path}|{error}"),
-                    false,
-                    format!(
-                        "[地图] 读取地图失败：map={relative_path}，路径={}，错误={error}",
-                        full_path.display()
-                    ),
-                );
-                self.status_error = Some(format!("无法读取地图文件：{error}"));
-                self.loaded = None;
-                return;
-            }
-        };
+        let local_result = MapData::load(&full_path);
         let imported_result = shared_stamp_before.map(|_| MapData::load(&shared_path));
         let stamp_after = file_stamp(&full_path);
         let shared_stamp_after = shared_enabled.then(|| file_stamp(&shared_path)).flatten();
@@ -1906,86 +1903,277 @@ impl AppController {
             Some(Err(error)) => {
                 log::warn!(
                     target: "heimowan_map::runtime",
-                    "[地图] 读取导入探索地图失败，将仅使用本机地图：map={relative_path}，路径={}，错误={error}",
+                    "[地图] 读取导入探索地图失败，将忽略该文件：map={relative_path}，路径={}，错误={error}",
                     shared_path.display()
                 );
                 None
             }
             None => None,
         };
-        let (map, imported_baseline) = match imported {
-            Some(imported) => match merge_live_updates_into_imported(&map, &imported) {
-                Some(merged) => (merged, true),
-                None => {
+        let local = match local_result {
+            Ok(map) => Some(map),
+            Err(error) => {
+                if static_map.is_some() {
                     log::warn!(
                         target: "heimowan_map::runtime",
-                        "[地图] 忽略尺寸不匹配的导入探索地图：map={relative_path}，本机={}×{}，导入={}×{}",
-                        map.width,
-                        map.height,
-                        imported.width,
-                        imported.height
+                        "[地图] 本机 MAP 不可用，回退完整静态底图：map={relative_path}，路径={}，错误={error}",
+                        full_path.display()
                     );
-                    (map, false)
-                }
-            },
-            None => (map, false),
-        };
-        let tile_fingerprint = tile_fingerprint(&map);
-        let flags_fingerprint = flags_fingerprint(&map);
-        if preserve_navigation {
-            if let Some(loaded) = self.loaded.as_mut() {
-                if loaded.key.eq_ignore_ascii_case(relative_path)
-                    && loaded.tile_fingerprint == tile_fingerprint
-                    && loaded.flags_fingerprint == flags_fingerprint
-                {
-                    loaded.source_stamp = stamp_after;
-                    loaded.shared_stamp = shared_stamp_after;
-                    self.status_error = None;
-                    self.last_map_error_log = None;
+                    None
+                } else if preserve_navigation {
+                    self.note_map_error(
+                        format!("refresh|{relative_path}|{error}"),
+                        true,
+                        format!(
+                            "[地图] 刷新时读取地图失败：map={relative_path}，错误={error}；暂时保留已载入地图"
+                        ),
+                    );
+                    return;
+                } else {
+                    self.note_map_error(
+                        format!("load|{relative_path}|{error}"),
+                        false,
+                        format!(
+                            "[地图] 读取地图失败：map={relative_path}，路径={}，错误={error}",
+                            full_path.display()
+                        ),
+                    );
+                    self.status_error = Some(format!("无法读取地图文件：{error}"));
+                    self.loaded = None;
                     return;
                 }
             }
-        }
-        let collision_mode = self
-            .snapshot
-            .collision_mode
-            .unwrap_or_else(|| infer_collision_mode(&map));
-        let reusable_catalog = if preserve_navigation {
-            self.loaded.as_ref().and_then(|loaded| {
-                if loaded.key.eq_ignore_ascii_case(relative_path)
-                    && loaded.tile_fingerprint == tile_fingerprint
-                {
-                    loaded.catalog.clone()
-                } else {
-                    None
-                }
-            })
-        } else {
-            None
         };
-        let (terrain, catalog) = if collision_mode == CollisionMode::GraphicInfo {
-            let catalog = reusable_catalog.unwrap_or_else(|| {
-                log::info!(
-                    target: "heimowan_map::runtime",
-                    "[地图] 载入 GraphicInfo 通行资料：开始，map={relative_path}"
-                );
-                let catalog = Arc::new(if let Some(resources) = resource_profile(client) {
-                    self.catalog_cache.load_for_map(&game_dir, &map, &resources)
-                } else {
-                    GraphicCatalog::new()
-                });
-                log::info!(
-                    target: "heimowan_map::runtime",
-                    "[地图] 载入 GraphicInfo 通行资料：完成，map={relative_path}"
-                );
-                catalog
+
+        let (
+            map,
+            terrain,
+            catalog,
+            collision_mode,
+            imported_baseline,
+            tile_fingerprint,
+            flags_fingerprint,
+            static_applied,
+        ) = if let Some(static_map) = static_map.as_ref() {
+            let imported_baseline = imported.as_ref().is_some_and(|imported| {
+                imported.width == static_map.width() && imported.height == static_map.height()
             });
-            let terrain = TerrainMap::classify_with_mode(&map, catalog.as_ref(), collision_mode);
-            (Arc::new(terrain), Some(catalog))
+            let candidate =
+                select_static_overlay_source(static_map, local.as_ref(), imported.as_ref());
+            if imported_baseline && candidate.is_none() {
+                // `select_static_overlay_source` only returns None for a
+                // matching imported map when its arrays are malformed.
+                log::warn!(
+                    target: "heimowan_map::runtime",
+                    "[地图] 导入探索地图层长度无效，回退静态底图：map={relative_path}"
+                );
+            } else if imported.as_ref().is_some_and(|imported| {
+                imported.width == static_map.width() && imported.height == static_map.height()
+            }) && local.as_ref().is_some_and(|local| {
+                local.width == static_map.width() && local.height == static_map.height()
+            }) {
+                log::info!(
+                    target: "heimowan_map::runtime",
+                    "[地图] 静态底图叠加导入探索与本机已探索格：map={relative_path}"
+                );
+            }
+            let surface = static_map.select_surface(candidate.as_ref());
+            let tile_fingerprint = tile_fingerprint(&surface);
+            let flags_fingerprint = flags_fingerprint(&surface);
+            if preserve_navigation {
+                if let Some(loaded) = self.loaded.as_mut() {
+                    if loaded.key.eq_ignore_ascii_case(relative_path)
+                        && loaded.tile_fingerprint == tile_fingerprint
+                        && loaded.flags_fingerprint == flags_fingerprint
+                    {
+                        loaded.source_stamp = stamp_after;
+                        loaded.shared_stamp = shared_stamp_after;
+                        self.status_error = None;
+                        self.last_map_error_log = None;
+                        return;
+                    }
+                }
+            }
+            let collision_mode = self.snapshot.collision_mode.unwrap_or_else(|| {
+                candidate
+                    .as_ref()
+                    .map(infer_collision_mode)
+                    .unwrap_or(CollisionMode::GraphicInfo)
+            });
+            let reusable_catalog = if preserve_navigation {
+                self.loaded.as_ref().and_then(|loaded| {
+                    if loaded.key.eq_ignore_ascii_case(relative_path)
+                        && loaded.tile_fingerprint == tile_fingerprint
+                    {
+                        loaded.catalog.clone()
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            let composite: Arc<CompositeMap>;
+            let catalog: Option<Arc<GraphicCatalog>>;
+            if let Some(candidate) = candidate.as_ref() {
+                let cache_key = OverlayCacheKey::new(
+                    &full_path,
+                    stamp_after,
+                    shared_stamp_after,
+                    static_map,
+                    collision_mode,
+                );
+                if let Some(cached) = self.overlay_cache.get(&cache_key) {
+                    composite = cached.composite;
+                    catalog = cached.catalog;
+                } else {
+                    let (native_terrain, used_catalog) =
+                        if collision_mode == CollisionMode::GraphicInfo {
+                            let loaded_catalog = reusable_catalog.unwrap_or_else(|| {
+                                log::info!(
+                                    target: "heimowan_map::runtime",
+                                    "[地图] 载入 GraphicInfo 通行资料：开始，map={relative_path}"
+                                );
+                                let loaded =
+                                    Arc::new(if let Some(resources) = resource_profile(client) {
+                                        self.catalog_cache
+                                            .load_for_map(&game_dir, candidate, &resources)
+                                    } else {
+                                        GraphicCatalog::new()
+                                    });
+                                log::info!(
+                                    target: "heimowan_map::runtime",
+                                    "[地图] 载入 GraphicInfo 通行资料：完成，map={relative_path}"
+                                );
+                                loaded
+                            });
+                            let native = TerrainMap::classify_with_mode(
+                                candidate,
+                                loaded_catalog.as_ref(),
+                                collision_mode,
+                            );
+                            (native, Some(loaded_catalog))
+                        } else {
+                            (
+                                TerrainMap::classify_with_mode(
+                                    candidate,
+                                    &GraphicCatalog::new(),
+                                    collision_mode,
+                                ),
+                                None,
+                            )
+                        };
+                    let built = Arc::new(
+                        static_map
+                            .overlay_native(candidate, &native_terrain)
+                            .unwrap_or_else(|| static_map.static_only()),
+                    );
+                    self.overlay_cache
+                        .insert(cache_key, Arc::clone(&built), used_catalog.clone());
+                    composite = built;
+                    catalog = used_catalog;
+                }
+            } else {
+                composite = Arc::new(static_map.static_only());
+                catalog = None;
+            }
+            (
+                composite.as_map_data(),
+                Arc::new(composite.terrain().clone()),
+                catalog,
+                collision_mode,
+                imported_baseline,
+                tile_fingerprint,
+                flags_fingerprint,
+                true,
+            )
         } else {
-            let terrain =
-                TerrainMap::classify_with_mode(&map, &GraphicCatalog::new(), collision_mode);
-            (Arc::new(terrain), None)
+            let map = local.expect("non-static maps were validated above");
+            let (map, imported_baseline) = match imported {
+                Some(imported) => match merge_live_updates_into_imported(&map, &imported) {
+                    Some(merged) => (merged, true),
+                    None => {
+                        log::warn!(
+                            target: "heimowan_map::runtime",
+                            "[地图] 忽略尺寸不匹配的导入探索地图：map={relative_path}，本机={}×{}，导入={}×{}",
+                            map.width,
+                            map.height,
+                            imported.width,
+                            imported.height
+                        );
+                        (map, false)
+                    }
+                },
+                None => (map, false),
+            };
+            let tile_fingerprint = tile_fingerprint(&map);
+            let flags_fingerprint = flags_fingerprint(&map);
+            if preserve_navigation {
+                if let Some(loaded) = self.loaded.as_mut() {
+                    if loaded.key.eq_ignore_ascii_case(relative_path)
+                        && loaded.tile_fingerprint == tile_fingerprint
+                        && loaded.flags_fingerprint == flags_fingerprint
+                    {
+                        loaded.source_stamp = stamp_after;
+                        loaded.shared_stamp = shared_stamp_after;
+                        self.status_error = None;
+                        self.last_map_error_log = None;
+                        return;
+                    }
+                }
+            }
+            let collision_mode = self
+                .snapshot
+                .collision_mode
+                .unwrap_or_else(|| infer_collision_mode(&map));
+            let reusable_catalog = if preserve_navigation {
+                self.loaded.as_ref().and_then(|loaded| {
+                    if loaded.key.eq_ignore_ascii_case(relative_path)
+                        && loaded.tile_fingerprint == tile_fingerprint
+                    {
+                        loaded.catalog.clone()
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            let (terrain, catalog) = if collision_mode == CollisionMode::GraphicInfo {
+                let catalog = reusable_catalog.unwrap_or_else(|| {
+                    log::info!(
+                        target: "heimowan_map::runtime",
+                        "[地图] 载入 GraphicInfo 通行资料：开始，map={relative_path}"
+                    );
+                    let catalog = Arc::new(if let Some(resources) = resource_profile(client) {
+                        self.catalog_cache.load_for_map(&game_dir, &map, &resources)
+                    } else {
+                        GraphicCatalog::new()
+                    });
+                    log::info!(
+                        target: "heimowan_map::runtime",
+                        "[地图] 载入 GraphicInfo 通行资料：完成，map={relative_path}"
+                    );
+                    catalog
+                });
+                let terrain =
+                    TerrainMap::classify_with_mode(&map, catalog.as_ref(), collision_mode);
+                (Arc::new(terrain), Some(catalog))
+            } else {
+                let terrain =
+                    TerrainMap::classify_with_mode(&map, &GraphicCatalog::new(), collision_mode);
+                (Arc::new(terrain), None)
+            };
+            (
+                map,
+                terrain,
+                catalog,
+                collision_mode,
+                imported_baseline,
+                tile_fingerprint,
+                flags_fingerprint,
+                false,
+            )
         };
         let pixels = Arc::new(MapPixels::from_kinds(
             map.width as usize,
@@ -1997,7 +2185,16 @@ impl AppController {
             .into_iter()
             .map(|(cell, kind)| StairPoint { cell, kind })
             .collect();
-        let teleports = find_teleports(&terrain);
+        let mut teleports = find_teleports(&terrain);
+        if client == ClientKind::BlueCg {
+            if let Some(map_id) = map_graph_id_from_key(relative_path) {
+                if static_applied {
+                    enrich_teleports_for_map(map_id, static_map.as_deref(), &mut teleports);
+                } else {
+                    WorldMapGraph::bundled().name_teleports(map_id, &mut teleports);
+                }
+            }
+        }
         let zoom_key = map_setting_key(client, relative_path);
         if let Some(zoom) = self.settings.map_zooms.get(&zoom_key).copied() {
             let clamped = zoom.clamp(1.0, 16.0);
@@ -2033,7 +2230,7 @@ impl AppController {
         let loaded = self.loaded.as_ref();
         log::info!(
             target: "heimowan_map::runtime",
-            "[地图] 载入完成：map={relative_path}，尺寸={}×{}，碰撞模式={:?}，楼梯={}，传送点={}，通行资料已附加={}，采用导入底图={imported_baseline}",
+            "[地图] 载入完成：map={relative_path}，尺寸={}×{}，碰撞模式={:?}，楼梯={}，传送点={}，通行资料已附加={}，采用导入底图={imported_baseline}，采用静态底图={static_applied}",
             map.width,
             map.height,
             collision_mode,
@@ -2231,14 +2428,6 @@ fn interval_due(last: Option<Instant>, now: Instant, interval: Duration) -> bool
     last.is_none_or(|last| now.saturating_duration_since(last) >= interval)
 }
 
-fn file_stamp(path: &Path) -> Option<FileStamp> {
-    let metadata = std::fs::metadata(path).ok()?;
-    Some(FileStamp {
-        length: metadata.len(),
-        modified: metadata.modified().ok(),
-    })
-}
-
 fn tile_fingerprint(map: &MapData) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for value in [map.width, map.height, map.len() as i32]
@@ -2341,6 +2530,7 @@ mod tests {
             reader: None,
             catalog_cache: GraphicCatalogCache::default(),
             loaded: None,
+            overlay_cache: OverlayCache::default(),
             snapshot: GameSnapshot {
                 player: Some(Cell::new(0, 0)),
                 ..GameSnapshot::default()
@@ -3552,6 +3742,118 @@ mod tests {
         assert_eq!(CellKind::Walkable, refreshed.terrain.kind_at(2, 0));
         assert_eq!(CellKind::Unexplored, refreshed.terrain.kind_at(3, 0));
         assert_eq!(None, controller.status_error);
+    }
+
+    #[test]
+    fn static_2100_falls_back_when_local_map_is_missing_corrupt_or_wrong_sized() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        let relative = r"map\0\2100.dat";
+        let full = temp.path().join("map").join("0").join("2100.dat");
+        controller.settings.cg_dir = Some(temp.path().to_path_buf());
+        controller.loaded = None;
+
+        controller.load_map(relative);
+        let missing = controller.loaded.as_ref().unwrap();
+        assert_eq!(
+            (missing.terrain.width(), missing.terrain.height()),
+            (100, 100)
+        );
+        assert_eq!(
+            missing
+                .terrain
+                .kinds()
+                .iter()
+                .filter(|kind| **kind == CellKind::Walkable)
+                .count(),
+            4_423
+        );
+        assert!(!missing.terrain.kinds().contains(&CellKind::Unexplored));
+        assert!(missing.teleports.len() >= 7);
+        assert_eq!(missing.source_stamp, None);
+
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(&full, b"not a MAP file").unwrap();
+        controller.refresh_loaded_map_if_changed(relative);
+        let corrupt = controller.loaded.as_ref().unwrap();
+        assert_eq!(
+            corrupt
+                .terrain
+                .kinds()
+                .iter()
+                .filter(|kind| **kind == CellKind::Walkable)
+                .count(),
+            4_423
+        );
+        assert_eq!(corrupt.source_stamp, file_stamp(&full));
+
+        write_test_map(&full, 2, 2, &[0xC000; 4]);
+        controller.refresh_loaded_map_if_changed(relative);
+        let wrong_size = controller.loaded.as_ref().unwrap();
+        assert_eq!(
+            (wrong_size.terrain.width(), wrong_size.terrain.height()),
+            (100, 100)
+        );
+        assert!(!wrong_size.terrain.kinds().contains(&CellKind::Unexplored));
+        assert_eq!(wrong_size.source_stamp, file_stamp(&full));
+    }
+
+    #[test]
+    fn static_overlay_refreshes_for_changed_map_timestamp_and_size_then_falls_back() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        let relative = r"map\0\2100.dat";
+        let full = temp.path().join("map").join("0").join("2100.dat");
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        controller.settings.cg_dir = Some(temp.path().to_path_buf());
+        controller.loaded = None;
+        let static_map = controller.guide.static_map(2_100).unwrap();
+        let walkable = (0..static_map.cell_count())
+            .find(|index| static_map.is_walkable_index(*index))
+            .unwrap();
+        let east = (walkable % 100) as i32;
+        let south = (walkable / 100) as i32;
+
+        let mut ground = vec![0_u16; static_map.cell_count()];
+        let objects = vec![0_u16; static_map.cell_count()];
+        let mut flags = vec![0_u16; static_map.cell_count()];
+        ground[walkable] = 1;
+        flags[walkable] = 0xC100;
+        write_test_map_layers(&full, 100, 100, &ground, &objects, &flags);
+        controller.load_map(relative);
+        let blocked = controller.loaded.as_ref().unwrap();
+        assert_eq!(blocked.terrain.kind_at(east, south), CellKind::Wall);
+        let blocked_revision = blocked.revision;
+
+        // A same-path metadata refresh changes the overlay cache key. The new
+        // explored flag opens the cell without decoding or replacing other maps.
+        flags[walkable] = 0xC000;
+        write_test_map_layers(&full, 100, 100, &ground, &objects, &flags);
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&full)
+            .unwrap();
+        std::io::Write::write_all(&mut file, b"xx").unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(2))
+            .unwrap();
+        drop(file);
+        controller.refresh_loaded_map_if_changed(relative);
+        let reopened = controller.loaded.as_ref().unwrap();
+        assert!(reopened.revision > blocked_revision);
+        assert_eq!(reopened.terrain.kind_at(east, south), CellKind::Walkable);
+        assert_eq!(controller.overlay_cache.len(), 1);
+        assert!(!controller.overlay_cache.is_empty());
+        let reopened_revision = reopened.revision;
+        let reopened_stamp = reopened.source_stamp;
+
+        std::fs::remove_file(&full).unwrap();
+        controller.refresh_loaded_map_if_changed(relative);
+        let fallback = controller.loaded.as_ref().unwrap();
+        assert!(fallback.revision > reopened_revision);
+        assert_ne!(fallback.source_stamp, reopened_stamp);
+        assert_eq!(fallback.source_stamp, None);
+        assert_eq!(fallback.terrain.kind_at(east, south), CellKind::Walkable);
+        assert!(!fallback.terrain.kinds().contains(&CellKind::Unexplored));
     }
 
     #[test]

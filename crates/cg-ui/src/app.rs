@@ -4,7 +4,7 @@ use crate::icon_cache::GatheringIconCache;
 use crate::map_view::{
     annotation_color, annotation_glyph, annotation_kind_label, gathering_tooltip_text,
     hovered_saved_route, overlapping_marker_centers, paint_annotation_marker, paint_saved_route,
-    route_style_color, saved_route_tooltip_text, MapLibraryUi,
+    route_style_color, saved_route_tooltip_text, teleport_tooltip_text, MapLibraryUi,
 };
 use crate::task_panel::TaskPanelUi;
 use crate::theme::Theme;
@@ -154,11 +154,11 @@ const GUIDE_SECTIONS: [(&str, &str); 8] = [
     ),
     (
         "导航与提示",
-        "• 双击地图目标格；或单击楼梯、出口、传送点、NPC、精确采集坐标、道具坐标和玩家标注即可导航。\n• 按 Ctrl+Q 打开“坐标定位”，支持 123 123、123,123、全角数字，也能直接粘贴“NPC(561,387)”这类攻略片段。按 Esc 取消导航。\n• 优先在已探明通路中选择实际距离最近的路线；只有不存在完整已探明路线时才穿越未知区域，整条显示为红色虚线。\n• 开启“楼梯方向提示”后，靠近楼梯、洞口、传送石或传送点会显示方向、剩余格数和高亮圈；点击提示条可直接导航。",
+        "• 双击地图目标格；或单击楼梯、出口、传送点、NPC、精确采集坐标、道具坐标和玩家标注即可导航。\n• 按 Ctrl+Q 打开“坐标定位”，支持 123 123、123,123、全角数字，也能直接粘贴“NPC(561,387)”这类攻略片段。按 Esc 取消导航。\n• 优先在已探明通路中选择实际距离最近的路线；只有不存在完整已探明路线时才穿越未知区域，整条显示为红色虚线。\n• 路线严格遵守当前真实通行模型；不可寻路目标保持“模糊方向”与红色虚线，不会放宽碰撞强行画成蓝色实线。\n• BlueCG 的传送点会按静态出口图显示目标地名，例如“◆ 芙蕾雅”“◆ 大聖堂的入口”，右侧列表、悬停提示和方向提示条使用同一名称；未识别目的地的传送点仍显示“传送点”。点击传送点只会在当前地图导航到该出口格。\n• 开启“楼梯方向提示”后，靠近楼梯、洞口、传送石或传送点会显示方向、剩余格数和高亮圈；点击提示条可直接导航。",
     ),
     (
         "地图库与地图包",
-        "• “地图库”是独立窗口，不要求开始游戏检测。已经打开但被最小化或遮挡时，再次点击主窗口“地图库”会恢复并激活它。\n• 可按名称、繁简别名、编号、采集物或玩家标注名搜索固定地图；点击“导航”后依次点击起点、终点可查看离线路线。\n• 鼠标悬停地图上的采集图标、标注或可见路线时，右侧对应条目会高亮并自动滚动到该条目；添加标注、画路线和选导航点期间暂停联动。\n• “导出地图包”会生成本机全部地图的 .hmmap 文件；“导入地图包”把地图保存到程序目录的 shared_maps，不修改游戏目录。导入地图会作为主地图底图，本机实时探明且不一致的格子再整格替换。大文件在后台处理。\n• 地图库窗口的关闭不会卸载已保存的标记方案或删除地图；需要再次查看时从主窗口重新打开。",
+        "• “地图库”是独立窗口，不要求开始游戏检测。已经打开但被最小化或遮挡时，再次点击主窗口“地图库”会恢复并激活它。\n• 可按名称、繁简别名、编号、采集物或玩家标注名搜索固定地图；地图左上角悬浮“开始导航/取消导航”，依次点击起点和终点可查看离线路线。\n• 离线路线生成后可点路线上的“转为路线标记”，立即保存到当前方案并自动选中，随后可在右侧继续编辑或在主地图查看。\n• 在右侧选中可见路线后，地图上的高亮光点会沿单向路线流动，无方向路线会在首尾之间往返。\n• BlueCG 地图上的跨图传送点可直接点击打开唯一目标；右侧“跨图传送”仍列出出口关系、出口格和谨慎提示，歧义传送点请从右侧选择。该资料仅供查阅与切换地图参考，实际传送由服务器与任务或动态事件决定。\n• 鼠标悬停地图上的采集图标、标注、传送点或可见路线时，右侧对应条目会高亮并自动滚动到该条目；添加标注、画路线和选导航点期间暂停联动。\n• “导出地图包”会生成本机全部地图的 .hmmap 文件；“导入地图包”把地图保存到程序目录的 shared_maps，不修改游戏目录。导入地图会作为主地图底图，本机实时探明且不一致的格子再整格替换。大文件在后台处理。\n• 地图库窗口的关闭不会卸载已保存的标记方案或删除地图；需要再次查看时从主窗口重新打开。",
     ),
     (
         "标记方案与路线",
@@ -166,7 +166,7 @@ const GUIDE_SECTIONS: [(&str, &str); 8] = [
     ),
     (
         "采集资料",
-        "• 点击顶部“采集”，按当前客户端资料包提供的技能和等级选择物品，再展开物品查看位置。\n• 当前地图的精确坐标可以直接点击或双击交给现有寻路；跨地图、附近、全域等范围资料只供查阅，不会误导航。当前地图有范围或全域资料时，地图左上方会显示“本图范围采集”提示。\n• 设置中的“显示采集坐标”是主地图总开关，开启后默认显示资料包提供的全部采集分类；可分别勾选分类，右侧选中某个物品只用于聚焦闪烁，不会隐藏其他已启用分类。该开关不改变采集资料数量。\n• 主要来源随客户端资料包不同，各端只加载本端资料：BlueCG 使用 BlueCG 论坛采集指南帖与水蓝魔力 WIKI「狩猎调查」；大陆怀旧服使用魔力百科的怀旧服花木矿与料理狩猎资料，并在“说明 → 采集资料”中列出当前来源链接。",
+        "• 点击顶部“采集”，按当前客户端资料包提供的技能和等级选择物品，再展开物品查看位置。\n• 只有当前地图的精确坐标可以直接点击或双击交给现有寻路；其他地图、附近、全域和范围资料只供查阅。当前地图有范围或全域资料时，地图左上方会显示“本图范围采集”提示。\n• 设置中的“显示采集坐标”是主地图总开关，开启后默认显示资料包提供的全部采集分类；可分别勾选分类，右侧选中某个物品只用于聚焦闪烁，不会隐藏其他已启用分类。该开关不改变采集资料数量。\n• 主要来源随客户端资料包不同，各端只加载本端资料：BlueCG 使用 BlueCG 论坛采集指南帖与水蓝魔力 WIKI「狩猎调查」；大陆怀旧服使用魔力百科的怀旧服花木矿与料理狩猎资料，并在“说明 → 采集资料”中列出当前来源链接。",
     ),
     (
         "任务与 Wiki",
@@ -174,7 +174,7 @@ const GUIDE_SECTIONS: [(&str, &str); 8] = [
     ),
     (
         "更新与数据",
-        "• 设置修改后立即生效并自动保存，没有“保存 / 取消”。游戏目录、简体 / 繁体、采集坐标和五类玩家标注开关都可即时调整。\n• 启动后会在后台检查 Gitee / GitHub 官方 Release。更新源可选“自动选择 / Gitee / GitHub”：自动模式在大陆网络优先 Gitee，其他地区优先 GitHub，无法判断时默认 Gitee；手动可指定优先来源。发现新版后，下载也优先使用所选来源，失败时自动回退另一官方源。也可在设置中手动检查更新。新版下载支持断点续传与重试，SHA-256 校验、解压、替换和确认启动均在后台完成并显示阶段。\n• 更新只替换程序，不删除设置、标记方案、任务攻略、地图学习记录或导入缓存。替换失败会回滚并显示原因，更新时请保持窗口打开。\n• 所有持久数据只保存在程序目录，不写入 APPDATA 或 LOCALAPPDATA。程序目录不可写时会提示保存失败；旧 APPDATA 数据只会在首次启动时只读复制迁移。",
+        "• 设置修改后立即生效并自动保存，没有“保存 / 取消”。游戏目录、简体 / 繁体、采集坐标和五类玩家标注开关都可即时调整。未手动选择语言时，简体中文系统自动使用简体，其余系统默认繁体；手动切换后会记住选择。\n• 启动后会在后台检查 Gitee / GitHub 官方 Release。更新源可选“自动选择 / Gitee / GitHub”：自动模式在大陆网络优先 Gitee，其他地区优先 GitHub，无法判断时默认 Gitee；手动可指定优先来源。发现新版后，下载也优先使用所选来源，失败时自动回退另一官方源。也可在设置中手动检查更新。新版下载支持断点续传与重试，SHA-256 校验、解压、替换和确认启动均在后台完成并显示阶段。\n• 更新只替换程序，不删除设置、标记方案、任务攻略、地图学习记录或导入缓存。替换失败会回滚并显示原因，更新时请保持窗口打开。\n• 所有持久数据只保存在程序目录，不写入 APPDATA 或 LOCALAPPDATA。程序目录不可写时会提示保存失败；旧 APPDATA 数据只会在首次启动时只读复制迁移。",
     ),
     (
         "常见问题",
@@ -220,6 +220,7 @@ struct RightEntry {
 
 const NEARBY_STAIR_RADIUS: i32 = 8;
 const NEARBY_TELEPORT_RADIUS: i32 = 6;
+type TeleportGuidanceCandidate<'a> = (i32, i64, i32, i32, Cell, [f32; 2], Option<&'a str>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GuidanceKind {
@@ -228,12 +229,13 @@ enum GuidanceKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct NearbyGuidance {
+struct NearbyGuidance<'a> {
     cell: Cell,
     center: Pos2,
     kind: GuidanceKind,
     distance: i32,
     arrow: &'static str,
+    name: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,7 +272,7 @@ impl HoveredMapMarker {
     }
 }
 
-impl NearbyGuidance {
+impl NearbyGuidance<'_> {
     fn key(self) -> String {
         match self.kind {
             GuidanceKind::Stair(_) => stair_marker_key(self.cell),
@@ -1258,8 +1260,13 @@ impl MapperUi {
                 note: String::new(),
             });
         }
-        let teleport_text = self.t("◆ 传送点");
+        let unnamed_teleport_text = self.t("◆ 传送点");
         for teleport in &scene.teleports {
+            let teleport_text = teleport
+                .name
+                .as_deref()
+                .map(|name| format!("◆ {}", self.t(name)))
+                .unwrap_or_else(|| unnamed_teleport_text.clone());
             entries.push(RightEntry {
                 kind: RightKind::Teleport,
                 key: teleport_marker_key(teleport.anchor),
@@ -1578,7 +1585,7 @@ impl MapperUi {
                     location.map_name
                 );
                 let mut label = RichText::new(text).small();
-                if current && location.can_navigate {
+                if location.can_navigate && current {
                     label = label.color(theme.accent);
                 } else if location.precision != CoordinatePrecision::Exact {
                     label = label.color(theme.muted);
@@ -2162,12 +2169,7 @@ impl MapperUi {
                         position: to_screen_world(teleport.center[0], teleport.center[1]),
                         radius: 13.0,
                         priority: 20,
-                        tooltip: Some(format!(
-                            "{} · 东 {}, 南 {}",
-                            self.t("传送点"),
-                            teleport.anchor.east,
-                            teleport.anchor.south
-                        )),
+                        tooltip: Some(teleport_tooltip_text(teleport, self.script)),
                         kind: HoveredMarkerKind::Standard,
                         navigates_on_click: true,
                     });
@@ -2530,7 +2532,11 @@ impl MapperUi {
                         egui::FontId::proportional(24.0),
                         theme.selection,
                     );
-                    let name = self.t(guidance.marker_name());
+                    let raw_name = guidance
+                        .name
+                        .map(|name| format!("◆ {name}"))
+                        .unwrap_or_else(|| guidance.marker_name().to_owned());
+                    let name = self.t(&raw_name);
                     let text = if guidance.distance == 0 {
                         self.t(&format!("{name} · 已到达"))
                     } else if guidance_is_route {
@@ -3080,7 +3086,10 @@ impl MapperUi {
             }));
         }
         ui.label(
-            RichText::new(self.t("切换后立即生效，无需重启；缓存仍保存游戏原始文本。")).small(),
+            RichText::new(self.t(
+                "切换后立即生效并记住手动选择；未手动选择时，简体中文系统自动使用简体，其余系统默认繁体。",
+            ))
+            .small(),
         );
         ui.add_space(8.0);
         if !view.gathering.available_skills.is_empty() {
@@ -3352,11 +3361,11 @@ fn marker_rank(kind: MarkerKind) -> u8 {
     }
 }
 
-fn nearby_exit_guidance(
+fn nearby_exit_guidance<'a>(
     player: Option<Cell>,
     stairs: &[StairPoint],
-    teleports: &[TeleportGroup],
-) -> Option<NearbyGuidance> {
+    teleports: &'a [TeleportGroup],
+) -> Option<NearbyGuidance<'a>> {
     let player = player?;
     let mut best_stair: Option<(i32, i64, u8, i32, i32, MarkerKind)> = None;
     for point in stairs {
@@ -3392,10 +3401,11 @@ fn nearby_exit_guidance(
             kind: GuidanceKind::Stair(kind),
             distance,
             arrow: direction_arrow(player, cell),
+            name: None,
         });
     }
 
-    let mut best_teleport: Option<(i32, i64, i32, i32, Cell, [f32; 2])> = None;
+    let mut best_teleport: Option<TeleportGuidanceCandidate<'a>> = None;
     for teleport in teleports {
         let nearest = teleport
             .cells
@@ -3421,6 +3431,7 @@ fn nearby_exit_guidance(
             teleport.anchor.south,
             nearest,
             teleport.center,
+            teleport.name.as_deref(),
         );
         if best_teleport.is_none_or(|best| {
             (candidate.0, candidate.1, candidate.2, candidate.3) < (best.0, best.1, best.2, best.3)
@@ -3428,7 +3439,7 @@ fn nearby_exit_guidance(
             best_teleport = Some(candidate);
         }
     }
-    best_teleport.map(|(distance, _, east, south, nearest, center)| {
+    best_teleport.map(|(distance, _, east, south, nearest, center, name)| {
         let cell = Cell::new(east, south);
         NearbyGuidance {
             cell,
@@ -3436,6 +3447,7 @@ fn nearby_exit_guidance(
             kind: GuidanceKind::Teleport,
             distance,
             arrow: direction_arrow(player, nearest),
+            name,
         }
     })
 }
@@ -4088,6 +4100,7 @@ mod tests {
             "狩猎调查",
             "Wiki",
             "多分支",
+            "跨图传送",
             "task_library",
             "SHA-256",
             "APPDATA",
@@ -4453,6 +4466,60 @@ mod tests {
     }
 
     #[test]
+    fn named_teleport_uses_destination_name_in_list_and_guidance() {
+        let map = cg_map::MapData {
+            width: 8,
+            height: 8,
+            ground: vec![0; 64],
+            objects: vec![0; 64],
+            flags: vec![0; 64],
+        };
+        let mut named = teleport_group(&[Cell::new(2, 2)]);
+        named.name = Some("芙蕾雅".to_owned());
+        let unnamed = teleport_group(&[Cell::new(6, 6)]);
+        let mut view = ViewModel {
+            chinese_script: ChineseScript::Simplified,
+            connection: ConnectionStatus::Online,
+            map_name: "测试地图".to_owned(),
+            player: Some(Cell::new(1, 1)),
+            stair_guidance: true,
+            scene: Some(Arc::new(MapScene {
+                revision: 1,
+                key: "map/0/test.dat".to_owned(),
+                pixels: Arc::new(cg_map::MapPixels {
+                    width: 8,
+                    height: 8,
+                    rgba: vec![220; 8 * 8 * 4],
+                }),
+                terrain: Arc::new(cg_map::TerrainMap::classify(
+                    &map,
+                    &cg_map::GraphicCatalog::new(),
+                )),
+                stairs: Vec::new(),
+                teleports: vec![named, unnamed],
+                npcs: Vec::new(),
+                clues: Vec::new(),
+                gathering: Vec::new(),
+            })),
+            ..ViewModel::default()
+        };
+        view.map_path = Some(r"map\0\1000.dat".to_owned());
+
+        let mut mapper = MapperUi::default();
+        let text = rendered_text_with_mapper(&view, &mut mapper).join("\n");
+
+        assert!(text.contains("◆ 芙蕾雅"), "named portal missing: {text}");
+        assert!(
+            text.contains("◆ 传送点"),
+            "unnamed fallback missing: {text}"
+        );
+        let guidance =
+            nearby_exit_guidance(view.player, &[], &view.scene.as_ref().unwrap().teleports)
+                .expect("nearest named portal guidance");
+        assert_eq!(guidance.name, Some("芙蕾雅"));
+    }
+
+    #[test]
     fn right_search_normalizes_coordinate_spaces_and_commas() {
         let mut entry = test_entry(RightKind::Npc, "士兵毕安札", 493, 605);
         entry.note = "需要携带解毒药".into();
@@ -4686,7 +4753,9 @@ mod tests {
             cell: Cell::new(19, 10),
             kind: MarkerKind::StairUp,
         }];
-        let teleports = [teleport_group(&[Cell::new(10, 15), Cell::new(11, 15)])];
+        let mut named_teleport = teleport_group(&[Cell::new(10, 15), Cell::new(11, 15)]);
+        named_teleport.name = Some("芙蕾雅".to_owned());
+        let teleports = [named_teleport];
 
         let guidance = nearby_exit_guidance(Some(player), &far_stair, &teleports).unwrap();
         assert_eq!(Cell::new(10, 15), guidance.cell);
@@ -4695,6 +4764,7 @@ mod tests {
         assert_eq!("↘", guidance.arrow);
         assert_eq!(Cell::new(10, 15), guidance.cell);
         assert_eq!(pos2(11.0, 15.5), guidance.center);
+        assert_eq!(Some("芙蕾雅"), guidance.name);
         assert_eq!("teleport:10:15", guidance.key());
 
         let far_teleports = [teleport_group(&[Cell::new(10, 30)])];
@@ -4744,6 +4814,8 @@ mod tests {
             anchor,
             cells: cells.to_vec(),
             center: [center_east, center_south],
+            name: None,
+            destination_maps: Vec::new(),
         }
     }
 

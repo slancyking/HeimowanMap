@@ -30,6 +30,12 @@ pub struct TeleportGroup {
     pub anchor: Cell,
     pub cells: Vec<Cell>,
     pub center: [f32; 2],
+    /// Optional destination label supplied by a client-specific static map
+    /// relation. Terrain detection itself stays client-neutral and leaves this
+    /// empty until the application enriches the group.
+    pub name: Option<String>,
+    /// Optional numeric destination-map IDs from the same static relation.
+    pub destination_maps: Vec<i32>,
 }
 
 pub fn find_stairs(map: &MapData) -> Vec<(Cell, MarkerKind)> {
@@ -176,6 +182,8 @@ pub fn find_teleports(terrain: &TerrainMap) -> Vec<TeleportGroup> {
             anchor,
             cells,
             center: [center_east as f32, center_south as f32],
+            name: None,
+            destination_maps: Vec::new(),
         });
     }
     result.sort_by_key(|group| (group.anchor.south, group.anchor.east));

@@ -10,4 +10,13 @@
 - The application icon is deterministically drawn by
   `tools/generate-app-icon.ps1` and embedded into release executables from
   `assets/app-icon.png`.
+- BlueCG builds embed the compact static gate graph and map-directory match
+  table compiled from the archive in BlueCGWeb, which in turn was derived from
+  public BlueCG Pocket static map JSON and the public client's fixed corridor
+  table. The graph supplies exit labels and map-library relationship hints;
+  route planning remains limited to the current map. Snapshot dates, SHA-256
+  values, evidence-bit semantics and limits are documented in
+  `crates/cg-route/data/SOURCES.md` and `docs/bluecg-static-map-matching.md`.
+  Runtime operation is fully offline; the game remains authoritative for
+  dynamic exits and landing cells.
 

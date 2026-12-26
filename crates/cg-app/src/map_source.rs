@@ -1,12 +1,16 @@
 use cg_adapter_api::ResourceProfile;
 use cg_core::{Cell, CollisionMode};
 use cg_map::{
-    find_stairs, find_teleports, infer_collision_mode, GraphicCatalog, GraphicCatalogCache,
-    MapColors, MapData, MapError, MapPixels, MarkerKind, TeleportGroup, TerrainMap,
+    find_stairs, find_teleports, infer_collision_mode, CompositeMap, GraphicCatalog,
+    GraphicCatalogCache, MapColors, MapData, MapError, MapPixels, MarkerKind, StaticMap,
+    StaticMapKey, TeleportGroup, TerrainMap,
 };
+use cg_route::WorldMapGraph;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 use thiserror::Error;
 
 #[derive(Clone)]
@@ -23,6 +27,146 @@ pub enum MapLoadError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Map(#[from] MapError),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    pub length: u64,
+    pub modified: Option<SystemTime>,
+}
+
+pub fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        length: metadata.len(),
+        modified: metadata.modified().ok(),
+    })
+}
+
+/// Cache identity for a native explored overlay. The path, byte length and
+/// modification time are all part of the key, as are the static map variant,
+/// collision mode and optional imported-map file stamp.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverlayCacheKey {
+    pub map_path: PathBuf,
+    pub local_stamp: Option<FileStamp>,
+    pub imported_stamp: Option<FileStamp>,
+    pub static_key: StaticMapKey,
+    pub collision_mode: CollisionMode,
+}
+
+impl OverlayCacheKey {
+    pub fn new(
+        map_path: &Path,
+        local_stamp: Option<FileStamp>,
+        imported_stamp: Option<FileStamp>,
+        static_map: &StaticMap,
+        collision_mode: CollisionMode,
+    ) -> Self {
+        Self {
+            map_path: normalize_cache_path(map_path),
+            local_stamp,
+            imported_stamp,
+            static_key: StaticMapKey::new(static_map.id(), static_map.line()),
+            collision_mode,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct CachedOverlay {
+    pub composite: Arc<CompositeMap>,
+    pub catalog: Option<Arc<GraphicCatalog>>,
+}
+
+struct OverlayCacheEntry {
+    key: OverlayCacheKey,
+    value: CachedOverlay,
+}
+
+/// Small per-process cache. Updating one `.dat` replaces only that path's
+/// entry; sibling maps remain reusable. Capacity is intentionally bounded so
+/// switching between several large maps cannot retain the whole corpus.
+pub struct OverlayCache {
+    capacity: usize,
+    order: VecDeque<PathBuf>,
+    entries: HashMap<PathBuf, OverlayCacheEntry>,
+}
+
+impl Default for OverlayCache {
+    fn default() -> Self {
+        Self::new(2)
+    }
+}
+
+impl OverlayCache {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            order: VecDeque::new(),
+            entries: HashMap::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn get(&mut self, key: &OverlayCacheKey) -> Option<CachedOverlay> {
+        let entry = self.entries.get(&key.map_path)?;
+        if entry.key != *key {
+            return None;
+        }
+        let value = entry.value.clone();
+        self.touch(&key.map_path);
+        Some(value)
+    }
+
+    pub fn insert(
+        &mut self,
+        key: OverlayCacheKey,
+        composite: Arc<CompositeMap>,
+        catalog: Option<Arc<GraphicCatalog>>,
+    ) {
+        let path = key.map_path.clone();
+        self.entries.insert(
+            path.clone(),
+            OverlayCacheEntry {
+                key,
+                value: CachedOverlay { composite, catalog },
+            },
+        );
+        if let Some(index) = self.order.iter().position(|item| *item == path) {
+            self.order.remove(index);
+        }
+        self.order.push_back(path);
+        while self.order.len() > self.capacity {
+            if let Some(evicted) = self.order.pop_front() {
+                self.entries.remove(&evicted);
+            }
+        }
+    }
+
+    fn touch(&mut self, path: &Path) {
+        if let Some(index) = self.order.iter().position(|item| item == path) {
+            self.order.remove(index);
+            self.order.push_back(path.to_path_buf());
+        }
+    }
+}
+
+fn normalize_cache_path(path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(path.to_string_lossy().to_ascii_lowercase())
+    } else {
+        path.to_path_buf()
+    }
 }
 
 pub fn map_colors(dark_mode: bool) -> MapColors {
@@ -85,17 +229,38 @@ pub fn build_map_base(
     catalog_cache: &mut GraphicCatalogCache,
     collision_override: Option<CollisionMode>,
 ) -> LoadedMapBase {
+    let (terrain, _) =
+        classify_native_map(game_dir, map, resources, catalog_cache, collision_override);
+    base_from_terrain(map, terrain, dark_mode)
+}
+
+pub fn classify_native_map(
+    game_dir: &Path,
+    map: &MapData,
+    resources: Option<&ResourceProfile>,
+    catalog_cache: &mut GraphicCatalogCache,
+    collision_override: Option<CollisionMode>,
+) -> (TerrainMap, Option<Arc<GraphicCatalog>>) {
     let collision_mode = collision_override.unwrap_or_else(|| infer_collision_mode(map));
-    let terrain = if collision_mode == CollisionMode::GraphicInfo {
+    if collision_mode == CollisionMode::GraphicInfo {
         let catalog = Arc::new(if let Some(resources) = resources {
             catalog_cache.load_for_map(game_dir, map, resources)
         } else {
             GraphicCatalog::new()
         });
-        TerrainMap::classify_with_mode(map, catalog.as_ref(), collision_mode)
+        (
+            TerrainMap::classify_with_mode(map, catalog.as_ref(), collision_mode),
+            Some(catalog),
+        )
     } else {
-        TerrainMap::classify_with_mode(map, &GraphicCatalog::new(), collision_mode)
-    };
+        (
+            TerrainMap::classify_with_mode(map, &GraphicCatalog::new(), collision_mode),
+            None,
+        )
+    }
+}
+
+fn base_from_terrain(map: &MapData, terrain: TerrainMap, dark_mode: bool) -> LoadedMapBase {
     let pixels = MapPixels::from_kinds(
         map.width as usize,
         map.height as usize,
@@ -107,6 +272,144 @@ pub fn build_map_base(
         teleports: find_teleports(&terrain),
         terrain: Arc::new(terrain),
         stairs: find_stairs(map),
+    }
+}
+
+/// Chooses the surface that can carry native exploration. An imported map, when
+/// present, forms the exploration baseline and live local cells replace its
+/// explored cells. Without a usable imported map, the local map itself is the
+/// candidate. Dimensions must match the static document; otherwise no native
+/// cell is allowed to touch the static base.
+pub fn select_static_overlay_source(
+    static_map: &StaticMap,
+    local: Option<&MapData>,
+    imported: Option<&MapData>,
+) -> Option<MapData> {
+    let matches = |map: &&MapData| {
+        map.width == static_map.width()
+            && map.height == static_map.height()
+            && map.ground.len() == static_map.cell_count()
+            && map.objects.len() == static_map.cell_count()
+            && map.flags.len() == static_map.cell_count()
+    };
+    let imported = imported.filter(matches);
+    let local = local.filter(matches);
+    match (local, imported) {
+        (Some(local), Some(imported)) => merge_live_updates_into_imported(local, imported),
+        (None, Some(imported)) => Some(imported.clone()),
+        (Some(local), None) => Some(local.clone()),
+        (None, None) => None,
+    }
+}
+
+/// Loads a static BlueCG map, overlays only locally explored native cells and
+/// returns the same renderable terrain shape used by the live controller.
+#[allow(clippy::too_many_arguments)]
+pub fn build_static_map_base(
+    static_map: &StaticMap,
+    local: Option<&MapData>,
+    imported: Option<&MapData>,
+    game_dir: &Path,
+    resources: Option<&ResourceProfile>,
+    dark_mode: bool,
+    catalog_cache: &mut GraphicCatalogCache,
+    collision_override: Option<CollisionMode>,
+) -> LoadedMapBase {
+    let native = select_static_overlay_source(static_map, local, imported);
+    let composite = match native.as_ref() {
+        Some(native) => {
+            let (terrain, _) = classify_native_map(
+                game_dir,
+                native,
+                resources,
+                catalog_cache,
+                collision_override,
+            );
+            static_map
+                .overlay_native(native, &terrain)
+                .unwrap_or_else(|| static_map.static_only())
+        }
+        None => static_map.static_only(),
+    };
+    build_static_composite_base(static_map, &composite, dark_mode)
+}
+
+pub fn build_static_composite_base(
+    static_map: &StaticMap,
+    composite: &CompositeMap,
+    dark_mode: bool,
+) -> LoadedMapBase {
+    let terrain = composite.terrain().clone();
+    let pixels = MapPixels::from_kinds(
+        terrain.width() as usize,
+        terrain.height() as usize,
+        terrain.kinds(),
+        map_colors(dark_mode),
+    );
+    let map = composite.as_map_data();
+    let mut teleports = find_teleports(&terrain);
+    enrich_teleports_for_map(static_map.id(), Some(static_map), &mut teleports);
+    LoadedMapBase {
+        pixels: Arc::new(pixels),
+        terrain: Arc::new(terrain),
+        stairs: find_stairs(&map),
+        teleports,
+    }
+}
+
+/// Adds static gate hints, including corridor-only relation entries, without
+/// dropping runtime teleport cells discovered in the local explored flags.
+pub fn enrich_teleports_for_map(
+    map_id: i32,
+    static_map: Option<&StaticMap>,
+    teleports: &mut Vec<TeleportGroup>,
+) {
+    let graph = WorldMapGraph::bundled();
+    let covered: HashSet<Cell> = teleports
+        .iter()
+        .flat_map(|group| group.cells.iter().copied())
+        .collect();
+    let mut supplemental = BTreeSet::new();
+    for edge in graph.outgoing(map_id) {
+        if !covered.contains(&edge.cell) {
+            supplemental.insert(edge.cell);
+        }
+    }
+    if let Some(static_map) = static_map {
+        for gate in static_map.gates() {
+            if !covered.contains(&gate.cell) {
+                supplemental.insert(gate.cell);
+            }
+        }
+    }
+    teleports.extend(supplemental.into_iter().map(|cell| TeleportGroup {
+        anchor: cell,
+        cells: vec![cell],
+        center: [cell.east as f32, cell.south as f32],
+        name: None,
+        destination_maps: Vec::new(),
+    }));
+    graph.name_teleports(map_id, teleports);
+    if let Some(static_map) = static_map {
+        for gate in static_map.gates() {
+            let Some(group) = teleports
+                .iter_mut()
+                .find(|group| group.cells.contains(&gate.cell))
+            else {
+                continue;
+            };
+            if gate.destination_map != map_id
+                && !group.destination_maps.contains(&gate.destination_map)
+            {
+                group.destination_maps.push(gate.destination_map);
+                group.destination_maps.sort_unstable();
+            }
+            if group.name.is_none() && gate.destination_map != map_id {
+                group.name = graph
+                    .node(gate.destination_map)
+                    .map(|node| node.name.clone());
+            }
+        }
     }
 }
 
@@ -238,5 +541,81 @@ mod tests {
         };
 
         assert!(merge_live_updates_into_imported(&local, &imported).is_none());
+    }
+
+    #[test]
+    fn overlay_cache_invalidates_on_path_size_or_modified_time_changes() {
+        let static_map = StaticMap::from_layers(
+            2100,
+            0,
+            cg_map::StaticMapKind::Travel,
+            "fixture".to_owned(),
+            false,
+            1,
+            1,
+            vec![1],
+            vec![0],
+            vec![1],
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+        let path = PathBuf::from(r"C:\game\map\0\2100.dat");
+        let original_stamp = FileStamp {
+            length: 26,
+            modified: Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(10)),
+        };
+        let original_key = OverlayCacheKey::new(
+            &path,
+            Some(original_stamp),
+            None,
+            &static_map,
+            CollisionMode::Flags,
+        );
+        let original = Arc::new(static_map.static_only());
+        let mut cache = OverlayCache::new(2);
+        cache.insert(original_key.clone(), Arc::clone(&original), None);
+        assert!(Arc::ptr_eq(
+            &cache.get(&original_key).unwrap().composite,
+            &original
+        ));
+
+        let changed_mtime = OverlayCacheKey::new(
+            &path,
+            Some(FileStamp {
+                length: 26,
+                modified: Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(11)),
+            }),
+            None,
+            &static_map,
+            CollisionMode::Flags,
+        );
+        assert!(cache.get(&changed_mtime).is_none());
+        let changed_size = OverlayCacheKey::new(
+            &path,
+            Some(FileStamp {
+                length: 28,
+                modified: original_stamp.modified,
+            }),
+            None,
+            &static_map,
+            CollisionMode::Flags,
+        );
+        assert!(cache.get(&changed_size).is_none());
+        let changed_path = OverlayCacheKey::new(
+            Path::new(r"C:\game\map\0\2101.dat"),
+            Some(original_stamp),
+            None,
+            &static_map,
+            CollisionMode::Flags,
+        );
+        assert!(cache.get(&changed_path).is_none());
+
+        // Replacing the same path removes only its old fingerprint.
+        let refreshed = Arc::new(static_map.static_only());
+        cache.insert(changed_size.clone(), Arc::clone(&refreshed), None);
+        assert!(cache.get(&changed_size).is_some());
+        assert!(cache.get(&original_key).is_none());
+        assert_eq!(cache.len(), 1);
     }
 }

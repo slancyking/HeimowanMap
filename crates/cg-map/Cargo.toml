@@ -7,7 +7,14 @@ license.workspace = true
 [dependencies]
 cg-core = { path = "../cg-core" }
 cg-adapter-api = { path = "../cg-adapter-api" }
+flate2 = "1.1.11"
 thiserror.workspace = true
+
+[features]
+# The compiled BlueCG static archive is opted into by the BlueCG application
+# feature. Other client builds keep the codec and overlay logic but ship no
+# BlueCG map data.
+bundled-bluecg-static-maps = []
 
 [dev-dependencies]
 tempfile.workspace = true

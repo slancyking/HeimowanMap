@@ -228,6 +228,17 @@ pub struct LibraryMapView {
     pub search_target: Option<LibrarySearchTarget>,
 }
 
+/// A cross-map destination grouped from the bundled BlueCG gate graph.
+/// `target_id == None` preserves the archive's one ambiguous-target row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapExitView {
+    pub target_id: Option<i32>,
+    pub target_catalog_id: Option<String>,
+    pub target_name: String,
+    pub cells: Vec<Cell>,
+    pub caution: bool,
+}
+
 #[derive(Clone)]
 pub struct OfflineMapView {
     pub id: String,
@@ -243,6 +254,9 @@ pub struct OfflineMapView {
     pub routes: Vec<MapRouteView>,
     /// Every scheme, including hidden ones, so a hidden layer remains editable.
     pub all_annotations: Vec<AnnotationView>,
+    /// `None` means the bundled BlueCG graph is unavailable for this build or
+    /// profile. `Some(empty)` means the map simply has no static cross-map row.
+    pub static_exits: Option<Vec<MapExitView>>,
 }
 
 #[derive(Clone, Debug)]
@@ -454,6 +468,8 @@ pub struct MapLibraryView {
     pub annotation_schemes: Vec<AnnotationSchemeView>,
     pub selected_annotation_scheme: String,
     pub marker_export_plaintext: Option<MarkerExportPlaintext>,
+    pub last_saved_route_id: Option<String>,
+    pub route_save_revision: u64,
 }
 
 #[derive(Clone, Default)]

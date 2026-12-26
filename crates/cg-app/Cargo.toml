@@ -8,19 +8,24 @@ license.workspace = true
 # The normal release is the original BlueCG product. Other client builds are
 # selected explicitly with --no-default-features --features <profile>.
 default = ["client-bluecg"]
-client-bluecg = ["cg-game/client-bluecg"]
-client-classic-3000 = ["cg-game/client-classic-3000"]
+client-bluecg = [
+    "cg-game/client-bluecg",
+    "cg-map/bundled-bluecg-static-maps",
+    "cg-route/bundled-bluecg-static-data",
+    "cg-guide/bundled-bluecg-guides",
+]
+client-classic-3000 = ["cg-game/client-classic-3000", "cg-guide/bundled-mainland-classic-guides"]
 client-all = ["client-bluecg", "client-classic-3000"]
 
 [dependencies]
 cg-core = { path = "../cg-core" }
 cg-adapter-api = { path = "../cg-adapter-api" }
 cg-map = { path = "../cg-map" }
-cg-route = { path = "../cg-route" }
+cg-route = { path = "../cg-route", default-features = false }
 cg-game = { path = "../cg-game", default-features = false }
 cg-clues = { path = "../cg-clues" }
 cg-settings = { path = "../cg-settings" }
-cg-guide = { path = "../cg-guide" }
+cg-guide = { path = "../cg-guide", default-features = false }
 cg-update-protocol = { path = "../cg-update-protocol" }
 cg-tasks = { path = "../cg-tasks" }
 cg-ui = { path = "../cg-ui" }
@@ -38,6 +43,7 @@ windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_Registry",
     "Win32_System_Threading",
+    "Win32_Globalization",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

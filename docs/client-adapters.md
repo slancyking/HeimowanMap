@@ -38,7 +38,7 @@ cargo build --release -p cg-app --no-default-features --features client-all
 ## 当前适配器
 
 - **BlueCG 2026-12**（`cg-adapter-bluecg`）：在 `bluecg.exe`、`bluehd.exe`、`cg.exe` 窗口中识别；BIG5 文本，运行时映像特征码定位，必要时回退到已核对的固定地址；使用 `GraphicInfo_66` 等新版资源；支持角色身份、动态 NPC 和动态出口。
-- **大陆怀旧服 3.0.0.1988**（`cg-adapter-mainland-classic`）：只匹配 `cg_se_3000.exe`；GBK 文本；按文件版本核对的独立只读布局；从 256 槽对象指针表读取 `0x368` 字节实体对象，以对象 `+0x24` 的类别位 `0x1000` 只选取服务器 NPC（排除 `0x0134` 玩家、`0x0234` 宠物和 `0x0434` 地面物品），再解码 NPC 名称、坐标和模型编号；使用 `GraphicInfo_20.bin`、`GraphicInfoEX_4.bin`、Joy、Puk、SEC 等实际安装清单并固定走旧版 GraphicInfo 碰撞路径。由实体表派生的动态无名出口尚未适配。
+- **大陆怀旧服 3.0.0.1988**（`cg-adapter-mainland-classic`）：只匹配 `cg_se_3000.exe`；GBK 文本；按文件版本核对的独立只读布局；地图路径读取客户端实际持有的 `floor`、`sub`、`id`，`floor=0` 使用静态目录 `map\0\<id>.dat`，否则使用运行时目录 `map\<floor>\<sub>\<id>.dat`，例如阿鲁巴斯实验所保持静态路径、奇怪的洞窟按楼层目录读取；从 256 槽对象指针表读取 `0x368` 字节实体对象，以对象 `+0x24` 的类别位 `0x1000` 只选取服务器 NPC（排除 `0x0134` 玩家、`0x0234` 宠物和 `0x0434` 地面物品），再解码 NPC 名称、坐标和模型编号；使用 `GraphicInfo_20.bin`、`GraphicInfoEX_4.bin`、Joy、Puk、SEC 等实际安装清单并固定走旧版 GraphicInfo 碰撞路径。由实体表派生的动态无名出口尚未适配。
 
 ## 增加客户端
 

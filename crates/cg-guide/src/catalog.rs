@@ -63,6 +63,7 @@ struct MapExtrasFile {
 }
 
 impl MapCatalog {
+    #[cfg(feature = "bundled-bluecg-guides")]
     pub fn bundled() -> Result<Self, serde_json::Error> {
         let mut catalog = Self::from_json(include_str!("../data/bluecg_maps.json"))?;
         for source in [
@@ -84,6 +85,11 @@ impl MapCatalog {
         Ok(catalog)
     }
 
+    #[cfg(not(feature = "bundled-bluecg-guides"))]
+    pub fn bundled() -> Result<Self, serde_json::Error> {
+        Self::from_json(r#"{"schema_version":1,"profile":"bluecg","maps":[]}"#)
+    }
+
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
         let file: MapCatalogFile = serde_json::from_str(text)?;
         let mut catalog = Self {
@@ -100,6 +106,7 @@ impl MapCatalog {
     /// The mainland 3.0 client only ships map files. Its searchable library is
     /// built from the neutral local asset scan plus the classic official names
     /// already carried by the GMSV name table.
+    #[cfg(feature = "bundled-mainland-classic-guides")]
     pub fn mainland_classic_bundled() -> Result<Self, serde_json::Error> {
         let extras: MapExtrasFile = serde_json::from_str(include_str!("../data/gmsv_maps.json"))?;
         let mut catalog = Self {
@@ -156,6 +163,11 @@ impl MapCatalog {
         }
         catalog.rebuild_indexes();
         Ok(catalog)
+    }
+
+    #[cfg(not(feature = "bundled-mainland-classic-guides"))]
+    pub fn mainland_classic_bundled() -> Result<Self, serde_json::Error> {
+        Self::from_json(r#"{"schema_version":1,"profile":"mainland-classic-3000","maps":[]}"#)
     }
 
     pub fn bundled_for_profile(profile: &str) -> Result<Self, serde_json::Error> {
@@ -322,6 +334,56 @@ impl MapCatalog {
             return false;
         }
         self.insert_indexed(entry);
+        true
+    }
+
+    /// Adds a search alias without replacing the audited display name or any
+    /// other metadata on an existing identity.
+    pub fn add_alias(&mut self, id: &str, alias: &str) -> bool {
+        let Some(index) = self.id_index.get(id).copied() else {
+            return false;
+        };
+        let alias = alias.trim();
+        let Some(entry) = self.entries.get_mut(index) else {
+            return false;
+        };
+        if alias.is_empty() || alias == entry.name || entry.aliases.iter().any(|item| item == alias)
+        {
+            return false;
+        }
+        entry.aliases.push(alias.to_owned());
+        true
+    }
+
+    /// Adds a missing client binding to an existing identity. A path already
+    /// owned by another entry is never reassigned.
+    pub fn add_binding(&mut self, id: &str, profile: &str, relative_path: &str) -> bool {
+        let Some(index) = self.id_index.get(id).copied() else {
+            return false;
+        };
+        let normalized = normalize_path(relative_path);
+        if relative_path.trim().is_empty()
+            || self.entries.get(index).is_some_and(|entry| {
+                entry.bindings.iter().any(|binding| {
+                    binding.profile.eq_ignore_ascii_case(profile)
+                        && normalize_path(&binding.relative_path) == normalized
+                })
+            })
+            || self
+                .path_index
+                .get(&normalized)
+                .is_some_and(|existing| *existing != index)
+        {
+            return false;
+        }
+        let Some(entry) = self.entries.get_mut(index) else {
+            return false;
+        };
+        entry.bindings.push(MapBinding {
+            profile: profile.to_owned(),
+            relative_path: relative_path.to_owned(),
+        });
+        self.path_index.insert(normalized, index);
         true
     }
 

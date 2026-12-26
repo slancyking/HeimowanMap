@@ -4,7 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["bundled-bluecg-static-data"]
+bundled-bluecg-static-data = []
+
 [dependencies]
 cg-core = { path = "../cg-core" }
 cg-map = { path = "../cg-map" }
+serde.workspace = true
+serde_json.workspace = true
 

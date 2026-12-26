@@ -13,6 +13,15 @@ pub use cg_core::chinese::ChineseScript as GameTextScript;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum LanguagePreference {
+    #[default]
+    Auto,
+    Simplified,
+    Traditional,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum UpdateSource {
     #[default]
     Auto,
@@ -54,6 +63,7 @@ pub struct Settings {
     pub top_most: bool,
     pub update_source: UpdateSource,
     pub game_text_script: GameTextScript,
+    pub language_preference: LanguagePreference,
     pub map_zooms: BTreeMap<String, f32>,
     pub clues: Vec<MapClue>,
 }
@@ -82,6 +92,7 @@ impl Default for Settings {
             top_most: false,
             update_source: UpdateSource::Auto,
             game_text_script: GameTextScript::default(),
+            language_preference: LanguagePreference::Auto,
             map_zooms: BTreeMap::new(),
             clues: Vec::new(),
         }
@@ -124,7 +135,7 @@ impl SettingsStore {
         let Ok(text) = fs::read_to_string(path) else {
             return Settings::default();
         };
-        match serde_json::from_str(&text) {
+        match decode_settings(&text) {
             Ok(settings) => settings,
             Err(_) => {
                 let backup = path.with_extension("json.bak");
@@ -156,6 +167,25 @@ impl SettingsStore {
 }
 
 impl Settings {
+    /// Applies system-language detection only while the user has left the
+    /// preference on automatic. Returns whether the effective script changed.
+    pub fn apply_automatic_language(&mut self, detected: GameTextScript) -> bool {
+        if self.language_preference != LanguagePreference::Auto || self.game_text_script == detected
+        {
+            return false;
+        }
+        self.game_text_script = detected;
+        true
+    }
+
+    pub fn set_game_text_script(&mut self, script: GameTextScript) {
+        self.language_preference = match script {
+            GameTextScript::Simplified => LanguagePreference::Simplified,
+            GameTextScript::Traditional => LanguagePreference::Traditional,
+        };
+        self.game_text_script = script;
+    }
+
     /// Migrates the original single-directory setting into the per-client map.
     /// Returns whether anything changed so callers can persist the upgrade.
     pub fn migrate_client_directories(&mut self) -> bool {
@@ -200,7 +230,23 @@ impl Settings {
 pub fn read_settings_without_writing(path: &Path) -> Option<Settings> {
     fs::read_to_string(path)
         .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|text| decode_settings(&text).ok())
+}
+
+fn decode_settings(text: &str) -> Result<Settings, serde_json::Error> {
+    let value: serde_json::Value = serde_json::from_str(text)?;
+    let legacy_without_preference = value.get("language_preference").is_none();
+    let mut settings: Settings = serde_json::from_value(value)?;
+    // Older versions had no automatic mode. A stored simplified script must
+    // therefore have been an explicit user choice; traditional remains the
+    // legacy default and is allowed to follow system detection.
+    if legacy_without_preference
+        && settings.game_text_script == GameTextScript::Simplified
+        && settings.language_preference == LanguagePreference::Auto
+    {
+        settings.language_preference = LanguagePreference::Simplified;
+    }
+    Ok(settings)
 }
 
 fn save_to(path: &Path, settings: &Settings) -> Result<(), SettingsError> {

@@ -4,9 +4,10 @@ use cg_game::client::resource_profile;
 use cg_game::game_reader::GameReader;
 use cg_game::windows::list_game_windows;
 use cg_map::{
-    find_stairs, infer_collision_mode, load_graphic_catalog, MapData, MarkerKind, TerrainMap,
+    find_stairs, find_teleports, infer_collision_mode, load_graphic_catalog, MapData, MarkerKind,
+    TerrainMap,
 };
-use cg_route::RoutePlanner;
+use cg_route::{RoutePlanner, WorldMapGraph};
 use std::path::PathBuf;
 
 fn configured_game_dir() -> Option<PathBuf> {
@@ -95,6 +96,56 @@ fn bluecg_map_65200_route_avoids_the_former_northward_zigzag() {
 
     assert_eq!(distance, 944);
     assert!(plan.path.iter().all(|cell| cell.south >= 605));
+}
+
+#[test]
+fn bluecg_map_1000_names_static_exit_teleports_and_keeps_collision_honest() {
+    let Some(game_dir) = configured_game_dir() else {
+        return;
+    };
+    let map = MapData::load(game_dir.join(r"map\0\1000.dat")).expect("Tielan map should load");
+    let resources = resource_profile(ClientKind::BlueCg).expect("bluecg adapter");
+    let catalog = load_graphic_catalog(&game_dir, &map, &resources);
+    let terrain = TerrainMap::classify(&map, &catalog);
+    let targets: Vec<Cell> = WorldMapGraph::bundled()
+        .exits_between(1_000, 100)
+        .map(|edge| edge.cell)
+        .collect();
+    assert!(
+        targets.len() > 3,
+        "archive should retain every Freya gate tile"
+    );
+
+    let mut teleports = find_teleports(&terrain);
+    let named = WorldMapGraph::bundled().name_teleports(1_000, &mut teleports);
+    assert!(named >= 50, "most Tielan portals should have a destination");
+    assert!(teleports
+        .iter()
+        .any(|teleport| teleport.name.as_deref() == Some("芙蕾雅")));
+    assert!(teleports
+        .iter()
+        .any(|teleport| teleport.name.as_deref() == Some("大聖堂的入口")));
+
+    // Regression: at this Freya position GraphicInfo correctly cannot reach
+    // the south-east gate or an unreachable map target. They must stay honest
+    // approximate directions rather than being forced into solid routes by
+    // the much looser flag-layer model.
+    let freya = MapData::load(game_dir.join(r"map\0\100.dat")).expect("Freya map should load");
+    let freya_catalog = load_graphic_catalog(&game_dir, &freya, &resources);
+    let freya_terrain = TerrainMap::classify(&freya, &freya_catalog);
+    let live_position = Cell::new(480, 196);
+    let south_gate = Cell::new(343, 497);
+    assert!(
+        RoutePlanner::find_path(&freya_terrain, live_position, south_gate)
+            .unwrap()
+            .approximate
+    );
+    let blocked_target = Cell::new(679, 129);
+    assert!(
+        RoutePlanner::find_path(&freya_terrain, Cell::new(486, 194), blocked_target)
+            .unwrap()
+            .approximate
+    );
 }
 
 #[test]

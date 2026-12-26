@@ -8,6 +8,7 @@ mod local_maps;
 mod map_package;
 mod map_source;
 mod runtime_log;
+mod system_locale;
 mod tasks;
 mod update;
 mod wiki_fetch;

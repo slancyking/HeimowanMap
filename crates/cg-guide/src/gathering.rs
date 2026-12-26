@@ -149,6 +149,7 @@ pub enum PackError {
 
 impl GatheringPack {
     /// BlueCG's complete multi-source gathering pack.
+    #[cfg(feature = "bundled-bluecg-guides")]
     pub fn bundled() -> Result<Self, PackError> {
         let mut pack = Self::from_json(include_str!("../data/gathering.json"))?;
         let supplement = Self::from_json(include_str!("../data/bluecg_hunting.json"))?;
@@ -162,11 +163,23 @@ impl GatheringPack {
         Ok(pack)
     }
 
+    #[cfg(not(feature = "bundled-bluecg-guides"))]
+    pub fn bundled() -> Result<Self, PackError> {
+        Self::from_json(r#"{"schema_version":1,"sources":[],"items":[],"locations":[]}"#)
+    }
+
     /// Select the pack owned by one compiled client profile. Profiles never
     /// merge each other's items or locations.
     pub fn bundled_for_profile(profile: &str) -> Result<Self, PackError> {
         if profile.eq_ignore_ascii_case(MAINLAND_CLASSIC_PROFILE) {
-            Self::from_json(include_str!("../data/mainland_classic_gathering.json"))
+            #[cfg(feature = "bundled-mainland-classic-guides")]
+            {
+                Self::from_json(include_str!("../data/mainland_classic_gathering.json"))
+            }
+            #[cfg(not(feature = "bundled-mainland-classic-guides"))]
+            {
+                Self::from_json(r#"{"schema_version":1,"sources":[],"items":[],"locations":[]}"#)
+            }
         } else {
             Self::bundled()
         }

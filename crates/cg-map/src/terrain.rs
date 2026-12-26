@@ -17,6 +17,18 @@ pub struct TerrainMap {
 }
 
 impl TerrainMap {
+    pub(crate) fn from_kinds(width: i32, height: i32, kinds: Vec<CellKind>) -> Self {
+        assert!(
+            width > 0 && height > 0 && width as usize * height as usize == kinds.len(),
+            "terrain dimensions must match its cell kinds"
+        );
+        Self {
+            width,
+            height,
+            kinds,
+        }
+    }
+
     pub fn classify(map: &MapData, catalog: &GraphicCatalog) -> Self {
         Self::classify_with_mode(map, catalog, infer_collision_mode(map))
     }

@@ -7,10 +7,10 @@ license.workspace = true
 [dependencies]
 cg-core = { path = "../cg-core" }
 cg-map = { path = "../cg-map" }
-cg-route = { path = "../cg-route" }
+cg-route = { path = "../cg-route", default-features = false }
 cg-clues = { path = "../cg-clues" }
 cg-settings = { path = "../cg-settings" }
-cg-guide = { path = "../cg-guide" }
+cg-guide = { path = "../cg-guide", default-features = false }
 cg-tasks = { path = "../cg-tasks" }
 eframe = { version = "0.35.0", default-features = false, features = ["default_fonts", "glow"] }
 image = { version = "0.25.10", default-features = false, features = ["gif", "png"] }

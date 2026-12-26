@@ -59,6 +59,29 @@ fn name_search_normalizes_scripts_and_aliases() {
 }
 
 #[test]
+fn catalog_augmentation_adds_aliases_and_missing_bindings_without_overwriting_curated_fields() {
+    let mut catalog = MapCatalog::from_json(
+        r#"{"schema_version":1,"profile":"bluecg","maps":[{"id":"bluecg:map/0/2100.dat","name":"维诺亚村","aliases":[],"category":"精选城镇","region":"米内葛尔","bindings":[]}]}"#,
+    )
+    .unwrap();
+    assert!(catalog.add_alias("bluecg:map/0/2100.dat", "維諾亞村"));
+    assert!(!catalog.add_alias("bluecg:map/0/2100.dat", "维诺亚村"));
+    assert!(catalog.add_binding("bluecg:map/0/2100.dat", "bluecg", r"map\0\2100.dat"));
+    assert!(!catalog.add_binding("bluecg:map/0/2100.dat", "bluecg", r"map\0\2100.dat"));
+
+    let entry = catalog.entry("bluecg:map/0/2100.dat").unwrap();
+    assert_eq!(entry.name, "维诺亚村");
+    assert_eq!(entry.category, "精选城镇");
+    assert_eq!(entry.region, "米内葛尔");
+    assert_eq!(entry.aliases, vec!["維諾亞村"]);
+    assert_eq!(entry.binding_for_profile("bluecg"), Some(r"map\0\2100.dat"));
+    assert!(catalog
+        .search("維諾亞村")
+        .iter()
+        .any(|entry| entry.id == "bluecg:map/0/2100.dat"));
+}
+
+#[test]
 fn gathering_guides_resolve_their_reviewed_map_names_and_variants() {
     let catalog = MapCatalog::bundled().unwrap();
     for (query, expected) in [

@@ -91,7 +91,7 @@ pub fn read_mainland_classic_snapshot(
         .map(|raw| decode_map_name_with(&raw, profile.text_encoding))
         .unwrap_or_default();
     let map_id = read_i32(source, profile.map_id_address);
-    let map_path = map_id.and_then(|id| build_map_path(0, 0, id));
+    let map_path = read_map_path(source, profile);
     let player = map_id
         .filter(|id| *id > 0)
         .and_then(|_| read_f32_pair_player(source, profile));
@@ -135,6 +135,13 @@ fn read_f32_pair_player(
     raw[..4].copy_from_slice(&source.read(profile.player_east_fixed_address, 4).ok()?);
     raw[4..].copy_from_slice(&source.read(profile.player_south_fixed_address, 4).ok()?);
     parse_player_cell(&raw)
+}
+
+fn read_map_path(source: &impl MemorySource, profile: &MainlandClassicProfile) -> Option<String> {
+    let floor = read_i32(source, profile.map_floor_address)?;
+    let sub = read_i32(source, profile.map_sub_address)?;
+    let id = read_i32(source, profile.map_id_address)?;
+    build_map_path(floor, sub, id)
 }
 
 fn read_i32(source: &impl MemorySource, address: usize) -> Option<i32> {

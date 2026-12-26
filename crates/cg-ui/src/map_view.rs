@@ -6,22 +6,25 @@ use crate::icon_cache::GatheringIconCache;
 use crate::theme::Theme;
 use crate::view_model::{
     gathering_filter_options, map_file_stem_id, AnnotationView, GatheringPointView,
-    LibrarySearchTarget, MapRouteView, MapScene, UiAction, ViewModel,
+    LibrarySearchTarget, MapExitView, MapRouteView, MapScene, UiAction, ViewModel,
 };
 use cg_core::chinese::{ui_text, ChineseScript};
 use cg_core::Cell;
 use cg_guide::{
     AnnotationKind, AnnotationSchemeOrigin, CoordinatePrecision, RouteDirection, RouteStyle,
 };
+use cg_map::TeleportGroup;
 use eframe::egui::{
-    self, pos2, vec2, Color32, Id, Pos2, RichText, Sense, Shape, Stroke, TextureHandle,
+    self, pos2, vec2, Color32, Id, Pos2, Rect, RichText, Sense, Shape, Stroke, TextureHandle,
     TextureOptions, ViewportBuilder, ViewportId,
 };
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAP_PACKAGE_EXTENSION: &str = "hmmap";
 const MARKER_PACKAGE_EXTENSION: &str = "hmmark";
+const TELEPORT_HOVER_RADIUS: f32 = 13.0;
 
 struct AnnotationDraft {
     id: Option<String>,
@@ -110,10 +113,39 @@ enum LibraryNavigation {
     PickEnd { start: Cell },
 }
 
+#[derive(Clone)]
 struct LibraryRoute {
     path: Vec<Cell>,
     uses_unknown: bool,
     approximate: bool,
+}
+
+struct PreparedNavigationRoute {
+    name: String,
+    note: String,
+    waypoints: Vec<Cell>,
+    direction: RouteDirection,
+    style: RouteStyle,
+}
+
+struct NavigationOverlayLayout {
+    action: Rect,
+    status: Option<Rect>,
+}
+
+enum TeleportActivation {
+    Open { catalog_id: String },
+    NeedsChoice,
+}
+
+impl NavigationOverlayLayout {
+    fn contains(&self, pointer: Pos2) -> bool {
+        self.action.contains(pointer) || self.status.is_some_and(|rect| rect.contains(pointer))
+    }
+
+    fn rects(&self) -> impl Iterator<Item = Rect> {
+        std::iter::once(self.action).chain(self.status)
+    }
 }
 
 struct PendingSearchFocus {
@@ -126,6 +158,7 @@ enum LibraryMapHover {
     Gathering(String),
     Annotation(String),
     Route(String),
+    Teleport(Cell),
 }
 
 pub struct MapLibraryUi {
@@ -157,6 +190,9 @@ pub struct MapLibraryUi {
     route_confirm_delete: Option<String>,
     library_navigation: Option<LibraryNavigation>,
     library_route: Option<LibraryRoute>,
+    pending_route_save_revision: Option<u64>,
+    pending_route_scroll: Option<String>,
+    teleport_choice_notice: Option<(String, Instant)>,
 }
 
 impl Default for MapLibraryUi {
@@ -190,6 +226,9 @@ impl Default for MapLibraryUi {
             route_confirm_delete: None,
             library_navigation: None,
             library_route: None,
+            pending_route_save_revision: None,
+            pending_route_scroll: None,
+            teleport_choice_notice: None,
         }
     }
 }
@@ -199,8 +238,12 @@ impl MapLibraryUi {
         if !view.library.open {
             self.hovered_map_item = None;
             self.pending_search_focus = None;
+            self.route_confirm_delete = None;
+            self.annotation_confirm_delete = None;
+            self.teleport_choice_notice = None;
             return;
         }
+        self.apply_route_save_result(view);
         let ctx = root_ui.ctx().clone();
         ctx.show_viewport_immediate(
             ViewportId::from_hash_of("heimowan-map-library"),
@@ -209,8 +252,8 @@ impl MapLibraryUi {
                     ChineseScript::Traditional => "黑魔丸地圖庫",
                     ChineseScript::Simplified => "黑魔丸地图库",
                 })
-                .with_inner_size([1120.0, 760.0])
-                .with_min_inner_size([780.0, 540.0]),
+                .with_inner_size([1180.0, 760.0])
+                .with_min_inner_size([840.0, 540.0]),
             |ui, _class| {
                 if ui.input(|input| input.viewport().close_requested()) {
                     actions.push(UiAction::CloseLibrary);
@@ -231,9 +274,14 @@ impl MapLibraryUi {
                 let viewport_rect = ui.max_rect();
                 if ui.input(|input| input.key_pressed(egui::Key::Escape))
                     && self.annotation_draft.is_none()
-                    && (self.library_navigation.is_some() || self.library_route.is_some())
                 {
-                    self.clear_library_navigation();
+                    if self.annotation_confirm_delete.is_some() {
+                        self.cancel_annotation_delete();
+                    } else if self.route_confirm_delete.is_some() {
+                        self.cancel_route_delete();
+                    } else if self.library_navigation.is_some() || self.library_route.is_some() {
+                        self.clear_library_navigation();
+                    }
                 }
                 let theme = Theme::for_dark_mode(view.dark_mode);
                 self.top(ui, view, &theme, actions);
@@ -252,8 +300,19 @@ impl MapLibraryUi {
                     actions,
                     viewport_rect,
                 );
-                if self.selected_marker.is_some() {
-                    ui.ctx().request_repaint_after(Duration::from_millis(50));
+                let animate_selected_route = self.selected_route.as_ref().is_some_and(|route_id| {
+                    view.library.selected.as_ref().is_some_and(|selected| {
+                        selected.routes.iter().any(|route| {
+                            route.id.as_str() == route_id.as_str()
+                                && route.visible
+                                && route.waypoints.len() >= 2
+                        })
+                    })
+                });
+                if self.selected_marker.is_some() || animate_selected_route {
+                    ui.ctx().request_repaint_after(Duration::from_millis(
+                        if animate_selected_route { 33 } else { 50 },
+                    ));
                 }
             },
         );
@@ -274,6 +333,7 @@ impl MapLibraryUi {
     }
 
     fn select_annotation(&mut self, id: &str, cell: Pos2) {
+        self.cancel_annotation_delete();
         self.selected_annotation = Some(id.to_owned());
         self.scroll_to_annotation = Some(id.to_owned());
         self.selected_marker = None;
@@ -412,6 +472,8 @@ impl MapLibraryUi {
     }
 
     fn start_library_navigation(&mut self) {
+        self.cancel_annotation_delete();
+        self.cancel_route_delete();
         self.annotation_mode = false;
         self.library_route = None;
         self.library_navigation = Some(LibraryNavigation::PickStart);
@@ -440,6 +502,160 @@ impl MapLibraryUi {
     fn clear_library_navigation(&mut self) {
         self.library_navigation = None;
         self.library_route = None;
+    }
+
+    fn navigation_overlay_status(
+        &self,
+        script: ChineseScript,
+        theme: &Theme,
+    ) -> Option<(String, Color32)> {
+        match self.library_navigation.as_ref() {
+            Some(LibraryNavigation::PickStart) => {
+                Some((self.t("选择导航起点", script), theme.accent))
+            }
+            Some(LibraryNavigation::PickEnd { start }) => Some((
+                self.t(
+                    &format!("起点 ({},{}) · 请选择终点", start.east, start.south),
+                    script,
+                ),
+                theme.accent,
+            )),
+            None => {
+                let route = self.library_route.as_ref()?;
+                if route.approximate {
+                    Some((
+                        self.t("未找到完整路线，仅显示方向", script),
+                        theme.route_unknown,
+                    ))
+                } else if route.uses_unknown {
+                    Some((
+                        self.t(
+                            &format!(
+                                "离线路线 · {} 步 · 经过未知区域",
+                                route.path.len().saturating_sub(1)
+                            ),
+                            script,
+                        ),
+                        theme.route_unknown,
+                    ))
+                } else {
+                    Some((
+                        self.t(
+                            &format!("离线路线 · {} 步", route.path.len().saturating_sub(1)),
+                            script,
+                        ),
+                        theme.route,
+                    ))
+                }
+            }
+        }
+    }
+
+    fn save_library_route_as_marker(
+        &mut self,
+        map_key: &str,
+        scheme_id: &str,
+        script: ChineseScript,
+        save_revision: u64,
+        actions: &mut Vec<UiAction>,
+    ) -> bool {
+        let Some(marker) = self
+            .library_route
+            .as_ref()
+            .and_then(|route| prepare_navigation_route_marker(route, script))
+        else {
+            return false;
+        };
+        self.pending_route_save_revision = Some(save_revision);
+        actions.push(UiAction::SaveMapRoute {
+            id: None,
+            scheme_id: scheme_id.to_owned(),
+            map_key: map_key.to_owned(),
+            name: marker.name,
+            note: marker.note,
+            waypoints: marker.waypoints,
+            direction: marker.direction,
+            style: marker.style,
+        });
+        self.library_navigation = None;
+        self.library_route = None;
+        self.annotation_mode = false;
+        self.selected_annotation = None;
+        self.selected_route = None;
+        true
+    }
+
+    fn apply_route_save_result(&mut self, view: &ViewModel) {
+        let Some(baseline) = self.pending_route_save_revision else {
+            return;
+        };
+        if view.library.route_save_revision <= baseline {
+            return;
+        }
+        self.pending_route_save_revision = None;
+        let Some(id) = view.library.last_saved_route_id.clone() else {
+            return;
+        };
+        self.selected_route = Some(id.clone());
+        self.pending_route_scroll = Some(id);
+    }
+
+    fn request_or_confirm_route_delete(&mut self, route_id: &str, actions: &mut Vec<UiAction>) {
+        if self.route_confirm_delete.as_deref() != Some(route_id) {
+            self.route_confirm_delete = Some(route_id.to_owned());
+            return;
+        }
+        actions.push(UiAction::DeleteMapRoute(route_id.to_owned()));
+        self.route_confirm_delete = None;
+        if self.selected_route.as_deref() == Some(route_id) {
+            self.selected_route = None;
+        }
+        if self.pending_route_scroll.as_deref() == Some(route_id) {
+            self.pending_route_scroll = None;
+        }
+        if self
+            .route_draft
+            .as_ref()
+            .and_then(|draft| draft.id.as_deref())
+            == Some(route_id)
+        {
+            self.route_draft = None;
+        }
+    }
+
+    fn cancel_route_delete(&mut self) {
+        self.route_confirm_delete = None;
+    }
+
+    fn request_or_confirm_annotation_delete(
+        &mut self,
+        annotation_id: &str,
+        actions: &mut Vec<UiAction>,
+    ) {
+        if self.annotation_confirm_delete.as_deref() != Some(annotation_id) {
+            self.annotation_confirm_delete = Some(annotation_id.to_owned());
+            return;
+        }
+        actions.push(UiAction::DeleteAnnotation(annotation_id.to_owned()));
+        self.annotation_confirm_delete = None;
+        if self.selected_annotation.as_deref() == Some(annotation_id) {
+            self.selected_annotation = None;
+        }
+        if self.scroll_to_annotation.as_deref() == Some(annotation_id) {
+            self.scroll_to_annotation = None;
+        }
+        if self
+            .annotation_draft
+            .as_ref()
+            .and_then(|draft| draft.id.as_deref())
+            == Some(annotation_id)
+        {
+            self.annotation_draft = None;
+        }
+    }
+
+    fn cancel_annotation_delete(&mut self) {
+        self.annotation_confirm_delete = None;
     }
 
     fn top(
@@ -975,6 +1191,8 @@ impl MapLibraryUi {
                     .small_button(self.t("＋ 画路线", view.chinese_script))
                     .clicked()
             {
+                self.cancel_route_delete();
+                self.cancel_annotation_delete();
                 self.route_draft = Some(RouteDraft {
                     id: None,
                     scheme_id: scheme_id.to_owned(),
@@ -1075,6 +1293,7 @@ impl MapLibraryUi {
                         )
                         .clicked()
                     {
+                        self.pending_route_save_revision = Some(view.library.route_save_revision);
                         actions.push(UiAction::SaveMapRoute {
                             id: draft.id.clone(),
                             scheme_id: draft.scheme_id.clone(),
@@ -1104,6 +1323,13 @@ impl MapLibraryUi {
             .iter()
             .filter(|route| route.scheme_id == scheme_id)
             .collect();
+        if self
+            .route_confirm_delete
+            .as_ref()
+            .is_some_and(|pending| !routes.iter().any(|route| route.id == *pending))
+        {
+            self.cancel_route_delete();
+        }
         if routes.is_empty() && self.route_draft.is_none() {
             ui.label(
                 RichText::new(self.t("这个方案在这张地图还没有路线。", view.chinese_script))
@@ -1125,6 +1351,10 @@ impl MapLibraryUi {
                             self.hovered_map_item.as_ref(),
                             Some(LibraryMapHover::Route(id)) if id == &route.id
                         );
+                        let scroll_to_saved =
+                            self.pending_route_scroll.as_deref() == Some(route.id.as_str());
+                        let confirming =
+                            self.route_confirm_delete.as_deref() == Some(route.id.as_str());
                         let row = ui.horizontal_wrapped(|ui| {
                             let mut visible = route.visible;
                             if ui
@@ -1137,12 +1367,13 @@ impl MapLibraryUi {
                                     visible,
                                 });
                             }
+                            let display_name = compact_route_name(&route.name);
                             let label = if map_highlighted {
-                                RichText::new(format!("↗ {}", route.name))
+                                RichText::new(format!("↗ {display_name}"))
                                     .strong()
                                     .color(theme.accent)
                             } else {
-                                RichText::new(format!("↗ {}", route.name))
+                                RichText::new(format!("↗ {display_name}"))
                             };
                             if ui
                                 .selectable_label(selected_route || map_highlighted, label)
@@ -1158,6 +1389,7 @@ impl MapLibraryUi {
                                 ))
                                 .clicked()
                             {
+                                self.cancel_route_delete();
                                 self.selected_route = Some(route.id.clone());
                                 self.selected_annotation = None;
                             }
@@ -1165,11 +1397,12 @@ impl MapLibraryUi {
                                 .small_button(self.t("编辑", view.chinese_script))
                                 .clicked()
                             {
+                                self.cancel_route_delete();
                                 self.route_draft = Some(RouteDraft {
                                     id: Some(route.id.clone()),
                                     scheme_id: route.scheme_id.clone(),
                                     map_key: selected.map_key.clone(),
-                                    name: route.name.clone(),
+                                    name: compact_route_name(&route.name).into_owned(),
                                     note: route.note.clone(),
                                     waypoints: route.waypoints.clone(),
                                     direction: route.direction,
@@ -1177,32 +1410,184 @@ impl MapLibraryUi {
                                 });
                                 self.annotation_mode = false;
                             }
-                            let confirming =
-                                self.route_confirm_delete.as_deref() == Some(route.id.as_str());
-                            if ui
-                                .small_button(self.t(
-                                    if confirming { "确认删除" } else { "删除" },
-                                    view.chinese_script,
-                                ))
-                                .clicked()
+                            if !confirming
+                                && ui
+                                    .small_button(self.t("删除", view.chinese_script))
+                                    .clicked()
                             {
-                                if confirming {
-                                    actions.push(UiAction::DeleteMapRoute(route.id.clone()));
-                                    self.route_confirm_delete = None;
-                                    if self.selected_route.as_deref() == Some(route.id.as_str()) {
-                                        self.selected_route = None;
-                                    }
-                                } else {
-                                    self.route_confirm_delete = Some(route.id.clone());
-                                }
+                                self.request_or_confirm_route_delete(&route.id, actions);
                             }
                         });
-                        if map_highlighted {
+                        if confirming {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(self.t("删除这条路线？", view.chinese_script))
+                                        .size(13.0)
+                                        .color(theme.muted),
+                                );
+                                if ui
+                                    .small_button(self.t("取消", view.chinese_script))
+                                    .on_hover_text(
+                                        self.t("取消删除并保留这条路线", view.chinese_script),
+                                    )
+                                    .clicked()
+                                {
+                                    self.cancel_route_delete();
+                                }
+                                let confirm = egui::Button::new(
+                                    RichText::new(self.t("确认删除", view.chinese_script))
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .small()
+                                .fill(theme.route_unknown);
+                                if ui
+                                    .add(confirm)
+                                    .on_hover_text(
+                                        self.t("删除这条路线，此操作无法撤销", view.chinese_script),
+                                    )
+                                    .clicked()
+                                {
+                                    self.request_or_confirm_route_delete(&route.id, actions);
+                                }
+                            });
+                        }
+                        if map_highlighted || scroll_to_saved {
                             ui.scroll_to_rect(row.response.rect, Some(egui::Align::Center));
+                        }
+                        if scroll_to_saved {
+                            self.pending_route_scroll = None;
                         }
                     }
                 });
         }
+    }
+
+    fn static_exits_panel(
+        &self,
+        ui: &mut egui::Ui,
+        view: &ViewModel,
+        theme: &Theme,
+        exits: &[MapExitView],
+        hovered_teleport: Option<&TeleportGroup>,
+        actions: &mut Vec<UiAction>,
+    ) {
+        let highlighted_exit =
+            hovered_teleport.and_then(|teleport| exit_index_for_teleport(exits, teleport));
+        let list_height = (ui.available_height() * 0.22).clamp(56.0, 112.0);
+        let title = format!(
+            "{} · {}",
+            self.t("跨图传送", view.chinese_script),
+            self.t(&format!("{} 个目的地", exits.len()), view.chinese_script)
+        );
+        egui::CollapsingHeader::new(RichText::new(title).strong().color(theme.accent))
+            .id_salt("map-library-static-exits")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(self.t(
+                        "静态出口关系仅供查阅与切换地图参考；任务脚本、动态事件或服务器仍可能改变实际传送。",
+                        view.chinese_script,
+                    ))
+                    .size(12.0)
+                    .color(theme.muted),
+                );
+                if exits.is_empty() {
+                    ui.label(secondary_text(
+                        theme,
+                        self.t(
+                            "这份静态资料没有记录此图的跨图出口，不代表游戏内不可达。",
+                            view.chinese_script,
+                        ),
+                    ));
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("map-library-static-exits-scroll")
+                    .max_height(list_height)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for (exit_index, exit) in exits.iter().enumerate() {
+                            let map_highlighted = highlighted_exit == Some(exit_index);
+                            let coordinate = match exit.cells.as_slice() {
+                                [] => String::new(),
+                                [cell] => format!("({},{})", cell.east, cell.south),
+                                [cell, ..] => format!(
+                                    "({},{}) · {} {}",
+                                    cell.east,
+                                    cell.south,
+                                    exit.cells.len() - 1,
+                                    self.t("个附加格", view.chinese_script)
+                                ),
+                            };
+                            let mut label = format!("→ {} · {coordinate}", exit.target_name);
+                            if exit.caution {
+                                label.push_str(&format!(
+                                    " · {}",
+                                    self.t("谨慎", view.chinese_script)
+                                ));
+                            }
+                            let catalog_id = exit.target_catalog_id.as_deref();
+                            let color = if catalog_id.is_some() {
+                                theme.accent
+                            } else {
+                                theme.muted
+                            };
+                            let mut hover = format!(
+                                "{}：{}",
+                                self.t("出口格子", view.chinese_script),
+                                exit.cells
+                                    .iter()
+                                    .take(10)
+                                    .map(|cell| format!("({},{})", cell.east, cell.south))
+                                    .collect::<Vec<_>>()
+                                    .join("、")
+                            );
+                            if exit.cells.len() > 10 {
+                                hover.push_str(" …");
+                            }
+                            if exit.caution {
+                                hover.push('\n');
+                                hover.push_str(&self.t(
+                                    "这份关系带有谨慎提示，实际落点或可行走性可能与静态标记不同",
+                                    view.chinese_script,
+                                ));
+                            }
+                            hover.push('\n');
+                            hover.push_str(&self.t(
+                                if catalog_id.is_some() {
+                                    "点击打开目标地图"
+                                } else {
+                                    "原始资料中目标名称对应多个地图，未擅自消歧"
+                                },
+                                view.chinese_script,
+                            ));
+                            let label = if map_highlighted {
+                                RichText::new(label).strong().color(theme.accent)
+                            } else {
+                                RichText::new(label).color(color)
+                            };
+                            let button = if map_highlighted {
+                                egui::Button::new(label)
+                                    .frame(true)
+                                    .fill(theme.accent.gamma_multiply(0.16))
+                                    .stroke(Stroke::new(1.0, theme.accent.gamma_multiply(0.55)))
+                            } else {
+                                egui::Button::new(label).frame(false)
+                            };
+                            let response = ui.add_enabled(catalog_id.is_some(), button);
+                            let response = response.on_hover_text(hover);
+                            if map_highlighted {
+                                ui.scroll_to_rect(response.rect, Some(egui::Align::Center));
+                            }
+                            if response.clicked() {
+                                if let Some(catalog_id) = catalog_id {
+                                    actions.push(UiAction::OpenLibraryMap(catalog_id.to_owned()));
+                                }
+                            }
+                        }
+                    });
+            });
     }
 
     fn marker_panel(
@@ -1213,7 +1598,7 @@ impl MapLibraryUi {
         actions: &mut Vec<UiAction>,
     ) {
         egui::Panel::right("map-library-markers")
-            .exact_size(300.0)
+            .exact_size(360.0)
             .resizable(false)
             .frame(egui::Frame::new().fill(theme.panel).inner_margin(12.0))
             .show(ui, |ui| {
@@ -1306,6 +1691,25 @@ impl MapLibraryUi {
                 }
                 ui.separator();
                 self.route_panel(ui, view, theme, selected, actions);
+                if let Some(exits) = selected.static_exits.as_deref() {
+                    let hovered_teleport = match self.hovered_map_item.as_ref() {
+                        Some(LibraryMapHover::Teleport(anchor)) => selected
+                            .scene
+                            .teleports
+                            .iter()
+                            .find(|teleport| teleport.anchor == *anchor),
+                        _ => None,
+                    };
+                    ui.separator();
+                    self.static_exits_panel(
+                        ui,
+                        view,
+                        theme,
+                        exits,
+                        hovered_teleport,
+                        actions,
+                    );
+                }
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label(
@@ -1328,6 +1732,8 @@ impl MapLibraryUi {
                             ))
                             .clicked()
                         {
+                            self.cancel_annotation_delete();
+                            self.cancel_route_delete();
                             self.annotation_mode = !self.annotation_mode;
                             self.selected_annotation = None;
                             if self.annotation_mode {
@@ -1350,6 +1756,13 @@ impl MapLibraryUi {
                         view.library.selected_annotation_scheme == annotation.scheme_id
                     })
                     .collect();
+                if self.annotation_confirm_delete.as_ref().is_some_and(|pending| {
+                    !scheme_annotations
+                        .iter()
+                        .any(|annotation| annotation.id == *pending)
+                }) {
+                    self.cancel_annotation_delete();
+                }
                 if scheme_annotations.is_empty() && !self.annotation_mode {
                     ui.label(secondary_text(
                         theme,
@@ -1434,6 +1847,7 @@ impl MapLibraryUi {
                                             .small_button(self.t("编辑", view.chinese_script))
                                             .clicked()
                                         {
+                                            self.cancel_annotation_delete();
                                             self.annotation_draft = Some(AnnotationDraft {
                                                 id: Some(annotation.id.clone()),
                                                 scheme_id: annotation.scheme_id.clone(),
@@ -1447,23 +1861,48 @@ impl MapLibraryUi {
                                         }
                                         let confirming = self.annotation_confirm_delete.as_deref()
                                             == Some(annotation.id.as_str());
-                                        if ui
-                                            .small_button(self.t(
-                                                if confirming { "确认删除" } else { "删除" },
-                                                view.chinese_script,
-                                            ))
+                                        if confirming {
+                                            if ui
+                                                .small_button(self.t("取消", view.chinese_script))
+                                                .on_hover_text(self.t(
+                                                    "取消删除并保留这个标注",
+                                                    view.chinese_script,
+                                                ))
+                                                .clicked()
+                                            {
+                                                self.cancel_annotation_delete();
+                                            }
+                                            let confirm = egui::Button::new(
+                                                RichText::new(self.t(
+                                                    "确认删除",
+                                                    view.chinese_script,
+                                                ))
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                            )
+                                            .small()
+                                            .fill(theme.route_unknown);
+                                            if ui
+                                                .add(confirm)
+                                                .on_hover_text(self.t(
+                                                    "删除这个标注，此操作无法撤销",
+                                                    view.chinese_script,
+                                                ))
+                                                .clicked()
+                                            {
+                                                self.request_or_confirm_annotation_delete(
+                                                    &annotation.id,
+                                                    actions,
+                                                );
+                                            }
+                                        } else if ui
+                                            .small_button(self.t("删除", view.chinese_script))
                                             .clicked()
                                         {
-                                            if confirming {
-                                                actions.push(UiAction::DeleteAnnotation(
-                                                    annotation.id.clone(),
-                                                ));
-                                                self.selected_annotation = None;
-                                                self.annotation_confirm_delete = None;
-                                            } else {
-                                                self.annotation_confirm_delete =
-                                                    Some(annotation.id.clone());
-                                            }
+                                            self.request_or_confirm_annotation_delete(
+                                                &annotation.id,
+                                                actions,
+                                            );
                                         }
                                     });
                                     ui.separator();
@@ -1671,78 +2110,12 @@ impl MapLibraryUi {
                             scene.pixels.height as f32 * 0.5,
                         );
                     }
-                    if ui
-                        .selectable_label(
-                            self.library_navigation.is_some(),
-                            self.t("导航", view.chinese_script),
-                        )
-                        .on_hover_text(self.t(
-                            "在地图上依次点击起点和终点，查看离线路线",
-                            view.chinese_script,
-                        ))
-                        .clicked()
-                    {
-                        self.start_library_navigation();
-                    }
-                    if (self.library_navigation.is_some() || self.library_route.is_some())
-                        && ui.button(self.t("清除路线", view.chinese_script)).clicked()
-                    {
-                        self.clear_library_navigation();
-                    }
                     ui.label(
                         RichText::new(self.t("滚轮缩放 · 拖动平移", view.chinese_script))
                             .size(14.5)
                             .color(secondary_color(theme)),
                     );
                 });
-                if self.library_navigation.is_some() || self.library_route.is_some() {
-                    let (status, color) = match &self.library_navigation {
-                        Some(LibraryNavigation::PickStart) => (
-                            self.t("导航：请在地图上点击起点", view.chinese_script),
-                            theme.accent,
-                        ),
-                        Some(LibraryNavigation::PickEnd { start }) => (
-                            self.t(
-                                &format!("导航：起点 ({},{})，请点击终点", start.east, start.south),
-                                view.chinese_script,
-                            ),
-                            theme.accent,
-                        ),
-                        None => {
-                            let route = self.library_route.as_ref().unwrap();
-                            if route.approximate {
-                                (
-                                    self.t(
-                                        "未找到完整路线，红色虚线仅表示目标方向",
-                                        view.chinese_script,
-                                    ),
-                                    theme.route_unknown,
-                                )
-                            } else {
-                                (
-                                    self.t(
-                                        &format!(
-                                            "离线路线：{} 步{}（仅供查看，不会控制游戏）",
-                                            route.path.len().saturating_sub(1),
-                                            if route.uses_unknown {
-                                                " · 经过未探索区域"
-                                            } else {
-                                                ""
-                                            }
-                                        ),
-                                        view.chinese_script,
-                                    ),
-                                    if route.uses_unknown {
-                                        theme.route_unknown
-                                    } else {
-                                        theme.route
-                                    },
-                                )
-                            }
-                        }
-                    };
-                    ui.label(RichText::new(status).size(14.5).strong().color(color));
-                }
                 if !view.gathering_visible {
                     egui::Frame::new()
                         .fill(theme.panel)
@@ -1770,21 +2143,30 @@ impl MapLibraryUi {
                     ui.available_size().max(vec2(320.0, 240.0)),
                     Sense::click_and_drag(),
                 );
+                let painter = ui.painter_at(canvas);
+                let navigation_overlay_status =
+                    self.navigation_overlay_status(view.chinese_script, theme);
+                let navigation_overlay =
+                    navigation_overlay_layout(canvas, navigation_overlay_status.is_some());
+                let navigation_overlay_rects: Vec<Rect> = navigation_overlay.rects().collect();
+                let pointer_on_navigation_overlay = response
+                    .hover_pos()
+                    .is_some_and(|pointer| navigation_overlay.contains(pointer));
                 if (self.annotation_mode
                     || self.route_draft.is_some()
                     || self.library_navigation.is_some())
                     && response.hovered()
+                    && !pointer_on_navigation_overlay
                 {
                     ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                 }
-                let painter = ui.painter_at(canvas);
                 self.ensure_texture(&ctx, scene, &selected.id);
                 let map_size = vec2(scene.pixels.width as f32, scene.pixels.height as f32);
                 let map_center = pos2(map_size.x * 0.5, map_size.y * 0.5);
                 let (base_cw, base_ch) = fit_isometric_cells(map_size, canvas.size());
                 let mut cw = base_cw * self.zoom;
                 let mut ch = base_ch * self.zoom;
-                if response.hovered() {
+                if response.hovered() && !pointer_on_navigation_overlay {
                     let wheel = ui.input(|input| {
                         input
                             .events
@@ -1820,7 +2202,7 @@ impl MapLibraryUi {
                         }
                     }
                 }
-                if response.dragged() {
+                if response.dragged() && !pointer_on_navigation_overlay {
                     self.center -= isometric_inverse(response.drag_delta(), cw, ch);
                 }
                 let origin = canvas.center() - isometric_raw(self.center.x, self.center.y, cw, ch);
@@ -1859,6 +2241,13 @@ impl MapLibraryUi {
                     overlapping_marker_centers(&scene.gathering, &selected.annotations, |cell| {
                         to_screen(cell.east, cell.south)
                     });
+                let teleport_centers: Vec<Pos2> = scene
+                    .teleports
+                    .iter()
+                    .map(|teleport| to_screen_world(teleport.center[0], teleport.center[1]))
+                    .collect();
+                let mut route_action_rect = None;
+                let mut route_action_requested = false;
                 if let Some(route) = self.library_route.as_ref() {
                     let points: Vec<Pos2> = route
                         .path
@@ -1871,6 +2260,9 @@ impl MapLibraryUi {
                         } else {
                             theme.route
                         };
+                        let midpoint = route_polyline_midpoint(&points);
+                        let button_rect =
+                            route_action_button_rect(&points, canvas, &navigation_overlay_rects);
                         if route.uses_unknown || route.approximate {
                             for shape in
                                 Shape::dashed_line(&points, Stroke::new(3.0, color), 9.0, 6.0)
@@ -1878,11 +2270,92 @@ impl MapLibraryUi {
                                 painter.add(shape);
                             }
                         } else {
-                            painter.add(Shape::line(points, Stroke::new(3.0, color)));
+                            painter.add(Shape::line(points.clone(), Stroke::new(3.0, color)));
+                        }
+                        if let (Some(midpoint), Some(rect)) = (midpoint, button_rect) {
+                            let anchor = pos2(
+                                midpoint
+                                    .x
+                                    .clamp(canvas.left() + 12.0, canvas.right() - 12.0),
+                                midpoint
+                                    .y
+                                    .clamp(canvas.top() + 12.0, canvas.bottom() - 12.0),
+                            );
+                            painter.line_segment(
+                                [anchor, pos2(rect.center().x, rect.bottom())],
+                                Stroke::new(1.5, color),
+                            );
+                            painter.circle_filled(anchor, 3.5, color);
+                            let can_convert = !route.approximate && route.path.len() >= 2;
+                            let label = self.t("转为路线标记", view.chinese_script);
+                            let button = if can_convert {
+                                egui::Button::new(
+                                    RichText::new(label).strong().color(Color32::WHITE),
+                                )
+                                .fill(theme.accent)
+                                .stroke(Stroke::new(1.0, theme.surface))
+                            } else {
+                                egui::Button::new(RichText::new(label).color(theme.muted))
+                                    .fill(theme.panel)
+                                    .stroke(Stroke::new(1.0, theme.muted))
+                            };
+                            let response = ui
+                                .scope_builder(
+                                    egui::UiBuilder::new().max_rect(rect).layout(
+                                        egui::Layout::centered_and_justified(
+                                            egui::Direction::TopDown,
+                                        ),
+                                    ),
+                                    |ui| ui.add_enabled(can_convert, button),
+                                )
+                                .inner;
+                            let response = if !can_convert {
+                                response.on_disabled_hover_text(self.t(
+                                    "没有完整的起终点路径，方向示意不能保存为路线标记",
+                                    view.chinese_script,
+                                ))
+                            } else if route.uses_unknown {
+                                response.on_hover_text(self.t(
+                                    "立即保存为“备选”路线标记并添加风险备注，随后自动选中",
+                                    view.chinese_script,
+                                ))
+                            } else {
+                                response.on_hover_text(self.t(
+                                    "立即保存为路线标记，自动选中并在主地图显示",
+                                    view.chinese_script,
+                                ))
+                            };
+                            if response.clicked() {
+                                route_action_requested = true;
+                            }
+                            route_action_rect = Some(rect);
                         }
                     }
                 }
-                let clicked_cell = if response.clicked() {
+                if route_action_requested
+                    && self.save_library_route_as_marker(
+                        &selected.map_key,
+                        &view.library.selected_annotation_scheme,
+                        view.chinese_script,
+                        view.library.route_save_revision,
+                        actions,
+                    )
+                {
+                    ctx.request_repaint();
+                }
+                let pointer_on_route_action = route_action_rect.is_some_and(|rect| {
+                    response
+                        .interact_pointer_pos()
+                        .or_else(|| response.hover_pos())
+                        .is_some_and(|pointer| rect.contains(pointer))
+                });
+                let pointer_on_navigation_controls = response
+                    .interact_pointer_pos()
+                    .or_else(|| response.hover_pos())
+                    .is_some_and(|pointer| navigation_overlay.contains(pointer));
+                let pointer_on_map_overlay =
+                    pointer_on_route_action || pointer_on_navigation_controls;
+                let clicked_cell = if response.clicked() && !pointer_on_map_overlay {
                     response.interact_pointer_pos().and_then(|pointer| {
                         let map_position = isometric_inverse(pointer - origin, cw, ch);
                         let east = map_position.x.floor() as i32;
@@ -1892,6 +2365,24 @@ impl MapLibraryUi {
                             && east < scene.pixels.width as i32
                             && south < scene.pixels.height as i32)
                             .then_some(Cell::new(east, south))
+                    })
+                } else {
+                    None
+                };
+                let clicked_teleport_index = if response.clicked()
+                    && !pointer_on_map_overlay
+                    && self.route_draft.is_none()
+                    && !self.annotation_mode
+                    && self.library_navigation.is_none()
+                {
+                    response.interact_pointer_pos().and_then(|pointer| {
+                        hovered_teleport_over_map(
+                            pointer,
+                            &teleport_centers,
+                            &marker_centers.annotations,
+                            &scene.gathering,
+                            &marker_centers.gathering,
+                        )
                     })
                 } else {
                     None
@@ -1926,7 +2417,29 @@ impl MapLibraryUi {
                     if let Some(cell) = clicked_cell {
                         self.pick_navigation_cell(cell, scene.terrain.as_ref());
                     }
+                } else if let Some(index) = clicked_teleport_index {
+                    match teleport_activation(
+                        &scene.teleports[index],
+                        selected.static_exits.as_deref(),
+                    ) {
+                        Some(TeleportActivation::Open { catalog_id }) => {
+                            self.teleport_choice_notice = None;
+                            actions.push(UiAction::OpenLibraryMap(catalog_id));
+                        }
+                        Some(TeleportActivation::NeedsChoice) => {
+                            self.teleport_choice_notice = Some((
+                                self.t(
+                                    "该传送点有多个可能目的地，请从右侧“跨图传送”选择",
+                                    view.chinese_script,
+                                ),
+                                Instant::now(),
+                            ));
+                            ctx.request_repaint();
+                        }
+                        None => {}
+                    }
                 }
+                let route_animation_elapsed = self.blink_epoch.elapsed().as_secs_f32();
                 for route in &selected.routes {
                     if !route.visible {
                         continue;
@@ -1946,6 +2459,15 @@ impl MapLibraryUi {
                         route.style != RouteStyle::Recommended,
                         selected_now,
                     );
+                    if selected_now {
+                        paint_route_flow(
+                            &painter,
+                            &points,
+                            color,
+                            route.direction == RouteDirection::Forward,
+                            route_animation_elapsed,
+                        );
+                    }
                 }
                 if let Some(draft) = self.route_draft.as_ref() {
                     let points: Vec<Pos2> = draft
@@ -1984,12 +2506,8 @@ impl MapLibraryUi {
                     painter.circle_filled(center, 5.0, theme.selection);
                     painter.circle_stroke(center, 6.5, Stroke::new(1.5, Color32::BLACK));
                 }
-                for teleport in &scene.teleports {
-                    painter.circle_filled(
-                        to_screen_world(teleport.center[0], teleport.center[1]),
-                        5.5,
-                        theme.teleport,
-                    );
+                for center in &teleport_centers {
+                    painter.circle_filled(*center, 5.5, theme.teleport);
                 }
                 for (index, point) in scene.gathering.iter().enumerate() {
                     let icon_texture = point.icon_path.as_deref().and_then(|path| {
@@ -2076,7 +2594,129 @@ impl MapLibraryUi {
                         );
                     }
                 }
-                let cursor = response.hover_pos();
+                let navigation_was_active = navigation_overlay_status.is_some();
+                if let Some((status, status_color)) = navigation_overlay_status.as_ref() {
+                    if let Some(status_rect) = navigation_overlay.status {
+                        painter.rect_filled(
+                            status_rect.translate(vec2(0.0, 1.0)),
+                            9.0,
+                            Color32::from_black_alpha(35),
+                        );
+                        painter.rect_filled(status_rect, 9.0, theme.surface);
+                        painter.rect_stroke(
+                            status_rect,
+                            9.0,
+                            Stroke::new(1.5, status_color.gamma_multiply(0.65)),
+                            egui::StrokeKind::Inside,
+                        );
+                        let galley = painter.layout(
+                            status.clone(),
+                            egui::FontId::proportional(14.0),
+                            *status_color,
+                            (status_rect.width() - 20.0).max(40.0),
+                        );
+                        painter.galley(
+                            pos2(
+                                status_rect.left() + 10.0,
+                                status_rect.center().y - galley.size().y * 0.5,
+                            ),
+                            galley,
+                            *status_color,
+                        );
+                    }
+                }
+                let navigation_action_label = if navigation_was_active {
+                    self.t("取消导航", view.chinese_script)
+                } else {
+                    self.t("开始导航", view.chinese_script)
+                };
+                let navigation_action_fill = if navigation_was_active {
+                    theme.route_unknown
+                } else if self.route_draft.is_some() {
+                    theme.muted
+                } else {
+                    theme.accent
+                };
+                let navigation_action = egui::Button::new(
+                    RichText::new(navigation_action_label)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .fill(navigation_action_fill)
+                .stroke(Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.45)));
+                let navigation_action_response = ui
+                    .scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(navigation_overlay.action)
+                            .layout(egui::Layout::centered_and_justified(
+                                egui::Direction::TopDown,
+                            )),
+                        |ui| {
+                            ui.add_enabled(
+                                navigation_was_active || self.route_draft.is_none(),
+                                navigation_action,
+                            )
+                        },
+                    )
+                    .inner
+                    .on_hover_text(self.t(
+                        if !navigation_was_active && self.route_draft.is_some() {
+                            "请先保存或取消当前路线草稿"
+                        } else if navigation_was_active {
+                            "取消当前导航并清除临时路线"
+                        } else {
+                            "点击后在地图上依次选择导航起点和终点"
+                        },
+                        view.chinese_script,
+                    ));
+                if navigation_action_response.clicked()
+                    && (navigation_was_active || self.route_draft.is_none())
+                {
+                    if navigation_was_active {
+                        self.clear_library_navigation();
+                    } else {
+                        self.start_library_navigation();
+                    }
+                    ctx.request_repaint();
+                }
+                if self
+                    .teleport_choice_notice
+                    .as_ref()
+                    .is_some_and(|(_, started)| started.elapsed() >= Duration::from_secs(3))
+                {
+                    self.teleport_choice_notice = None;
+                }
+                if let Some((notice, _)) = self.teleport_choice_notice.as_ref() {
+                    let galley = painter.layout(
+                        notice.clone(),
+                        egui::FontId::proportional(13.5),
+                        theme.text,
+                        (canvas.width() - 80.0).clamp(180.0, 420.0),
+                    );
+                    let size = galley.size() + vec2(24.0, 14.0);
+                    let rect = Rect::from_center_size(
+                        pos2(canvas.center().x, canvas.bottom() - 22.0 - size.y * 0.5),
+                        size,
+                    );
+                    painter.rect_filled(
+                        rect.translate(vec2(0.0, 2.0)),
+                        9.0,
+                        Color32::from_black_alpha(55),
+                    );
+                    painter.rect_filled(rect, 9.0, theme.panel);
+                    painter.rect_stroke(
+                        rect,
+                        9.0,
+                        Stroke::new(1.4, theme.route_unknown.gamma_multiply(0.7)),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.galley(rect.min + vec2(12.0, 7.0), galley, theme.text);
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+                let cursor = response.hover_pos().filter(|pointer| {
+                    !route_action_rect.is_some_and(|rect| rect.contains(*pointer))
+                        && !navigation_overlay.contains(*pointer)
+                });
                 let hovering_annotation = cursor.and_then(|cursor| {
                     selected
                         .annotations
@@ -2085,19 +2725,35 @@ impl MapLibraryUi {
                         .find(|(_, center)| center.distance(cursor) <= 18.0)
                         .map(|(annotation, _)| annotation)
                 });
-                let hovering_gathering = if hovering_annotation.is_none() {
+                let mut hovering_gathering = if hovering_annotation.is_none() {
                     cursor.and_then(|cursor| {
                         hovered_gathering_point(&scene.gathering, &marker_centers.gathering, cursor)
                     })
                 } else {
                     None
                 };
+                let mut hovering_teleport = None;
+                if hovering_annotation.is_none() {
+                    hovering_teleport = cursor.and_then(|cursor| {
+                        hovered_teleport_over_map(
+                            cursor,
+                            &teleport_centers,
+                            &marker_centers.annotations,
+                            &scene.gathering,
+                            &marker_centers.gathering,
+                        )
+                    });
+                    if hovering_teleport.is_some() {
+                        hovering_gathering = None;
+                    }
+                }
                 let idle_map_browsing = !self.annotation_mode
                     && self.route_draft.is_none()
                     && self.library_navigation.is_none();
                 let hovering_route = if idle_map_browsing
                     && hovering_annotation.is_none()
                     && hovering_gathering.is_none()
+                    && hovering_teleport.is_none()
                 {
                     cursor.and_then(|cursor| {
                         hovered_saved_route(&selected.routes, cursor, |cell| {
@@ -2115,6 +2771,11 @@ impl MapLibraryUi {
                                 .map(|point| LibraryMapHover::Gathering(point.key.clone()))
                         })
                         .or_else(|| {
+                            hovering_teleport.map(|index| {
+                                LibraryMapHover::Teleport(scene.teleports[index].anchor)
+                            })
+                        })
+                        .or_else(|| {
                             hovering_route.map(|route| LibraryMapHover::Route(route.id.clone()))
                         })
                 } else {
@@ -2123,6 +2784,18 @@ impl MapLibraryUi {
                 if self.hovered_map_item != hovered_item {
                     self.hovered_map_item = hovered_item;
                     ctx.request_repaint();
+                }
+                if idle_map_browsing {
+                    if let Some(index) = hovering_teleport {
+                        if teleport_activation(
+                            &scene.teleports[index],
+                            selected.static_exits.as_deref(),
+                        )
+                        .is_some()
+                        {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                    }
                 }
                 if let Some(cursor) = cursor {
                     let map_position = isometric_inverse(cursor - origin, cw, ch);
@@ -2151,6 +2824,25 @@ impl MapLibraryUi {
                             )
                         } else if let Some(point) = hovering_gathering {
                             gathering_tooltip_text(point, view.chinese_script)
+                        } else if let Some(index) = hovering_teleport {
+                            let mut text =
+                                teleport_tooltip_text(&scene.teleports[index], view.chinese_script);
+                            if let Some(activation) = teleport_activation(
+                                &scene.teleports[index],
+                                selected.static_exits.as_deref(),
+                            ) {
+                                text.push('\n');
+                                text.push_str(&self.t(
+                                    match activation {
+                                        TeleportActivation::Open { .. } => "点击打开目标地图",
+                                        TeleportActivation::NeedsChoice => {
+                                            "对应多个目的地，请从右侧“跨图传送”选择"
+                                        }
+                                    },
+                                    view.chinese_script,
+                                ));
+                            }
+                            text
                         } else if let Some(route) = hovering_route {
                             saved_route_tooltip_text(route, view.chinese_script)
                         } else {
@@ -2200,6 +2892,10 @@ impl MapLibraryUi {
             self.annotation_confirm_delete = None;
             self.library_navigation = None;
             self.library_route = None;
+            self.pending_route_save_revision = None;
+            self.pending_route_scroll = None;
+            self.route_confirm_delete = None;
+            self.teleport_choice_notice = None;
         }
     }
 
@@ -3394,6 +4090,78 @@ pub(crate) fn paint_saved_route(
     }
 }
 
+const ROUTE_FLOW_SPACING: f32 = 76.0;
+const ROUTE_FLOW_SPEED: f32 = 58.0;
+
+fn route_flow_dot_distances(total_length: f32, directed: bool, elapsed: f32) -> Vec<f32> {
+    if !total_length.is_finite() || total_length <= f32::EPSILON || !elapsed.is_finite() {
+        return Vec::new();
+    }
+    if directed {
+        let spacing = total_length.clamp(24.0, ROUTE_FLOW_SPACING);
+        let phase = (elapsed.max(0.0) * ROUTE_FLOW_SPEED).rem_euclid(spacing);
+        let mut distances = Vec::new();
+        let mut distance = phase;
+        while distance <= total_length + 0.01 {
+            distances.push(distance.min(total_length));
+            distance += spacing;
+        }
+        distances
+    } else {
+        let cycle = total_length * 2.0;
+        let phase = (elapsed.max(0.0) * ROUTE_FLOW_SPEED).rem_euclid(cycle);
+        vec![if phase <= total_length {
+            phase
+        } else {
+            cycle - phase
+        }]
+    }
+}
+
+fn polyline_point_at_distance(points: &[Pos2], distance: f32) -> Option<Pos2> {
+    let first = *points.first()?;
+    if points.len() == 1 {
+        return Some(first);
+    }
+    let mut remaining = distance.max(0.0);
+    for pair in points.windows(2) {
+        let segment = pair[0].distance(pair[1]);
+        if segment <= f32::EPSILON {
+            continue;
+        }
+        if remaining <= segment {
+            return Some(pair[0] + (pair[1] - pair[0]) * (remaining / segment));
+        }
+        remaining -= segment;
+    }
+    points.last().copied()
+}
+
+fn paint_route_flow(
+    painter: &egui::Painter,
+    points: &[Pos2],
+    color: Color32,
+    directed: bool,
+    elapsed: f32,
+) {
+    if points.len() < 2 {
+        return;
+    }
+    let total_length: f32 = points
+        .windows(2)
+        .map(|pair| pair[0].distance(pair[1]))
+        .sum();
+    for distance in route_flow_dot_distances(total_length, directed, elapsed) {
+        let Some(position) = polyline_point_at_distance(points, distance) else {
+            continue;
+        };
+        painter.circle_filled(position, 8.0, Color32::from_black_alpha(50));
+        painter.circle_filled(position, 6.5, Color32::from_white_alpha(115));
+        painter.circle_filled(position, 4.0, Color32::WHITE);
+        painter.circle_stroke(position, 4.5, Stroke::new(1.3, color));
+    }
+}
+
 pub(crate) fn annotation_glyph(kind: AnnotationKind) -> &'static str {
     match kind {
         AnnotationKind::Npc => "N",
@@ -3439,7 +4207,7 @@ pub(crate) fn saved_route_tooltip_text(route: &MapRouteView, script: ChineseScri
     format!(
         "{} · {}\n{}：{}\n{}：{} {}\n{}：{}",
         ui_text("路线", script),
-        route.name,
+        compact_route_name(&route.name),
         ui_text("方案", script),
         route.scheme_name,
         ui_text("路径点", script),
@@ -3483,6 +4251,327 @@ fn hovered_gathering_point<'a>(
         }
     }
     closest.map(|(point, _)| point)
+}
+
+fn route_polyline_midpoint(points: &[Pos2]) -> Option<Pos2> {
+    let first = *points.first()?;
+    if points.len() == 1 {
+        return Some(first);
+    }
+    let total: f32 = points
+        .windows(2)
+        .map(|pair| pair[0].distance(pair[1]))
+        .sum();
+    if total <= f32::EPSILON {
+        return Some(points[points.len() / 2]);
+    }
+    let halfway = total * 0.5;
+    let mut traveled = 0.0;
+    for pair in points.windows(2) {
+        let segment = pair[0].distance(pair[1]);
+        if segment <= f32::EPSILON {
+            continue;
+        }
+        if traveled + segment >= halfway {
+            let t = ((halfway - traveled) / segment).clamp(0.0, 1.0);
+            return Some(pair[0] + (pair[1] - pair[0]) * t);
+        }
+        traveled += segment;
+    }
+    points.last().copied()
+}
+
+fn route_action_button_rect(points: &[Pos2], canvas: Rect, avoid: &[Rect]) -> Option<Rect> {
+    let midpoint = route_polyline_midpoint(points)?;
+    let size = vec2(136.0, 30.0);
+    let margin = 8.0;
+    if canvas.width() < size.x + margin * 2.0 || canvas.height() < size.y + margin * 2.0 {
+        return None;
+    }
+    let half = size * 0.5;
+    let min_x = canvas.left() + margin + half.x;
+    let max_x = canvas.right() - margin - half.x;
+    let min_y = canvas.top() + margin + half.y;
+    let max_y = canvas.bottom() - margin - half.y;
+    let desired = midpoint + vec2(0.0, -28.0);
+    let center = pos2(desired.x.clamp(min_x, max_x), desired.y.clamp(min_y, max_y));
+    let mut rect = Rect::from_center_size(center, size);
+    let overlapping: Vec<Rect> = avoid
+        .iter()
+        .copied()
+        .filter(|obstacle| {
+            rect.left() < obstacle.right()
+                && rect.right() > obstacle.left()
+                && rect.top() < obstacle.bottom()
+                && rect.bottom() > obstacle.top()
+        })
+        .collect();
+    if !overlapping.is_empty() {
+        let below = overlapping
+            .iter()
+            .map(|obstacle| obstacle.bottom() + 8.0 + half.y)
+            .fold(min_y, f32::max);
+        if below <= max_y {
+            rect = Rect::from_center_size(pos2(rect.center().x, below), size);
+        } else {
+            let above = overlapping
+                .iter()
+                .map(|obstacle| obstacle.top() - 8.0 - half.y)
+                .fold(max_y, f32::min);
+            if above >= min_y {
+                rect = Rect::from_center_size(pos2(rect.center().x, above), size);
+            }
+        }
+    }
+    Some(rect)
+}
+
+fn navigation_overlay_layout(canvas: Rect, active: bool) -> NavigationOverlayLayout {
+    let margin = 12.0;
+    let action_size = vec2(132.0, 36.0);
+    let action = Rect::from_min_size(canvas.left_top() + vec2(margin, margin), action_size);
+    if !active {
+        return NavigationOverlayLayout {
+            action,
+            status: None,
+        };
+    }
+    let gap = 8.0;
+    let (status_pos, status_width) = if canvas.width() >= 520.0 {
+        (
+            pos2(action.right() + gap, action.top()),
+            (canvas.right() - margin - action.right() - gap).min(380.0),
+        )
+    } else {
+        (
+            pos2(action.left(), action.bottom() + gap),
+            (canvas.width() - margin * 2.0).min(360.0),
+        )
+    };
+    NavigationOverlayLayout {
+        action,
+        status: Some(Rect::from_min_size(
+            status_pos,
+            vec2(status_width, action_size.y),
+        )),
+    }
+}
+
+fn simplify_navigation_route(path: &[Cell]) -> Vec<Cell> {
+    if path.len() <= 2 {
+        return path.to_vec();
+    }
+    let direction = |from: Cell, to: Cell| {
+        (
+            (to.east - from.east).signum(),
+            (to.south - from.south).signum(),
+        )
+    };
+    let mut simplified = vec![path[0]];
+    for index in 1..path.len() - 1 {
+        if direction(path[index - 1], path[index]) != direction(path[index], path[index + 1]) {
+            simplified.push(path[index]);
+        }
+    }
+    simplified.push(*path.last().expect("path has at least two cells"));
+    simplified
+}
+
+fn compact_route_name(name: &str) -> Cow<'_, str> {
+    for (start_label, end_label) in [("起点", "终点"), ("起點", "終點")] {
+        let prefix = format!("{start_label}(");
+        let separator = format!(") → {end_label}(");
+        let Some(rest) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Some((start, end)) = rest.split_once(&separator) else {
+            continue;
+        };
+        let Some(end) = end.strip_suffix(')') else {
+            continue;
+        };
+        if coordinate_pair(start) && coordinate_pair(end) {
+            return Cow::Owned(format!("{start}→{end}"));
+        }
+    }
+    Cow::Borrowed(name)
+}
+
+fn coordinate_pair(value: &str) -> bool {
+    value
+        .split_once(',')
+        .is_some_and(|(east, south)| east.parse::<i32>().is_ok() && south.parse::<i32>().is_ok())
+}
+
+fn prepare_navigation_route_marker(
+    route: &LibraryRoute,
+    script: ChineseScript,
+) -> Option<PreparedNavigationRoute> {
+    if route.approximate || route.path.len() < 2 {
+        return None;
+    }
+    let start = *route.path.first()?;
+    let end = *route.path.last()?;
+    let name = format!("{},{}→{},{}", start.east, start.south, end.east, end.south);
+    let (style, note) = if route.uses_unknown {
+        (
+            RouteStyle::Alternative,
+            ui_text(
+                "由地图库离线导航生成；路线经过未知区域，请以游戏内实际通行情况为准。",
+                script,
+            ),
+        )
+    } else {
+        (RouteStyle::Recommended, String::new())
+    };
+    Some(PreparedNavigationRoute {
+        name,
+        note,
+        waypoints: simplify_navigation_route(&route.path),
+        direction: RouteDirection::Forward,
+        style,
+    })
+}
+
+fn hovered_teleport_index(centers: &[Pos2], cursor: Pos2) -> Option<(usize, f32)> {
+    let mut closest = None;
+    // Teleports are painted in order, so later entries cover earlier entries.
+    for (index, center) in centers.iter().enumerate().rev() {
+        let distance = center.distance(cursor);
+        if distance <= TELEPORT_HOVER_RADIUS
+            && closest.is_none_or(|(_, closest_distance)| distance < closest_distance)
+        {
+            closest = Some((index, distance));
+        }
+    }
+    closest
+}
+
+fn exit_index_for_teleport(exits: &[MapExitView], teleport: &TeleportGroup) -> Option<usize> {
+    let anchor_matches: Vec<usize> = exits
+        .iter()
+        .enumerate()
+        .filter_map(|(index, exit)| exit.cells.contains(&teleport.anchor).then_some(index))
+        .collect();
+    let overlaps: Vec<usize> = exits
+        .iter()
+        .enumerate()
+        .filter_map(|(index, exit)| {
+            teleport
+                .cells
+                .iter()
+                .any(|cell| exit.cells.contains(cell))
+                .then_some(index)
+        })
+        .collect();
+    let matches_destination = |index: &usize| {
+        exits[*index]
+            .target_id
+            .is_some_and(|target| teleport.destination_maps.contains(&target))
+    };
+    anchor_matches
+        .iter()
+        .copied()
+        .find(matches_destination)
+        .or_else(|| anchor_matches.first().copied())
+        .or_else(|| overlaps.iter().copied().find(matches_destination))
+        .or_else(|| overlaps.first().copied())
+        .or_else(|| {
+            teleport.destination_maps.iter().find_map(|target| {
+                exits
+                    .iter()
+                    .position(|exit| exit.target_id == Some(*target))
+            })
+        })
+}
+
+fn hovered_teleport_over_map(
+    pointer: Pos2,
+    teleport_centers: &[Pos2],
+    annotation_centers: &[Pos2],
+    gathering: &[GatheringPointView],
+    gathering_centers: &[Pos2],
+) -> Option<usize> {
+    if annotation_centers
+        .iter()
+        .any(|center| center.distance(pointer) <= 18.0)
+    {
+        return None;
+    }
+    let (index, distance) = hovered_teleport_index(teleport_centers, pointer)?;
+    let teleport_distance = distance / TELEPORT_HOVER_RADIUS;
+    let gathering_distance = hovered_gathering_point(gathering, gathering_centers, pointer)
+        .and_then(|point| {
+            gathering
+                .iter()
+                .position(|candidate| candidate.key == point.key)
+        })
+        .map(|gathering_index| gathering_centers[gathering_index].distance(pointer) / 16.0);
+    gathering_distance
+        .is_none_or(|gathering| teleport_distance < gathering)
+        .then_some(index)
+}
+
+fn teleport_activation(
+    teleport: &TeleportGroup,
+    exits: Option<&[MapExitView]>,
+) -> Option<TeleportActivation> {
+    let exits = exits?;
+    let activate_exit = |exit: &MapExitView| {
+        exit.target_catalog_id
+            .clone()
+            .map(|catalog_id| TeleportActivation::Open { catalog_id })
+            .unwrap_or(TeleportActivation::NeedsChoice)
+    };
+    let matched: Vec<&MapExitView> = exits
+        .iter()
+        .filter(|exit| teleport.cells.iter().any(|cell| exit.cells.contains(cell)))
+        .collect();
+    if matched.is_empty() {
+        return match teleport.destination_maps.as_slice() {
+            [target] => Some(TeleportActivation::Open {
+                catalog_id: format!("bluecg:map/0/{target}.dat"),
+            }),
+            _ if teleport.name.is_some() => Some(TeleportActivation::NeedsChoice),
+            _ => None,
+        };
+    }
+    let anchor_matches: Vec<&MapExitView> = matched
+        .iter()
+        .copied()
+        .filter(|exit| exit.cells.contains(&teleport.anchor))
+        .collect();
+    if let [exit] = anchor_matches.as_slice() {
+        return Some(activate_exit(exit));
+    }
+    if let [target] = teleport.destination_maps.as_slice() {
+        if let Some(exit) = matched
+            .iter()
+            .copied()
+            .find(|exit| exit.target_id == Some(*target))
+        {
+            return Some(activate_exit(exit));
+        }
+    }
+    if let [exit] = matched.as_slice() {
+        return Some(activate_exit(exit));
+    }
+    Some(TeleportActivation::NeedsChoice)
+}
+
+pub(crate) fn teleport_tooltip_text(teleport: &TeleportGroup, script: ChineseScript) -> String {
+    let name = teleport
+        .name
+        .as_deref()
+        .map(|name| ui_text(name, script))
+        .unwrap_or_else(|| ui_text("传送点", script));
+    format!(
+        "{name} · {} {}, {} {}",
+        ui_text("东", script),
+        teleport.anchor.east,
+        ui_text("南", script),
+        teleport.anchor.south
+    )
 }
 
 pub(crate) fn gathering_tooltip_text(point: &GatheringPointView, script: ChineseScript) -> String {
@@ -3728,13 +4817,13 @@ mod tests {
 
     #[test]
     fn marker_export_dialog_stays_inside_every_supported_library_size() {
-        for (viewport_width, viewport_height) in [(780.0, 540.0), (1120.0, 760.0)] {
+        for (viewport_width, viewport_height) in [(840.0, 540.0), (1180.0, 760.0)] {
             let (width, height) = marker_export_dialog_geometry(viewport_width, viewport_height);
             assert!(width <= viewport_width - 48.0);
             assert!(height <= viewport_height - 48.0);
         }
-        assert_eq!(marker_export_dialog_geometry(1120.0, 760.0), (620.0, 560.0));
-        assert_eq!(marker_export_dialog_geometry(780.0, 540.0), (620.0, 492.0));
+        assert_eq!(marker_export_dialog_geometry(1180.0, 760.0), (620.0, 560.0));
+        assert_eq!(marker_export_dialog_geometry(840.0, 540.0), (620.0, 492.0));
     }
 
     #[test]
@@ -3743,7 +4832,7 @@ mod tests {
         use cg_guide::AnnotationSchemeOrigin;
 
         let context = egui::Context::default();
-        let viewport = egui::Rect::from_min_size(Pos2::ZERO, vec2(780.0, 540.0));
+        let viewport = egui::Rect::from_min_size(Pos2::ZERO, vec2(840.0, 540.0));
         let mut view = ViewModel::default();
         view.library.annotation_schemes = vec![AnnotationSchemeView {
             id: "scheme:test".into(),
@@ -3808,7 +4897,7 @@ mod tests {
         assert_eq!(rect.width(), 620.0, "{rect:?}");
         assert_eq!(rect.height(), 492.0, "{rect:?}");
         assert!(rect.min.x >= -0.5 && rect.min.y >= -0.5, "{rect:?}");
-        assert!(rect.max.x <= 780.5 && rect.max.y <= 540.5, "{rect:?}");
+        assert!(rect.max.x <= 840.5 && rect.max.y <= 540.5, "{rect:?}");
         let inner = rect.shrink(12.0);
         assert!(content.min.x >= inner.min.x - 0.5, "{content:?} {inner:?}");
         assert!(content.min.y >= inner.min.y - 0.5, "{content:?} {inner:?}");
@@ -3825,7 +4914,7 @@ mod tests {
     #[test]
     fn long_annotation_note_cannot_grow_marker_dialog_beyond_small_library() {
         let context = egui::Context::default();
-        let viewport = egui::Rect::from_min_size(Pos2::ZERO, vec2(780.0, 540.0));
+        let viewport = egui::Rect::from_min_size(Pos2::ZERO, vec2(840.0, 540.0));
         let theme = Theme::for_dark_mode(false);
         let view = ViewModel::default();
         let mut state = MapLibraryUi {
@@ -3889,8 +4978,8 @@ mod tests {
     #[test]
     fn scheme_editor_dialogs_use_compact_content_sized_rectangles() {
         for viewport in [
-            egui::Rect::from_min_size(Pos2::ZERO, vec2(780.0, 540.0)),
-            egui::Rect::from_min_size(Pos2::ZERO, vec2(1120.0, 760.0)),
+            egui::Rect::from_min_size(Pos2::ZERO, vec2(840.0, 540.0)),
+            egui::Rect::from_min_size(Pos2::ZERO, vec2(1180.0, 760.0)),
         ] {
             for editor in [
                 SchemeEditor::Create {
@@ -3967,8 +5056,8 @@ mod tests {
     #[test]
     fn marker_import_dialog_fits_small_library_without_large_vertical_gaps() {
         for viewport in [
-            egui::Rect::from_min_size(Pos2::ZERO, vec2(780.0, 540.0)),
-            egui::Rect::from_min_size(Pos2::ZERO, vec2(1120.0, 760.0)),
+            egui::Rect::from_min_size(Pos2::ZERO, vec2(840.0, 540.0)),
+            egui::Rect::from_min_size(Pos2::ZERO, vec2(1180.0, 760.0)),
         ] {
             for error in [
                 None,
@@ -4166,6 +5255,164 @@ mod tests {
         );
     }
 
+    fn teleport_fixture(
+        anchor: Cell,
+        cells: Vec<Cell>,
+        name: Option<&str>,
+        destinations: Vec<i32>,
+    ) -> TeleportGroup {
+        TeleportGroup {
+            anchor,
+            cells,
+            center: [anchor.east as f32, anchor.south as f32],
+            name: name.map(str::to_owned),
+            destination_maps: destinations,
+        }
+    }
+
+    #[test]
+    fn hovering_teleport_uses_the_topmost_marker_and_shares_main_map_tooltip() {
+        let centers = vec![pos2(50.0, 50.0), pos2(50.0, 50.0), pos2(100.0, 80.0)];
+        assert_eq!(
+            hovered_teleport_index(&centers, pos2(53.0, 50.0)),
+            Some((1, 3.0))
+        );
+        assert_eq!(
+            hovered_teleport_index(&centers, pos2(100.0, 87.0)),
+            Some((2, 7.0))
+        );
+        assert!(hovered_teleport_index(&centers, pos2(70.0, 80.0)).is_none());
+
+        let named = teleport_fixture(
+            Cell::new(2, 3),
+            vec![Cell::new(2, 3)],
+            Some("芙蕾雅"),
+            vec![100],
+        );
+        assert_eq!(
+            teleport_tooltip_text(&named, ChineseScript::Simplified),
+            "芙蕾雅 · 东 2, 南 3"
+        );
+        let unnamed = teleport_fixture(Cell::new(6, 7), vec![Cell::new(6, 7)], None, Vec::new());
+        assert_eq!(
+            teleport_tooltip_text(&unnamed, ChineseScript::Simplified),
+            "传送点 · 东 6, 南 7"
+        );
+    }
+
+    #[test]
+    fn hovered_teleport_finds_the_matching_right_side_exit_row() {
+        let exit = |target_id: Option<i32>, name: &str, cells: Vec<Cell>| MapExitView {
+            target_id,
+            target_catalog_id: target_id.map(|id| format!("bluecg:map/0/{id}.dat")),
+            target_name: name.to_owned(),
+            cells,
+            caution: false,
+        };
+        let exits = vec![
+            exit(
+                Some(100),
+                "芙蕾雅",
+                vec![Cell::new(10, 10), Cell::new(11, 10)],
+            ),
+            exit(Some(200), "维诺亚村", vec![Cell::new(20, 20)]),
+            exit(None, "名称歧义", vec![Cell::new(30, 30)]),
+        ];
+
+        let overlapping = teleport_fixture(
+            Cell::new(20, 20),
+            vec![Cell::new(20, 20), Cell::new(11, 10)],
+            Some("维诺亚村 / 芙蕾雅"),
+            vec![100, 200],
+        );
+        assert_eq!(exit_index_for_teleport(&exits, &overlapping), Some(1));
+
+        let by_destination = teleport_fixture(
+            Cell::new(50, 50),
+            vec![Cell::new(50, 50)],
+            Some("芙蕾雅"),
+            vec![100],
+        );
+        assert_eq!(exit_index_for_teleport(&exits, &by_destination), Some(0));
+
+        let unrelated =
+            teleport_fixture(Cell::new(60, 60), vec![Cell::new(60, 60)], None, Vec::new());
+        assert_eq!(exit_index_for_teleport(&exits, &unrelated), None);
+    }
+
+    #[test]
+    fn map_click_opens_only_unambiguous_cross_map_teleports() {
+        let exit = |target_id: Option<i32>, name: &str, cells: Vec<Cell>| MapExitView {
+            target_id,
+            target_catalog_id: target_id.map(|id| format!("bluecg:map/0/{id}.dat")),
+            target_name: name.to_owned(),
+            cells,
+            caution: false,
+        };
+        let exits = vec![
+            exit(Some(100), "芙蕾雅", vec![Cell::new(10, 10)]),
+            exit(Some(200), "维诺亚村", vec![Cell::new(20, 20)]),
+            exit(None, "名称歧义", vec![Cell::new(30, 30)]),
+        ];
+        let single = teleport_fixture(
+            Cell::new(10, 10),
+            vec![Cell::new(10, 10)],
+            Some("芙蕾雅"),
+            vec![100],
+        );
+        assert!(matches!(
+            teleport_activation(&single, Some(&exits)),
+            Some(TeleportActivation::Open { catalog_id })
+                if catalog_id == "bluecg:map/0/100.dat"
+        ));
+
+        let anchor_choice = teleport_fixture(
+            Cell::new(20, 20),
+            vec![Cell::new(10, 10), Cell::new(20, 20)],
+            Some("芙蕾雅 / 维诺亚村"),
+            vec![100, 200],
+        );
+        assert!(matches!(
+            teleport_activation(&anchor_choice, Some(&exits)),
+            Some(TeleportActivation::Open { catalog_id })
+                if catalog_id == "bluecg:map/0/200.dat"
+        ));
+
+        let ambiguous = teleport_fixture(
+            Cell::new(5, 5),
+            vec![Cell::new(5, 5), Cell::new(10, 10), Cell::new(20, 20)],
+            Some("芙蕾雅 / 维诺亚村"),
+            vec![100, 200],
+        );
+        assert!(matches!(
+            teleport_activation(&ambiguous, Some(&exits)),
+            Some(TeleportActivation::NeedsChoice)
+        ));
+        let unresolved_name = teleport_fixture(
+            Cell::new(30, 30),
+            vec![Cell::new(30, 30)],
+            Some("名称歧义"),
+            Vec::new(),
+        );
+        assert!(matches!(
+            teleport_activation(&unresolved_name, Some(&exits)),
+            Some(TeleportActivation::NeedsChoice)
+        ));
+
+        let graph_only = teleport_fixture(
+            Cell::new(50, 50),
+            vec![Cell::new(50, 50)],
+            Some("地图 300"),
+            vec![300],
+        );
+        assert!(matches!(
+            teleport_activation(&graph_only, Some(&exits)),
+            Some(TeleportActivation::Open { catalog_id })
+                if catalog_id == "bluecg:map/0/300.dat"
+        ));
+        assert!(teleport_activation(&single, None).is_none());
+    }
+
     fn route_fixture(id: &str, waypoints: Vec<Cell>, visible: bool) -> MapRouteView {
         MapRouteView {
             id: id.to_owned(),
@@ -4314,6 +5561,7 @@ mod tests {
             annotations: Vec::new(),
             routes: Vec::new(),
             all_annotations: vec![annotation],
+            static_exits: None,
         };
         let mut view = ViewModel::default();
         view.library.selected = Some(selected.clone());
@@ -4421,5 +5669,370 @@ mod tests {
         assert_eq!(route.path.first(), Some(&Cell::new(0, 0)));
         assert_eq!(route.path.last(), Some(&Cell::new(3, 3)));
         assert!(ui.library_navigation.is_none());
+    }
+
+    #[test]
+    fn navigation_route_simplification_removes_only_collinear_cells() {
+        let path = vec![
+            Cell::new(0, 0),
+            Cell::new(1, 0),
+            Cell::new(2, 0),
+            Cell::new(2, 1),
+            Cell::new(2, 2),
+            Cell::new(1, 3),
+            Cell::new(0, 4),
+        ];
+        assert_eq!(
+            simplify_navigation_route(&path),
+            vec![
+                Cell::new(0, 0),
+                Cell::new(2, 0),
+                Cell::new(2, 2),
+                Cell::new(0, 4),
+            ]
+        );
+    }
+
+    #[test]
+    fn legacy_auto_route_names_display_in_compact_coordinate_form() {
+        assert_eq!(
+            compact_route_name("起点(40,36) → 终点(67,47)"),
+            "40,36→67,47"
+        );
+        assert_eq!(
+            compact_route_name("起點(40,36) → 終點(67,47)"),
+            "40,36→67,47"
+        );
+        assert_eq!(compact_route_name("沿左侧路线"), "沿左侧路线");
+        assert_eq!(
+            compact_route_name("起点(不是坐标) → 终点(67,47)"),
+            "起点(不是坐标) → 终点(67,47)"
+        );
+    }
+
+    #[test]
+    fn selected_route_flow_moves_in_direction_or_ping_pongs_when_undirected() {
+        assert_eq!(route_flow_dot_distances(100.0, true, 0.0), vec![0.0, 76.0]);
+        let directed = route_flow_dot_distances(100.0, true, 0.5);
+        assert_eq!(directed.len(), 1);
+        assert!((directed[0] - 29.0).abs() < 0.01);
+        let later = route_flow_dot_distances(100.0, true, 1.0);
+        assert!((later[0] - 58.0).abs() < 0.01);
+        assert!(later[0] > directed[0]);
+
+        assert_eq!(route_flow_dot_distances(100.0, false, 0.0), vec![0.0]);
+        let outbound = route_flow_dot_distances(100.0, false, 1.0);
+        assert!((outbound[0] - 58.0).abs() < 0.01);
+        let returning = route_flow_dot_distances(100.0, false, 2.5);
+        assert!((returning[0] - 55.0).abs() < 0.01);
+        assert!(returning[0] < outbound[0]);
+        assert!(route_flow_dot_distances(0.0, true, 1.0).is_empty());
+    }
+
+    #[test]
+    fn route_flow_point_follows_polyline_turns_and_ignores_zero_segments() {
+        let points = vec![
+            pos2(0.0, 0.0),
+            pos2(10.0, 0.0),
+            pos2(10.0, 10.0),
+            pos2(10.0, 10.0),
+        ];
+        assert_eq!(
+            polyline_point_at_distance(&points, 5.0),
+            Some(pos2(5.0, 0.0))
+        );
+        assert_eq!(
+            polyline_point_at_distance(&points, 10.0),
+            Some(pos2(10.0, 0.0))
+        );
+        assert_eq!(
+            polyline_point_at_distance(&points, 15.0),
+            Some(pos2(10.0, 5.0))
+        );
+        assert_eq!(
+            polyline_point_at_distance(&points, 50.0),
+            Some(pos2(10.0, 10.0))
+        );
+    }
+
+    #[test]
+    fn route_action_overlay_tracks_the_route_midpoint_and_stays_inside_the_canvas() {
+        let points = vec![pos2(0.0, 0.0), pos2(100.0, 0.0), pos2(100.0, 100.0)];
+        assert_eq!(route_polyline_midpoint(&points), Some(pos2(100.0, 0.0)));
+
+        let canvas = egui::Rect::from_min_size(pos2(20.0, 30.0), vec2(320.0, 240.0));
+        let on_screen = vec![pos2(100.0, 100.0), pos2(200.0, 100.0), pos2(200.0, 200.0)];
+        let rect = route_action_button_rect(&on_screen, canvas, &[]).unwrap();
+        assert!(canvas.contains_rect(rect));
+        assert!((rect.center().x - 200.0).abs() < 0.01);
+        assert!((rect.center().y - 72.0).abs() < 0.01);
+
+        let offscreen = vec![pos2(5000.0, 5000.0), pos2(5100.0, 5000.0)];
+        let clamped = route_action_button_rect(&offscreen, canvas, &[]).unwrap();
+        assert!(canvas.contains_rect(clamped));
+        assert_eq!(clamped.right(), canvas.right() - 8.0);
+        assert_eq!(clamped.bottom(), canvas.bottom() - 8.0);
+
+        let navigation = navigation_overlay_layout(canvas, false);
+        let avoiding = route_action_button_rect(
+            &[pos2(100.0, 55.0), pos2(120.0, 55.0)],
+            canvas,
+            &[navigation.action],
+        )
+        .unwrap();
+        assert!(!avoiding.intersects(navigation.action));
+        assert!(canvas.contains_rect(avoiding));
+    }
+
+    #[test]
+    fn navigation_overlay_keeps_primary_and_cancel_controls_inside_the_canvas() {
+        let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 500.0));
+        let idle = navigation_overlay_layout(wide, false);
+        assert!(wide.contains_rect(idle.action));
+        assert!(idle.status.is_none());
+        assert_eq!(idle.action.left(), 12.0);
+        assert_eq!(idle.action.top(), 12.0);
+
+        let active = navigation_overlay_layout(wide, true);
+        let status = active.status.unwrap();
+        assert!(wide.contains_rect(active.action));
+        assert!(wide.contains_rect(status));
+        assert!(!active.action.intersects(status));
+        assert_eq!(status.left(), active.action.right() + 8.0);
+
+        let narrow = Rect::from_min_size(pos2(20.0, 30.0), vec2(320.0, 240.0));
+        let active_narrow = navigation_overlay_layout(narrow, true);
+        let status = active_narrow.status.unwrap();
+        assert!(narrow.contains_rect(active_narrow.action));
+        assert!(narrow.contains_rect(status));
+        assert!(!active_narrow.action.intersects(status));
+        assert_eq!(status.top(), active_narrow.action.bottom() + 8.0);
+    }
+
+    #[test]
+    fn navigation_route_marker_uses_safe_defaults() {
+        let complete = LibraryRoute {
+            path: vec![
+                Cell::new(0, 0),
+                Cell::new(1, 0),
+                Cell::new(2, 0),
+                Cell::new(2, 1),
+                Cell::new(3, 2),
+            ],
+            uses_unknown: false,
+            approximate: false,
+        };
+        let marker = prepare_navigation_route_marker(&complete, ChineseScript::Simplified).unwrap();
+        assert_eq!(marker.name, "0,0→3,2");
+        assert_eq!(marker.direction, RouteDirection::Forward);
+        assert_eq!(marker.style, RouteStyle::Recommended);
+        assert!(marker.note.is_empty());
+        assert_eq!(
+            marker.waypoints,
+            vec![
+                Cell::new(0, 0),
+                Cell::new(2, 0),
+                Cell::new(2, 1),
+                Cell::new(3, 2),
+            ]
+        );
+
+        let unknown = LibraryRoute {
+            uses_unknown: true,
+            ..complete.clone()
+        };
+        let unknown_marker =
+            prepare_navigation_route_marker(&unknown, ChineseScript::Simplified).unwrap();
+        assert_eq!(unknown_marker.style, RouteStyle::Alternative);
+        assert!(unknown_marker.note.contains("经过未知区域"));
+
+        let approximate = LibraryRoute {
+            path: vec![Cell::new(0, 0), Cell::new(3, 3)],
+            uses_unknown: false,
+            approximate: true,
+        };
+        assert!(prepare_navigation_route_marker(&approximate, ChineseScript::Simplified).is_none());
+        let same_cell = LibraryRoute {
+            path: vec![Cell::new(0, 0)],
+            uses_unknown: false,
+            approximate: false,
+        };
+        assert!(prepare_navigation_route_marker(&same_cell, ChineseScript::Simplified).is_none());
+    }
+
+    #[test]
+    fn route_action_queues_an_immediate_save_and_clears_the_temporary_route() {
+        let mut ui = MapLibraryUi {
+            library_route: Some(LibraryRoute {
+                path: vec![Cell::new(0, 0), Cell::new(1, 0), Cell::new(2, 1)],
+                uses_unknown: false,
+                approximate: false,
+            }),
+            selected_annotation: Some("annotation".to_owned()),
+            selected_route: Some("old-route".to_owned()),
+            ..MapLibraryUi::default()
+        };
+        let mut actions = Vec::new();
+        assert!(ui.save_library_route_as_marker(
+            r"map\0\2100.dat",
+            "personal",
+            ChineseScript::Simplified,
+            7,
+            &mut actions,
+        ));
+        assert!(ui.library_navigation.is_none());
+        assert!(ui.library_route.is_none());
+        assert!(ui.route_draft.is_none());
+        assert!(ui.selected_annotation.is_none());
+        assert!(ui.selected_route.is_none());
+        assert_eq!(ui.pending_route_save_revision, Some(7));
+        assert_eq!(actions.len(), 1);
+        match &actions[0] {
+            UiAction::SaveMapRoute {
+                id,
+                scheme_id,
+                map_key,
+                name,
+                waypoints,
+                direction,
+                style,
+                ..
+            } => {
+                assert_eq!(id, &None);
+                assert_eq!(scheme_id, "personal");
+                assert_eq!(map_key, r"map\0\2100.dat");
+                assert_eq!(name, "0,0→2,1");
+                assert_eq!(
+                    waypoints,
+                    &vec![Cell::new(0, 0), Cell::new(1, 0), Cell::new(2, 1)]
+                );
+                assert_eq!(*direction, RouteDirection::Forward);
+                assert_eq!(*style, RouteStyle::Recommended);
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn saved_route_revision_selects_and_requests_one_scroll_to_the_new_route() {
+        let mut ui = MapLibraryUi::default();
+        let mut view = ViewModel::default();
+        view.library.route_save_revision = 4;
+        ui.pending_route_save_revision = Some(4);
+        ui.apply_route_save_result(&view);
+        assert_eq!(ui.pending_route_save_revision, Some(4));
+
+        view.library.route_save_revision = 5;
+        view.library.last_saved_route_id = Some("route:new".to_owned());
+        ui.apply_route_save_result(&view);
+        assert_eq!(ui.pending_route_save_revision, None);
+        assert_eq!(ui.selected_route.as_deref(), Some("route:new"));
+        assert_eq!(ui.pending_route_scroll.as_deref(), Some("route:new"));
+
+        ui.pending_route_save_revision = Some(5);
+        view.library.route_save_revision = 6;
+        view.library.last_saved_route_id = None;
+        ui.apply_route_save_result(&view);
+        assert_eq!(ui.pending_route_save_revision, None);
+        assert_eq!(ui.pending_route_scroll.as_deref(), Some("route:new"));
+    }
+
+    #[test]
+    fn route_delete_requires_confirmation_and_can_be_cancelled() {
+        let mut ui = MapLibraryUi {
+            selected_route: Some("route:1".to_owned()),
+            pending_route_scroll: Some("route:1".to_owned()),
+            route_draft: Some(RouteDraft {
+                id: Some("route:1".to_owned()),
+                scheme_id: "personal".to_owned(),
+                map_key: r"map\0\2100.dat".to_owned(),
+                name: "测试路线".to_owned(),
+                note: String::new(),
+                waypoints: vec![Cell::new(0, 0), Cell::new(1, 1)],
+                direction: RouteDirection::None,
+                style: RouteStyle::Recommended,
+            }),
+            ..MapLibraryUi::default()
+        };
+        let mut actions = Vec::new();
+
+        ui.request_or_confirm_route_delete("route:1", &mut actions);
+        assert_eq!(ui.route_confirm_delete.as_deref(), Some("route:1"));
+        assert!(actions.is_empty());
+        assert_eq!(ui.selected_route.as_deref(), Some("route:1"));
+
+        ui.cancel_route_delete();
+        assert_eq!(ui.route_confirm_delete, None);
+        assert!(actions.is_empty());
+        assert_eq!(ui.selected_route.as_deref(), Some("route:1"));
+        assert!(ui.route_draft.is_some());
+
+        ui.request_or_confirm_route_delete("route:1", &mut actions);
+        ui.request_or_confirm_route_delete("route:2", &mut actions);
+        assert_eq!(ui.route_confirm_delete.as_deref(), Some("route:2"));
+        assert!(actions.is_empty());
+
+        ui.request_or_confirm_route_delete("route:1", &mut actions);
+        ui.request_or_confirm_route_delete("route:1", &mut actions);
+        assert_eq!(ui.route_confirm_delete, None);
+        assert_eq!(ui.selected_route, None);
+        assert_eq!(ui.pending_route_scroll, None);
+        assert!(ui.route_draft.is_none());
+        assert!(matches!(
+            actions.as_slice(),
+            [UiAction::DeleteMapRoute(id)] if id == "route:1"
+        ));
+    }
+
+    #[test]
+    fn annotation_delete_requires_confirmation_and_can_be_cancelled() {
+        let mut ui = MapLibraryUi {
+            selected_annotation: Some("annotation:1".to_owned()),
+            scroll_to_annotation: Some("annotation:1".to_owned()),
+            annotation_draft: Some(AnnotationDraft {
+                id: Some("annotation:1".to_owned()),
+                scheme_id: "personal".to_owned(),
+                map_key: r"map\0\2100.dat".to_owned(),
+                kind: AnnotationKind::Npc,
+                cell: Cell::new(10, 20),
+                name: "测试标注".to_owned(),
+                note: String::new(),
+            }),
+            ..MapLibraryUi::default()
+        };
+        let mut actions = Vec::new();
+
+        ui.request_or_confirm_annotation_delete("annotation:1", &mut actions);
+        assert_eq!(
+            ui.annotation_confirm_delete.as_deref(),
+            Some("annotation:1")
+        );
+        assert!(actions.is_empty());
+        assert_eq!(ui.selected_annotation.as_deref(), Some("annotation:1"));
+
+        ui.cancel_annotation_delete();
+        assert_eq!(ui.annotation_confirm_delete, None);
+        assert!(actions.is_empty());
+        assert_eq!(ui.selected_annotation.as_deref(), Some("annotation:1"));
+        assert!(ui.annotation_draft.is_some());
+
+        ui.request_or_confirm_annotation_delete("annotation:1", &mut actions);
+        ui.request_or_confirm_annotation_delete("annotation:2", &mut actions);
+        assert_eq!(
+            ui.annotation_confirm_delete.as_deref(),
+            Some("annotation:2")
+        );
+        assert!(actions.is_empty());
+
+        ui.request_or_confirm_annotation_delete("annotation:1", &mut actions);
+        ui.request_or_confirm_annotation_delete("annotation:1", &mut actions);
+        assert_eq!(ui.annotation_confirm_delete, None);
+        assert_eq!(ui.selected_annotation, None);
+        assert_eq!(ui.scroll_to_annotation, None);
+        assert!(ui.annotation_draft.is_none());
+        assert!(matches!(
+            actions.as_slice(),
+            [UiAction::DeleteAnnotation(id)] if id == "annotation:1"
+        ));
     }
 }

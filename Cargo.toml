@@ -17,10 +17,12 @@ members = [
     "crates/cg-app",
     "tools/update-signer",
     "tools/embed-icon",
+    "tools/static-map-pack-builder",
+    "tools/static-map-match-builder",
 ]
 
 [workspace.package]
-version = "0.2.25"
+version = "0.2.26"
 edition = "2021"
 license = "MIT"
 

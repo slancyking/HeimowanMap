@@ -77,6 +77,51 @@ fn uninitialized_classic_map_does_not_expose_a_stale_path_or_position() {
 }
 
 #[test]
+fn reads_generated_nested_map_path_from_the_clients_directory_and_id_fields() {
+    let mut fixture = classic_fixture();
+    let p = &MAINLAND_CLASSIC_3000;
+    let floor = p.map_floor_address - p.image_base;
+    let sub = p.map_sub_address - p.image_base;
+    let id = p.map_id_address - p.image_base;
+    fixture.0[floor..floor + 4].copy_from_slice(&1_i32.to_le_bytes());
+    fixture.0[sub..sub + 4].copy_from_slice(&1_i32.to_le_bytes());
+    fixture.0[id..id + 4].copy_from_slice(&18_i32.to_le_bytes());
+
+    let snapshot = read_mainland_classic_snapshot(&fixture, p, false);
+
+    assert_eq!(snapshot.map_path.as_deref(), Some(r"map\1\1\18.dat"));
+    assert_eq!(snapshot.player, Some(Cell::new(243, 90)));
+}
+
+#[test]
+fn installed_map_stays_in_floor_zero_directory_when_only_the_subfield_is_nonzero() {
+    let mut fixture = classic_fixture();
+    let p = &MAINLAND_CLASSIC_3000;
+    let floor = p.map_floor_address - p.image_base;
+    let sub = p.map_sub_address - p.image_base;
+    let id = p.map_id_address - p.image_base;
+    fixture.0[floor..floor + 4].copy_from_slice(&0_i32.to_le_bytes());
+    fixture.0[sub..sub + 4].copy_from_slice(&1_i32.to_le_bytes());
+    fixture.0[id..id + 4].copy_from_slice(&15505_i32.to_le_bytes());
+
+    let snapshot = read_mainland_classic_snapshot(&fixture, p, false);
+
+    assert_eq!(snapshot.map_path.as_deref(), Some(r"map\0\15505.dat"));
+}
+
+#[test]
+fn invalid_classic_map_directory_is_not_flattened_to_floor_zero() {
+    let mut fixture = classic_fixture();
+    let p = &MAINLAND_CLASSIC_3000;
+    let floor = p.map_floor_address - p.image_base;
+    fixture.0[floor..floor + 4].copy_from_slice(&(-1_i32).to_le_bytes());
+
+    let snapshot = read_mainland_classic_snapshot(&fixture, p, false);
+
+    assert_eq!(snapshot.map_path, None);
+}
+
+#[test]
 fn adapter_owns_only_classic_process_matching_and_resource_manifest() {
     let adapter = MainlandClassicAdapter;
     assert!(adapter.matches_process_name("cg_se_3000.exe"));

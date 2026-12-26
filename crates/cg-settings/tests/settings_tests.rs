@@ -1,6 +1,8 @@
 use cg_clues::MapClue;
 use cg_core::ClientKind;
-use cg_settings::{GameTextScript, Settings, SettingsStore, UpdateSource, WindowBounds};
+use cg_settings::{
+    GameTextScript, LanguagePreference, Settings, SettingsStore, UpdateSource, WindowBounds,
+};
 use std::fs;
 use tempfile::tempdir;
 
@@ -87,6 +89,63 @@ fn game_text_defaults_to_traditional_and_round_trips_simplified() {
     };
     store.save(&settings).unwrap();
     assert_eq!(store.load().game_text_script, GameTextScript::Simplified);
+}
+
+#[test]
+fn automatic_language_only_applies_until_user_makes_an_explicit_choice() {
+    let mut settings = Settings::default();
+    assert_eq!(settings.language_preference, LanguagePreference::Auto);
+    assert!(settings.apply_automatic_language(GameTextScript::Simplified));
+    assert_eq!(settings.game_text_script, GameTextScript::Simplified);
+    assert!(!settings.apply_automatic_language(GameTextScript::Simplified));
+    assert!(settings.apply_automatic_language(GameTextScript::Traditional));
+    assert_eq!(settings.game_text_script, GameTextScript::Traditional);
+
+    settings.set_game_text_script(GameTextScript::Traditional);
+    assert_eq!(
+        settings.language_preference,
+        LanguagePreference::Traditional
+    );
+    assert!(!settings.apply_automatic_language(GameTextScript::Simplified));
+    assert_eq!(settings.game_text_script, GameTextScript::Traditional);
+
+    settings.set_game_text_script(GameTextScript::Simplified);
+    assert_eq!(settings.language_preference, LanguagePreference::Simplified);
+    assert!(!settings.apply_automatic_language(GameTextScript::Traditional));
+}
+
+#[test]
+fn legacy_simplified_configuration_remains_explicit_while_auto_mode_round_trips() {
+    let root = tempdir().unwrap();
+    let portable = root.path().join("settings.json");
+    let store = SettingsStore::new(&portable, root.path().join("fallback.json"));
+
+    fs::write(&portable, r#"{"game_text_script":"simplified"}"#).unwrap();
+    let legacy_simplified = store.load();
+    assert_eq!(
+        legacy_simplified.language_preference,
+        LanguagePreference::Simplified
+    );
+    assert_eq!(
+        legacy_simplified.game_text_script,
+        GameTextScript::Simplified
+    );
+
+    fs::write(&portable, r#"{"game_text_script":"traditional"}"#).unwrap();
+    let legacy_traditional = store.load();
+    assert_eq!(
+        legacy_traditional.language_preference,
+        LanguagePreference::Auto
+    );
+
+    let auto = Settings {
+        game_text_script: GameTextScript::Simplified,
+        ..Settings::default()
+    };
+    store.save(&auto).unwrap();
+    let reloaded = store.load();
+    assert_eq!(reloaded.language_preference, LanguagePreference::Auto);
+    assert_eq!(reloaded.game_text_script, GameTextScript::Simplified);
 }
 
 #[test]

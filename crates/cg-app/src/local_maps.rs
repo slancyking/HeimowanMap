@@ -2,7 +2,10 @@ use crate::map_package::{
     export_map_package, read_map_package, record_imported_maps, shared_map_path,
     write_imported_package_files, ExportSummary, PackageMap,
 };
-use crate::map_source::{load_map_base, load_map_base_from_path, map_colors, LoadedMapBase};
+use crate::map_source::{
+    build_static_map_base, file_stamp, load_map_base, load_map_base_from_path, map_colors,
+    FileStamp, LoadedMapBase,
+};
 use cg_core::chinese::{game_text, ui_text, ChineseScript};
 use cg_core::{Cell, ClientKind};
 use cg_game::client::{available_clients, resource_profile};
@@ -14,15 +17,18 @@ use cg_guide::{
     PersonalLocationStore, RouteDirection, RouteStyle, MARKER_PACKAGE_FORMAT,
     MARKER_PACKAGE_SCHEMA_VERSION, PERSONAL_SCHEME_ID,
 };
-use cg_map::{GraphicCatalogCache, MapPixels};
+use cg_map::{GraphicCatalogCache, MapData, MapPixels, StaticMap, StaticMapCache};
+use cg_route::{
+    map_graph_id_from_key, PocketMatchStatus, PocketStorageKind, StaticMapDirectory, WorldMapGraph,
+};
 use cg_ui::view_model::{
     AnnotationSchemeMapView, AnnotationSchemeView, AnnotationView, GatheringItemView,
     GatheringLocationView, GatheringPointView, GatheringRecordView, GatheringSourceView,
-    GatheringView, LibraryMapView, LibrarySearchTarget, MapRouteView, MapScene, OfflineMapView,
-    StairPoint,
+    GatheringView, LibraryMapView, LibrarySearchTarget, MapExitView, MapRouteView, MapScene,
+    OfflineMapView, StairPoint,
 };
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -87,6 +93,9 @@ struct OfflineLoaded {
     category: String,
     base: LoadedMapBase,
     revision: u64,
+    local_path: Option<PathBuf>,
+    local_stamp: Option<FileStamp>,
+    shared_stamp: Option<FileStamp>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -116,6 +125,7 @@ pub(crate) struct GuideState {
     library_gathering_filter: Option<GatheringSkill>,
     offline: Option<OfflineLoaded>,
     offline_cache: GraphicCatalogCache,
+    static_maps: Option<StaticMapCache>,
     library_message: Option<String>,
     library_cache: RefCell<Option<LibraryResultsCache>>,
     catalog_revision: u64,
@@ -128,6 +138,8 @@ pub(crate) struct GuideState {
     package_import: Option<Receiver<Result<PackageImportResult, String>>>,
     annotations: AnnotationStore,
     selected_annotation_scheme: String,
+    last_saved_route_id: Option<String>,
+    route_save_revision: u64,
     scene_revision: u64,
 }
 
@@ -142,8 +154,11 @@ impl GuideState {
 
     pub(crate) fn load_for_profile(data_dir: PathBuf, library_profile: ClientKind) -> Self {
         let learned_store = LearnedMapStore::load(data_dir.join("learned_maps.json"));
-        let base_catalog = MapCatalog::bundled_for_profile(library_profile.id())
-            .expect("bundled map catalog is valid");
+        let base_catalog = augment_catalog_for_profile(
+            MapCatalog::bundled_for_profile(library_profile.id())
+                .expect("bundled map catalog is valid"),
+            library_profile,
+        );
         let catalog = base_catalog.with_learned(&learned_store);
         let personal_path = data_dir.join("personal_gathering.json");
         let personal_store = PersonalLocationStore::load(&personal_path);
@@ -166,6 +181,10 @@ impl GuideState {
             library_gathering_filter: None,
             offline: None,
             offline_cache: GraphicCatalogCache::default(),
+            static_maps: (library_profile == ClientKind::BlueCg)
+                .then(bundled_static_archive)
+                .flatten()
+                .map(|archive| StaticMapCache::new(archive, 4)),
             library_message: None,
             library_cache: RefCell::new(None),
             catalog_revision: 1,
@@ -178,6 +197,8 @@ impl GuideState {
             package_import: None,
             annotations,
             selected_annotation_scheme: PERSONAL_SCHEME_ID.to_owned(),
+            last_saved_route_id: None,
+            route_save_revision: 0,
             scene_revision: 100_000,
         }
     }
@@ -186,13 +207,31 @@ impl GuideState {
         &self.data_dir
     }
 
+    pub fn static_map(&mut self, id: i32) -> Option<Arc<StaticMap>> {
+        let cache = self.static_maps.as_mut()?;
+        match cache.load(id) {
+            Ok(map) => Some(map),
+            Err(cg_map::StaticMapError::NotFound { .. }) => None,
+            Err(error) => {
+                log::warn!(
+                    target: "heimowan_map::map",
+                    "[静态地图] 读取失败：map={id}，错误={error}"
+                );
+                None
+            }
+        }
+    }
+
     pub fn library_profile(&self) -> ClientKind {
         self.library_profile
     }
 
     fn base_catalog(&self) -> MapCatalog {
-        MapCatalog::bundled_for_profile(self.library_profile.id())
-            .expect("bundled map catalog is valid")
+        augment_catalog_for_profile(
+            MapCatalog::bundled_for_profile(self.library_profile.id())
+                .expect("bundled map catalog is valid"),
+            self.library_profile,
+        )
     }
 
     fn catalog_for_library(&self, game_dir: Option<&Path>) -> MapCatalog {
@@ -541,6 +580,14 @@ impl GuideState {
         &self.selected_annotation_scheme
     }
 
+    pub fn last_saved_route_id(&self) -> Option<&str> {
+        self.last_saved_route_id.as_deref()
+    }
+
+    pub fn route_save_revision(&self) -> u64 {
+        self.route_save_revision
+    }
+
     pub fn create_annotation_scheme(&mut self, name: &str, now: i64) -> Result<String, String> {
         let mut updated = self.annotations.clone();
         let id = updated
@@ -767,10 +814,14 @@ impl GuideState {
                 .map_err(str::to_owned)?;
             id
         };
-        updated
-            .save()
-            .map_err(|error| format!("无法保存路线：{error}"))?;
+        if let Err(error) = updated.save() {
+            self.last_saved_route_id = None;
+            self.route_save_revision = self.route_save_revision.wrapping_add(1);
+            return Err(format!("无法保存路线：{error}"));
+        }
         self.annotations = updated;
+        self.last_saved_route_id = Some(id.clone());
+        self.route_save_revision = self.route_save_revision.wrapping_add(1);
         Ok(id)
     }
 
@@ -1342,6 +1393,16 @@ impl GuideState {
                     .get(&entry.id.to_ascii_lowercase())
                     .copied()
                     .unwrap_or((0, 0, 0));
+                let static_available = self.library_profile == ClientKind::BlueCg
+                    && entry
+                        .binding_for_profile(self.library_profile.id())
+                        .and_then(map_graph_id_from_key)
+                        .or_else(|| map_graph_id_from_key(&entry.id))
+                        .is_some_and(|id| {
+                            self.static_maps
+                                .as_ref()
+                                .is_some_and(|cache| cache.archive().canonical_line(id).is_some())
+                        });
                 map_result(
                     entry,
                     game_dir,
@@ -1354,6 +1415,7 @@ impl GuideState {
                     search_targets.get(entry.id.as_str()).cloned(),
                     script,
                     self.library_profile.id(),
+                    static_available,
                 )
             })
             .collect();
@@ -1371,26 +1433,83 @@ impl GuideState {
         game_dir: Option<&Path>,
         dark_mode: bool,
     ) -> Result<(), String> {
-        if self
-            .offline
-            .as_ref()
-            .is_some_and(|loaded| loaded.id == map_id)
-        {
-            return Ok(());
+        if let Some(loaded) = self.offline.as_ref().filter(|loaded| loaded.id == map_id) {
+            let local_path = game_dir.map(|directory| directory.join(&loaded.relative_path));
+            let local_stamp = local_path.as_deref().and_then(file_stamp);
+            let shared_stamp = file_stamp(&shared_map_path(&self.data_dir, &loaded.relative_path));
+            if loaded.local_path == local_path
+                && loaded.local_stamp == local_stamp
+                && loaded.shared_stamp == shared_stamp
+            {
+                return Ok(());
+            }
         }
         let catalog = self.catalog_for_library(game_dir);
-        let entry = catalog
-            .entry(map_id)
-            .ok_or_else(|| "地图目录中找不到这个条目".to_owned())?;
         let profile = self.library_profile;
-        let relative_path = entry
-            .binding_for_profile(profile.id())
-            .ok_or_else(|| "这个地图条目尚未绑定本机文件".to_owned())?;
-        let shared = shared_map_path(&self.data_dir, relative_path);
+        let (entry_id, entry_name, entry_category, relative_path) =
+            if let Some(entry) = catalog.entry(map_id) {
+                let relative_path = entry
+                    .binding_for_profile(profile.id())
+                    .ok_or_else(|| "这个地图条目尚未绑定本机文件".to_owned())?;
+                (
+                    entry.id.clone(),
+                    entry.name.clone(),
+                    entry.category.clone(),
+                    relative_path.to_owned(),
+                )
+            } else if profile == ClientKind::BlueCg {
+                // Graph exit cards can open installed BlueCG maps that are not
+                // part of the curated searchable catalog. Keep them out of the
+                // catalog listing, but resolve the canonical static map path on
+                // demand so every explicit exit target remains inspectable.
+                let node_id = map_graph_id_from_key(map_id)
+                    .filter(|id| map_id == format!("{}:map/0/{id}.dat", ClientKind::BlueCg.id()))
+                    .ok_or_else(|| "地图目录中找不到这个条目".to_owned())?;
+                let node = WorldMapGraph::bundled()
+                    .node(node_id)
+                    .ok_or_else(|| "地图目录中找不到这个条目".to_owned())?;
+                (
+                    map_id.to_owned(),
+                    node.name.clone(),
+                    "传送地图".to_owned(),
+                    format!("map\\0\\{node_id}.dat"),
+                )
+            } else {
+                return Err("地图目录中找不到这个条目".to_owned());
+            };
+        let shared = shared_map_path(&self.data_dir, &relative_path);
         let resources = resource_profile(profile);
-        let base = if shared.is_file() {
+        let local_path = game_dir.map(|directory| directory.join(&relative_path));
+        let local_stamp = local_path.as_deref().and_then(file_stamp);
+        let shared_stamp = file_stamp(&shared);
+        let static_map = if profile == ClientKind::BlueCg {
+            map_graph_id_from_key(&relative_path).and_then(|id| self.static_map(id))
+        } else {
+            None
+        };
+        let base = if let Some(static_map) = static_map {
+            let local_map = local_path
+                .as_deref()
+                .filter(|path| path.is_file())
+                .and_then(|path| MapData::load(path).ok());
+            let imported_map = shared
+                .is_file()
+                .then(|| MapData::load(&shared).ok())
+                .flatten();
             let resource_dir = game_dir.unwrap_or(&self.data_dir);
-            load_map_base_from_path(
+            build_static_map_base(
+                &static_map,
+                local_map.as_ref(),
+                imported_map.as_ref(),
+                resource_dir,
+                resources.as_ref(),
+                dark_mode,
+                &mut self.offline_cache,
+                None,
+            )
+        } else if shared.is_file() {
+            let resource_dir = game_dir.unwrap_or(&self.data_dir);
+            let mut base = load_map_base_from_path(
                 &shared,
                 resource_dir,
                 resources.as_ref(),
@@ -1398,27 +1517,43 @@ impl GuideState {
                 &mut self.offline_cache,
                 None,
             )
+            .map_err(|error| format!("无法读取固定地图：{error}"))?;
+            if profile == ClientKind::BlueCg {
+                if let Some(map_id) = map_graph_id_from_key(&relative_path) {
+                    WorldMapGraph::bundled().name_teleports(map_id, &mut base.teleports);
+                }
+            }
+            base
         } else {
             let game_dir =
                 game_dir.ok_or_else(|| format!("尚未设置 {} 游戏目录", profile.display_name()))?;
-            load_map_base(
+            let mut base = load_map_base(
                 game_dir,
-                relative_path,
+                &relative_path,
                 resources.as_ref(),
                 dark_mode,
                 &mut self.offline_cache,
                 None,
             )
-        }
-        .map_err(|error| format!("无法读取固定地图：{error}"))?;
+            .map_err(|error| format!("无法读取固定地图：{error}"))?;
+            if profile == ClientKind::BlueCg {
+                if let Some(map_id) = map_graph_id_from_key(&relative_path) {
+                    WorldMapGraph::bundled().name_teleports(map_id, &mut base.teleports);
+                }
+            }
+            base
+        };
         self.scene_revision += 1;
         self.offline = Some(OfflineLoaded {
-            id: entry.id.clone(),
-            relative_path: relative_path.to_owned(),
-            name: entry.name.clone(),
-            category: entry.category.clone(),
+            id: entry_id,
+            relative_path,
+            name: entry_name,
+            category: entry_category,
             base,
             revision: self.scene_revision,
+            local_path,
+            local_stamp,
+            shared_stamp,
         });
         self.library_message = None;
         Ok(())
@@ -1474,6 +1609,12 @@ impl GuideState {
         let annotations = self.annotation_views(&loaded.relative_path);
         let all_annotations = self.all_annotation_views(&loaded.relative_path);
         let routes = self.route_views(&loaded.relative_path);
+        let static_exits = if self.library_profile == ClientKind::BlueCg {
+            map_graph_id_from_key(&loaded.relative_path)
+                .map(|map_id| library_exit_views(WorldMapGraph::bundled(), map_id, script))
+        } else {
+            None
+        };
         Some(OfflineMapView {
             id: loaded.id.clone(),
             map_key: loaded.relative_path.clone(),
@@ -1484,6 +1625,7 @@ impl GuideState {
             annotations,
             all_annotations,
             routes,
+            static_exits,
         })
     }
 
@@ -1635,6 +1777,65 @@ pub(crate) enum GatheringNavError {
     },
 }
 
+fn augment_catalog_for_profile(mut catalog: MapCatalog, profile: ClientKind) -> MapCatalog {
+    if profile != ClientKind::BlueCg {
+        return catalog;
+    }
+    for descriptor in StaticMapDirectory::bundled().entries() {
+        let existing_id = descriptor
+            .existing_catalog_id
+            .clone()
+            .unwrap_or_else(|| descriptor.canonical_catalog_id());
+        match descriptor.match_status {
+            PocketMatchStatus::NumericIdAndExistingBinding => {
+                catalog.add_alias(&existing_id, &descriptor.web_name);
+                for alias in &descriptor.aliases {
+                    catalog.add_alias(&existing_id, alias);
+                }
+            }
+            PocketMatchStatus::NumericIdWithNewCanonicalBinding => {
+                let Some(relative_path) = descriptor.relative_path.as_deref() else {
+                    continue;
+                };
+                if let Some(existing_id) = descriptor.existing_catalog_id.as_deref() {
+                    catalog.add_binding(existing_id, ClientKind::BlueCg.id(), relative_path);
+                    catalog.add_alias(existing_id, &descriptor.web_name);
+                    for alias in &descriptor.aliases {
+                        catalog.add_alias(existing_id, alias);
+                    }
+                } else {
+                    let display_name = descriptor.suggested_display_name();
+                    let mut aliases = BTreeSet::new();
+                    if descriptor.web_name != display_name {
+                        aliases.insert(descriptor.web_name.clone());
+                    }
+                    aliases.extend(descriptor.aliases.iter().cloned());
+                    catalog.add_entry(MapEntry {
+                        id: existing_id,
+                        name: display_name,
+                        aliases: aliases.into_iter().collect(),
+                        category: match descriptor.storage_kind {
+                            PocketStorageKind::Travel | PocketStorageKind::PackDirect => {
+                                "静态地图".to_owned()
+                            }
+                            PocketStorageKind::PackRoom => "静态房间".to_owned(),
+                        },
+                        region: String::new(),
+                        bindings: vec![MapBinding {
+                            profile: ClientKind::BlueCg.id().to_owned(),
+                            relative_path: relative_path.to_owned(),
+                        }],
+                    });
+                }
+            }
+            PocketMatchStatus::TraditionalToSimplifiedNameOnly
+            | PocketMatchStatus::AmbiguousNameNotGuessed
+            | PocketMatchStatus::Unmatched => {}
+        }
+    }
+    catalog
+}
+
 fn scheme_color(id: &str) -> [u8; 3] {
     const COLORS: [[u8; 3]; 8] = [
         [47, 143, 112],
@@ -1652,6 +1853,60 @@ fn scheme_color(id: &str) -> [u8; 3] {
     COLORS[hash % COLORS.len()]
 }
 
+fn library_exit_views(
+    graph: &WorldMapGraph,
+    map_id: i32,
+    script: ChineseScript,
+) -> Vec<MapExitView> {
+    struct Group {
+        name: String,
+        cells: Vec<Cell>,
+        all_cautious: bool,
+    }
+
+    let mut groups = BTreeMap::<Option<i32>, Group>::new();
+    for edge in graph.outgoing(map_id) {
+        if edge.target == Some(map_id) {
+            // Same-map warps are not relationships between maps.
+            continue;
+        }
+        let name = match edge.target {
+            Some(target) => graph
+                .node(target)
+                .map(|node| node.name.clone())
+                .unwrap_or_else(|| format!("地图 {target}")),
+            None => edge.label.clone().unwrap_or_else(|| "未知目标".to_owned()),
+        };
+        let group = groups.entry(edge.target).or_insert_with(|| Group {
+            name,
+            cells: Vec::new(),
+            all_cautious: true,
+        });
+        group.cells.push(edge.cell);
+        group.all_cautious &= edge.evidence.has_caution();
+    }
+
+    let mut exits: Vec<MapExitView> = groups
+        .into_iter()
+        .map(|(target_id, mut group)| {
+            group.cells.sort();
+            group.cells.dedup();
+            MapExitView {
+                target_id,
+                target_catalog_id: target_id
+                    .map(|id| format!("{}:map/0/{id}.dat", ClientKind::BlueCg.id())),
+                target_name: ui_text(&group.name, script),
+                cells: group.cells,
+                caution: group.all_cautious,
+            }
+        })
+        .collect();
+    exits.sort_by(|left, right| {
+        (&left.target_name, left.target_id).cmp(&(&right.target_name, right.target_id))
+    });
+    exits
+}
+
 #[allow(clippy::too_many_arguments)]
 fn map_result(
     entry: &MapEntry,
@@ -1662,11 +1917,13 @@ fn map_result(
     search_target: Option<LibrarySearchTarget>,
     script: ChineseScript,
     profile: &str,
+    static_available: bool,
 ) -> LibraryMapView {
     let relative_path = entry.binding_for_profile(profile).unwrap_or("").to_owned();
-    let available = !relative_path.is_empty()
-        && (shared_map_path(data_dir, &relative_path).is_file()
-            || game_dir.is_some_and(|directory| directory.join(&relative_path).is_file()));
+    let available = static_available
+        || (!relative_path.is_empty()
+            && (shared_map_path(data_dir, &relative_path).is_file()
+                || game_dir.is_some_and(|directory| directory.join(&relative_path).is_file())));
     let (gathering_count, gathering_pins, gathering_ranges) = gathering;
     LibraryMapView {
         id: entry.id.clone(),
@@ -1773,6 +2030,17 @@ struct MapAsset {
     relative_path: String,
     stem: String,
     file_name: String,
+}
+
+fn bundled_static_archive() -> Option<Arc<cg_map::StaticMapArchive>> {
+    #[cfg(feature = "client-bluecg")]
+    {
+        Some(cg_map::bundled_bluecg_static_maps())
+    }
+    #[cfg(not(feature = "client-bluecg"))]
+    {
+        None
+    }
 }
 
 #[cfg_attr(test, allow(dead_code))]
@@ -1913,6 +2181,15 @@ mod tests {
         bytes.extend_from_slice(&width.to_le_bytes());
         bytes.extend_from_slice(&height.to_le_bytes());
         bytes.resize(20 + cells * 6, 0);
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn set_map_flag(path: &Path, width: i32, height: i32, east: i32, south: i32, flag: u16) {
+        let mut bytes = std::fs::read(path).unwrap();
+        let cells = (width * height) as usize;
+        let index = (east + south * width) as usize;
+        let offset = 20 + cells * 4 + index * 2;
+        bytes[offset..offset + 2].copy_from_slice(&flag.to_le_bytes());
         std::fs::write(path, bytes).unwrap();
     }
 
@@ -2156,6 +2433,170 @@ mod tests {
     }
 
     #[test]
+    fn bluecg_library_opens_static_2100_without_a_game_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut guide = GuideState::load(temp.path().join("guide"));
+        let results = guide.library_results(None, ChineseScript::Simplified);
+        let vinoya = results
+            .iter()
+            .find(|entry| entry.name == "维诺亚村")
+            .expect("curated Vinoya village entry");
+
+        guide.open_library_map(&vinoya.id, None, false).unwrap();
+        let view = guide
+            .offline_view(false, None, ChineseScript::Simplified)
+            .unwrap();
+        assert_eq!(
+            (view.scene.pixels.width, view.scene.pixels.height),
+            (100, 100)
+        );
+        assert_eq!(
+            view.scene
+                .terrain
+                .kinds()
+                .iter()
+                .filter(|kind| **kind == cg_core::CellKind::Walkable)
+                .count(),
+            4_423
+        );
+        assert!(!view
+            .scene
+            .terrain
+            .kinds()
+            .contains(&cg_core::CellKind::Unexplored));
+        assert!(view.scene.teleports.len() >= 7);
+    }
+
+    #[test]
+    fn complete_static_catalog_finds_aliases_water_domain_and_ancient_shrine() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut guide = GuideState::load(temp.path().join("guide"));
+
+        // 1,232 audited entries keep their identities, 2,979 static nodes gain
+        // canonical bindings, and one catalog-only historical entry remains.
+        assert_eq!(guide.catalog.entries().len(), 4_212);
+        let stable = guide.catalog.entry("bluecg:map/0/2100.dat").unwrap();
+        assert_eq!(stable.name, "维诺亚村");
+        assert_eq!(stable.category, "城镇");
+        assert_eq!(stable.region, "芙蕾雅岛");
+        assert_eq!(
+            stable.binding_for_profile("bluecg"),
+            Some(r"map\0\2100.dat")
+        );
+        assert!(stable.aliases.iter().any(|alias| alias == "維諾亞村"));
+
+        guide.set_library_query("日曜之域".to_owned());
+        let alias = guide.library_results(None, ChineseScript::Simplified);
+        assert_eq!(alias.len(), 1);
+        assert_eq!(alias[0].id, "bluecg:map/0/31954.dat");
+        assert_eq!(alias[0].name, "日耀之域");
+        assert!(alias[0].available);
+
+        guide.set_library_query("日耀之域".to_owned());
+        let actual = guide.library_results(None, ChineseScript::Simplified);
+        assert_eq!(actual.len(), 1);
+        assert_eq!(actual[0].id, "bluecg:map/0/31954.dat");
+
+        let expected_water: Vec<String> = [
+            "bluecg:map/0/30006.dat",
+            "bluecg:map/0/30007.dat",
+            "bluecg:map/0/30008.dat",
+            "bluecg:map/0/30009.dat",
+            "bluecg:map/0/30036.dat",
+            "bluecg:map/0/30045.dat",
+            "bluecg:map/0/30046.dat",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        for query in ["水耀之域", "水曜之域"] {
+            guide.set_library_query(query.to_owned());
+            let mut ids: Vec<_> = guide
+                .library_results(None, ChineseScript::Simplified)
+                .iter()
+                .map(|map| map.id.clone())
+                .collect();
+            ids.sort();
+            assert_eq!(ids, expected_water, "query {query}");
+        }
+
+        guide.set_library_query("古月祠".to_owned());
+        let mut shrine: Vec<_> = guide
+            .library_results(None, ChineseScript::Simplified)
+            .iter()
+            .map(|map| map.id.clone())
+            .collect();
+        shrine.sort();
+        let mut expected_shrine = vec![
+            "bluecg:map/0/31712.dat",
+            "bluecg:map/0/31719.dat",
+            "bluecg:map/0/31721.dat",
+            "bluecg:map/0/31722.dat",
+            "bluecg:map/0/31723.dat",
+            "bluecg:map/0/31724.dat",
+            "bluecg:map/0/31725.dat",
+            "bluecg:map/0/31726.dat",
+            "bluecg:map/0/31727.dat",
+        ];
+        expected_shrine.sort();
+        let expected_shrine: Vec<String> = expected_shrine.into_iter().map(str::to_owned).collect();
+        assert_eq!(shrine, expected_shrine);
+
+        guide
+            .open_library_map("bluecg:map/0/31954.dat", None, false)
+            .unwrap();
+        let view = guide
+            .offline_view(false, None, ChineseScript::Simplified)
+            .unwrap();
+        assert_eq!(
+            (view.scene.pixels.width, view.scene.pixels.height),
+            (800, 532)
+        );
+    }
+
+    #[test]
+    fn graph_exit_target_outside_the_legacy_curated_list_opens_from_static_catalog() {
+        let temp = tempfile::tempdir().unwrap();
+        let game_dir = temp.path().join("game");
+        let map_path = game_dir.join("map/0/3.dat");
+        write_map(&map_path, 20, 25);
+        set_map_flag(&map_path, 20, 25, 7, 24, 0xC00A);
+        let mut guide = GuideState::load(temp.path().join("guide-bluecg"));
+        assert!(guide.catalog.entry("bluecg:map/0/3.dat").is_some());
+
+        guide
+            .open_library_map("bluecg:map/0/3.dat", Some(&game_dir), false)
+            .unwrap();
+
+        let view = guide
+            .offline_view(false, None, ChineseScript::Simplified)
+            .unwrap();
+        assert_eq!(view.id, "bluecg:map/0/3.dat");
+        assert_eq!(view.name, "民家");
+        assert_eq!(view.category, "静态地图");
+        assert_eq!(view.map_key, r"map\0\3.dat");
+        assert_eq!(view.scene.pixels.width, 20);
+        assert_eq!(view.scene.teleports.len(), 1);
+        assert_eq!(view.scene.teleports[0].cells, vec![Cell::new(7, 24)]);
+        assert_eq!(
+            view.scene.teleports[0].name.as_deref(),
+            Some("奇怪的房間3樓")
+        );
+        assert!(view
+            .static_exits
+            .as_ref()
+            .is_some_and(|exits| exits.iter().any(|exit| exit.target_id == Some(3_367))));
+
+        let mut classic = GuideState::load_for_profile(
+            temp.path().join("guide-classic"),
+            ClientKind::MainlandClassic3000,
+        );
+        assert!(classic
+            .open_library_map("bluecg:map/0/3.dat", Some(&game_dir), false)
+            .is_err());
+    }
+
+    #[test]
     fn runtime_client_name_overrides_a_conflicting_bundled_map_name() {
         let temp = tempfile::tempdir().unwrap();
         let mut guide = GuideState::load(temp.path().join("guide"));
@@ -2205,6 +2646,52 @@ mod tests {
             guide.gathering_navigation_target(star_sand, None),
             Err(GatheringNavError::NoCurrentMap)
         ));
+    }
+
+    #[test]
+    fn bluecg_library_exit_cards_group_cells_and_keep_ambiguous_target() {
+        let graph = WorldMapGraph::bundled();
+        let exits = library_exit_views(graph, 1_000, ChineseScript::Simplified);
+        let freya = exits
+            .iter()
+            .find(|exit| exit.target_id == Some(100))
+            .expect("Freya exit card");
+        assert_eq!(
+            freya.target_catalog_id.as_deref(),
+            Some("bluecg:map/0/100.dat")
+        );
+        assert_eq!(freya.target_name, "芙蕾雅");
+        assert_eq!(
+            freya.cells,
+            vec![
+                Cell::new(22, 87),
+                Cell::new(22, 88),
+                Cell::new(22, 89),
+                Cell::new(152, 241),
+                Cell::new(153, 241),
+                Cell::new(154, 241),
+                Cell::new(281, 87),
+                Cell::new(281, 88),
+                Cell::new(281, 89),
+            ]
+        );
+        assert!(!freya.caution);
+        assert!(exits.iter().all(|exit| exit.target_id != Some(1_000)));
+
+        let cautious = library_exit_views(graph, 400, ChineseScript::Simplified);
+        assert!(cautious
+            .iter()
+            .any(|exit| exit.target_id == Some(16_510) && exit.caution));
+
+        let ambiguous = library_exit_views(graph, 33_000, ChineseScript::Simplified);
+        let unresolved = ambiguous
+            .iter()
+            .find(|exit| exit.target_id.is_none())
+            .expect("ambiguous archive row");
+        assert_eq!(unresolved.target_name, "南恰拉山第1通路");
+        assert_eq!(unresolved.target_catalog_id, None);
+        assert_eq!(unresolved.cells, vec![Cell::new(298, 405)]);
+        assert!(library_exit_views(graph, 999_999, ChineseScript::Simplified).is_empty());
     }
 
     #[test]
@@ -2715,7 +3202,8 @@ mod tests {
                 11,
             )
             .unwrap();
-        source
+        assert_eq!(source.route_save_revision(), 0);
+        let saved_route_id = source
             .save_annotation_route(
                 None,
                 &task_a,
@@ -2728,6 +3216,8 @@ mod tests {
                 12,
             )
             .unwrap();
+        assert_eq!(source.last_saved_route_id(), Some(saved_route_id.as_str()));
+        assert_eq!(source.route_save_revision(), 1);
         let package_path = temp.path().join("任务A.hmmark");
         source.export_marker_scheme(&package_path, &task_a, false, "任务A 分享版");
         assert!(source.package_status().unwrap().contains("1 个标记"));
