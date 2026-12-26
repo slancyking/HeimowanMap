@@ -157,7 +157,7 @@ const GUIDE_SECTIONS: [(&str, &str); 8] = [
     ),
     (
         "导航与提示",
-        "• 双击地图目标格；或单击楼梯、出口、传送点、NPC、精确采集坐标、道具坐标和玩家标注即可导航。\n• 按 Ctrl+Q 打开“坐标定位”，支持 123 123、123,123、全角数字，也能直接粘贴“NPC(561,387)”这类攻略片段。按 Esc 取消导航。\n• 优先在已探明通路中选择实际距离最近的路线；只有不存在完整已探明路线时才穿越未知区域，整条显示为红色虚线。\n• 路线严格遵守当前真实通行模型；不可寻路目标保持“模糊方向”与红色虚线，不会放宽碰撞强行画成蓝色实线。\n• BlueCG 的传送点会按静态出口图显示目标地名，例如“◆ 芙蕾雅”“◆ 大聖堂的入口”，右侧列表、悬停提示和方向提示条使用同一名称；未识别目的地的传送点仍显示“传送点”。点击传送点只会在当前地图导航到该出口格。\n• 开启“楼梯方向提示”后，靠近楼梯、洞口、传送石或传送点会显示方向、剩余格数和高亮圈；点击提示条可直接导航。",
+        "• 双击地图目标格；或单击楼梯、出口、传送点、NPC、精确采集坐标、道具坐标和玩家标注即可导航。\n• 按 Ctrl+Q 打开“坐标定位”，支持 123 123、123,123、全角数字，也能直接粘贴“NPC(561,387)”这类攻略片段。按 Esc 取消导航。\n• 优先在已探明通路中选择实际距离最近的路线；只有不存在完整已探明路线时才穿越未知区域，整条显示为红色虚线。\n• 路线严格遵守当前真实通行模型；不可寻路目标保持“模糊方向”与红色虚线，不会放宽碰撞强行画成蓝色实线。\n• 点击底部“找人”可按完整名称留意当前地图的 NPC。确认目标后，命中时会自动导航到最近的同名 NPC，只响一次提示音，并显示不会自动消失的提醒卡片和地图光圈；点击“知道了”只收起提醒，不取消导航。\n• BlueCG 的传送点会按静态出口图显示目标地名，例如“◆ 芙蕾雅”“◆ 大聖堂的入口”，右侧列表、悬停提示和方向提示条使用同一名称；未识别目的地的传送点仍显示“传送点”。点击传送点只会在当前地图导航到该出口格。\n• 开启“楼梯方向提示”后，靠近楼梯、洞口、传送石或传送点会显示方向、剩余格数和高亮圈；点击提示条可直接导航。",
     ),
     (
         "地图库与地图包",
@@ -1699,6 +1699,7 @@ impl MapperUi {
                                 .on_hover_text(self.t("显示或隐藏附近 NPC"))
                                 .clicked()
                             {
+                                self.npc_finder.close();
                                 actions.push(UiAction::SetNpcVisible(!view.npc_visible));
                             }
                             let finder_active = view.npc_finder.overlays_map();
@@ -1719,8 +1720,7 @@ impl MapperUi {
                                 if self.npc_finder.open {
                                     self.npc_finder.close();
                                 } else {
-                                    self.npc_finder
-                                        .open(view.npc_finder.target_name());
+                                    self.npc_finder.open(view.npc_finder.target_name());
                                 }
                             }
                             if ui
@@ -1728,6 +1728,7 @@ impl MapperUi {
                                 .on_hover_text(self.t("地图自动跟随角色位置"))
                                 .clicked()
                             {
+                                self.npc_finder.close();
                                 actions.push(UiAction::SetFollow(!view.follow_player));
                             }
                             if ui
@@ -1739,6 +1740,7 @@ impl MapperUi {
                                 )
                                 .clicked()
                             {
+                                self.npc_finder.close();
                                 actions.push(UiAction::SetStairGuidance(!view.stair_guidance));
                             }
                             ui.separator();
@@ -1750,6 +1752,7 @@ impl MapperUi {
                                 .on_hover_text(self.t("查看或隐藏地图图例"))
                                 .clicked()
                             {
+                                self.npc_finder.close();
                                 self.compact_legend_open = !self.compact_legend_open;
                             }
                         });
@@ -3194,18 +3197,15 @@ impl MapperUi {
         ui.add_space(8.0);
         let mut npc_finder_sound = view.npc_finder.sound_enabled;
         if ui
-            .checkbox(
-                &mut npc_finder_sound,
-                self.t("找到 NPC 时播放提示音"),
-            )
+            .checkbox(&mut npc_finder_sound, self.t("找到 NPC 时播放提示音"))
             .changed()
         {
             actions.push(UiAction::SetNpcFinderSound(npc_finder_sound));
         }
         ui.label(
-            RichText::new(self.t(
-                "关闭后仍会显示锁定提醒、地图光圈，并在程序位于后台时请求任务栏注意。",
-            ))
+            RichText::new(
+                self.t("关闭后仍会显示锁定提醒、地图光圈，并在程序位于后台时请求任务栏注意。"),
+            )
             .small(),
         );
         ui.add_space(8.0);
@@ -4428,6 +4428,55 @@ mod tests {
             });
         }
         mapper.window_picker_open = false;
+
+        view.npc_supported = true;
+        view.npc_finder.available_names = vec!["仓库管理员".to_owned(), "医师".to_owned()];
+        view.npc_finder.state = crate::view_model::NpcFinderViewState::Searching {
+            target_name: "仓库管理员".into(),
+            paused: false,
+        };
+        for _ in 0..2 {
+            let _ = ctx.run_ui(input.clone(), |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+        }
+        mapper.npc_finder.open(Some("仓库管理员"));
+        for _ in 0..2 {
+            let _ = ctx.run_ui(input.clone(), |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+        }
+        mapper.npc_finder.confirming = true;
+        for _ in 0..2 {
+            let _ = ctx.run_ui(input.clone(), |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+        }
+        mapper.npc_finder.close();
+        view.npc_finder.state = crate::view_model::NpcFinderViewState::Found {
+            target_name: "仓库管理员".into(),
+            matched_name: "倉庫管理員".into(),
+            cell: Cell::new(4, 4),
+            matching_count: 2,
+            map_available: true,
+            map_paused: false,
+            navigating: true,
+            remaining_steps: Some(6),
+            direction: Some("↗"),
+        };
+        for _ in 0..2 {
+            let _ = ctx.run_ui(input.clone(), |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+        }
+        view.npc_finder.state = crate::view_model::NpcFinderViewState::Notice {
+            target_name: "仓库管理员".into(),
+        };
+        for _ in 0..2 {
+            let _ = ctx.run_ui(input.clone(), |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+        }
     }
 
     #[test]

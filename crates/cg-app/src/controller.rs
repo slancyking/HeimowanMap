@@ -1200,19 +1200,20 @@ impl AppController {
             }
         }
         let state = if let Some(found) = self.npc_finder.found() {
-            let map_available = self
-                .tracker
-                .visible_map_path()
-                .is_none_or(|path| self.npc_finder.map_matches(path));
-            let navigating = map_available
-                && self.tracker.target() == Some(found.cell)
-                && self.route.is_some();
+            let visible_path = self.tracker.visible_map_path();
+            let map_paused =
+                self.tracker.connection() != ConnectionState::Online || visible_path.is_none();
+            let map_available =
+                !map_paused && visible_path.is_some_and(|path| self.npc_finder.map_matches(path));
+            let navigating =
+                map_available && self.tracker.target() == Some(found.cell) && self.route.is_some();
             NpcFinderViewState::Found {
                 target_name: self.npc_finder.target_name().unwrap_or_default().to_owned(),
                 matched_name: self.game_text(&found.name),
                 cell: found.cell,
                 matching_count: found.matching_count,
                 map_available,
+                map_paused,
                 navigating,
                 remaining_steps: navigating.then(|| {
                     self.route
@@ -1230,8 +1231,7 @@ impl AppController {
                 paused: self.tracker.connection() != ConnectionState::Online
                     || self.tracker.visible_map_path().is_none(),
             }
-        } else if let Some(NpcFinderNotice::MapChanged { target_name }) = self.npc_finder.notice()
-        {
+        } else if let Some(NpcFinderNotice::MapChanged { target_name }) = self.npc_finder.notice() {
             NpcFinderViewState::Notice {
                 target_name: target_name.clone(),
             }

@@ -63,6 +63,7 @@ pub fn candidate_names<'a>(names: &'a [String], query: &str) -> Vec<&'a str> {
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn show_search_popup(
     ctx: &Context,
     canvas: Rect,
@@ -76,7 +77,7 @@ pub(crate) fn show_search_popup(
     if !state.open {
         return Rect::NOTHING;
     }
-    let popup_width = (canvas.width() - 16.0).min(400.0).max(220.0);
+    let popup_width = (canvas.width() - 16.0).clamp(220.0, 400.0);
     let area = egui::Area::new(Id::new("npc-finder-popup"))
         .order(egui::Order::Foreground)
         .pivot(Align2::CENTER_BOTTOM)
@@ -116,7 +117,7 @@ pub(crate) fn show_search_popup(
                         if state.confirming {
                             confirm_content(ui, state, script, theme, actions);
                         } else {
-                            input_content(ui, state, finder, script, theme, actions);
+                            input_content(ui, state, finder, script, theme);
                         }
                     }
                 });
@@ -141,15 +142,11 @@ fn input_content(
     finder: &NpcFinderView,
     script: ChineseScript,
     theme: &Theme,
-    actions: &mut Vec<UiAction>,
 ) {
     ui.label(
-        RichText::new(ui_text(
-            "输入完整名字，或点击当前附近的 NPC。",
-            script,
-        ))
-        .small()
-        .color(theme.muted),
+        RichText::new(ui_text("输入完整名字，或点击当前附近的 NPC。", script))
+            .small()
+            .color(theme.muted),
     );
     ui.add_space(4.0);
     let response = ui.add(
@@ -160,10 +157,7 @@ fn input_content(
     );
     response.request_focus();
     if let Some(error) = state.error.as_deref() {
-        ui.colored_label(
-            ui.visuals().error_fg_color,
-            ui_text(error, script),
-        );
+        ui.colored_label(ui.visuals().error_fg_color, ui_text(error, script));
     }
 
     let candidates = candidate_names(&finder.available_names, &state.input);
@@ -188,10 +182,8 @@ fn input_content(
     let mut proceed = false;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let primary = ui.add(
-            egui::Button::new(
-                RichText::new(ui_text("继续", script)).color(Color32::WHITE),
-            )
-            .fill(theme.accent),
+            egui::Button::new(RichText::new(ui_text("继续", script)).color(Color32::WHITE))
+                .fill(theme.accent),
         );
         proceed = primary.clicked();
         if ui.button(ui_text("取消", script)).clicked() {
@@ -206,7 +198,6 @@ fn input_content(
             state.confirming = true;
         }
     }
-    let _ = actions;
 }
 
 fn confirm_content(
@@ -247,10 +238,8 @@ fn confirm_content(
     let mut start = false;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let primary = ui.add(
-            egui::Button::new(
-                RichText::new(ui_text("开始寻找", script)).color(Color32::WHITE),
-            )
-            .fill(theme.accent),
+            egui::Button::new(RichText::new(ui_text("开始寻找", script)).color(Color32::WHITE))
+                .fill(theme.accent),
         );
         start = primary.clicked();
         if ui.button(ui_text("返回修改", script)).clicked() {
@@ -335,6 +324,7 @@ pub(crate) fn show_status_overlay(
                 cell,
                 matching_count,
                 map_available,
+                map_paused,
                 navigating,
                 remaining_steps,
                 direction,
@@ -347,6 +337,7 @@ pub(crate) fn show_status_overlay(
                     *cell,
                     *matching_count,
                     *map_available,
+                    *map_paused,
                     *navigating,
                     *remaining_steps,
                     *direction,
@@ -368,6 +359,7 @@ fn found_content(
     cell: cg_core::Cell,
     matching_count: usize,
     map_available: bool,
+    map_paused: bool,
     navigating: bool,
     remaining_steps: Option<usize>,
     direction: Option<&str>,
@@ -376,7 +368,7 @@ fn found_content(
     script: ChineseScript,
     actions: &mut Vec<UiAction>,
 ) {
-    let width = (canvas.width() - 16.0).max(220.0).min(520.0);
+    let width = (canvas.width() - 16.0).clamp(220.0, 520.0);
     let fill = if theme.dark {
         Color32::from_rgb(48, 42, 25)
     } else {
@@ -394,7 +386,9 @@ fn found_content(
             } else {
                 format!("刚才发现「{matched_name}」")
             };
-            let subtitle_raw = if !map_available {
+            let subtitle_raw = if map_paused {
+                format!("东 {}，南 {} · 等待地图恢复", cell.east, cell.south)
+            } else if !map_available {
                 format!(
                     "最后位置：东 {}，南 {} · 已离开发现它的地图",
                     cell.east, cell.south
@@ -439,8 +433,9 @@ fn found_content(
                 if ui.button(ui_text("知道了", script)).clicked() {
                     actions.push(UiAction::DismissNpcFinder);
                 }
-                if map_available && !navigating {
-                    if ui
+                if map_available
+                    && !navigating
+                    && ui
                         .add(
                             egui::Button::new(
                                 RichText::new(ui_text("重新导航", script))
@@ -449,9 +444,8 @@ fn found_content(
                             .fill(theme.selection),
                         )
                         .clicked()
-                    {
-                        actions.push(UiAction::NavigateNpcFinder);
-                    }
+                {
+                    actions.push(UiAction::NavigateNpcFinder);
                 }
             });
         });
@@ -505,13 +499,7 @@ mod tests {
         );
         assert_eq!(
             candidate_names(&names, ""),
-            vec![
-                "仓库管理员",
-                "仓库管理员助手",
-                "医师",
-                "仓管",
-                "仓库协调员",
-            ]
+            vec!["仓库管理员", "仓库管理员助手", "医师", "仓管", "仓库协调员",]
         );
     }
 }

@@ -486,6 +486,7 @@ pub enum NpcFinderViewState {
         cell: Cell,
         matching_count: usize,
         map_available: bool,
+        map_paused: bool,
         navigating: bool,
         remaining_steps: Option<usize>,
         direction: Option<&'static str>,
@@ -827,5 +828,25 @@ mod tests {
         };
         assert_eq!(searching.target_name(), Some("仓库管理员"));
         assert!(searching.overlays_map());
+
+        let paused = NpcFinderView {
+            state: NpcFinderViewState::Found {
+                target_name: "仓库管理员".into(),
+                matched_name: "倉庫管理員".into(),
+                cell: Cell::new(3, 4),
+                matching_count: 1,
+                map_available: true,
+                map_paused: true,
+                navigating: false,
+                remaining_steps: None,
+                direction: None,
+            },
+            sound_enabled: true,
+            available_names: Vec::new(),
+        };
+        assert!(matches!(
+            paused.found_target(),
+            Some((Cell { east: 3, south: 4 }, true, false))
+        ));
     }
 }

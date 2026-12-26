@@ -162,9 +162,7 @@ pub fn normalize_name(name: &str) -> String {
         .flat_map(|ch| {
             let mapped = match ch {
                 '\u{3000}' => ' ',
-                '\u{FF01}'..='\u{FF5E}' => {
-                    char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch)
-                }
+                '\u{FF01}'..='\u{FF5E}' => char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch),
                 _ => ch,
             };
             mapped.to_lowercase()

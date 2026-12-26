@@ -285,8 +285,10 @@ mod tests {
 
     #[test]
     fn npc_finder_sound_round_trips_when_disabled() {
-        let mut changed = Settings::default();
-        changed.npc_finder_sound = false;
+        let changed = Settings {
+            npc_finder_sound: false,
+            ..Settings::default()
+        };
         let encoded = serde_json::to_string(&changed).unwrap();
         assert!(!decode_settings(&encoded).unwrap().npc_finder_sound);
     }
