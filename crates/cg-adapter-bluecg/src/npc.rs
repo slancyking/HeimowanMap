@@ -1,6 +1,7 @@
 //! Parsing for BlueCG's runtime `map_unit` entity table.
 
-use crate::profile_bluecg::{MapUnitLayout, BLUECG};
+use crate::profile_bluecg::{actor, MapUnitLayout, BLUECG};
+use cg_adapter_api::MemorySource;
 pub use cg_adapter_api::{Npc, Portal};
 use cg_core::Cell;
 use std::collections::HashMap;
@@ -13,6 +14,15 @@ pub fn parse_npcs_with_layout(
     raw: &[u8],
     player: Option<Cell>,
     layout: &MapUnitLayout,
+) -> Vec<Npc> {
+    parse_units(raw, player, layout, None)
+}
+
+pub(crate) fn parse_units(
+    raw: &[u8],
+    player: Option<Cell>,
+    layout: &MapUnitLayout,
+    source: Option<&dyn MemorySource>,
 ) -> Vec<Npc> {
     let mut by_cell = HashMap::<Cell, Npc>::new();
     let count = layout.max_records.min(raw.len() / layout.record_size);
@@ -50,13 +60,27 @@ pub fn parse_npcs_with_layout(
             continue;
         }
 
-        let cell = Cell::new(east, south);
+        // The table may retain the entry tile throughout a walk. Resolve each
+        // visible actor before deduplication, distance sorting and navigation.
+        let model_id = read_i32(raw, base + layout.model_id_offset);
+        let cell = source
+            .and_then(|source| {
+                let pointer = read_i32(raw, base + actor::UNIT_POINTER) as u32 as usize;
+                actor_cell(
+                    source,
+                    pointer,
+                    &raw_name[..terminator],
+                    model_id,
+                    layout.npc_flag,
+                )
+            })
+            .unwrap_or(Cell::new(east, south));
         by_cell.entry(cell).or_insert_with(|| Npc {
-            east,
-            south,
+            east: cell.east,
+            south: cell.south,
             name,
             unit_id: read_i32(raw, base + layout.unit_id_offset),
-            model_id: read_i32(raw, base + layout.model_id_offset),
+            model_id,
         });
     }
 
@@ -78,6 +102,34 @@ pub fn parse_npcs_with_layout(
         });
     }
     npcs
+}
+
+fn actor_cell(
+    source: &dyn MemorySource,
+    pointer: usize,
+    name: &[u8],
+    model_id: i32,
+    npc_flag: i16,
+) -> Option<Cell> {
+    if pointer < 0x10000 || pointer & 3 != 0 || model_id <= 0 {
+        return None;
+    }
+    let data = source.read(pointer, actor::READ_SIZE).ok()?;
+    // A map change can free or reuse an actor between the two reads.
+    if data.len() != actor::READ_SIZE
+        || read_i16(&data, actor::FLAGS) & npc_flag == 0
+        || read_i32(&data, actor::MODEL) != model_id
+        || read_i32(&data, actor::BASE_MODEL) != model_id
+        || data.get(actor::NAME..actor::NAME + name.len())? != name
+        || *data.get(actor::NAME + name.len())? != 0
+    {
+        return None;
+    }
+    let tile = |offset| read_i32(&data, offset) ^ read_i32(&data, offset + 4);
+    let east = tile(actor::EAST);
+    let south = tile(actor::SOUTH);
+    ((0..=10_000).contains(&east) && (0..=10_000).contains(&south))
+        .then_some(Cell::new(east, south))
 }
 
 pub fn parse_portals(raw: &[u8]) -> Vec<Portal> {

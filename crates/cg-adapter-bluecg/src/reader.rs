@@ -1,7 +1,7 @@
 //! BlueCG read-only session and snapshot decoding.
 
 use crate::memory_layout::{fallback_layout, resolve_layout_from_image, ResolvedLayout};
-use crate::npc::{parse_npcs, parse_portals};
+use crate::npc::{parse_portals, parse_units};
 use crate::profile_bluecg::{BlueCgProfile, BLUECG};
 use cg_adapter_api::identity::{decode_character_name, decode_line_name, MemoryIdentity};
 use cg_adapter_api::locator::{build_map_path, decode_map_name, parse_player_cell};
@@ -131,7 +131,7 @@ pub fn read_snapshot(
     let npcs = if include_npcs {
         map_units
             .as_deref()
-            .map(|raw| parse_npcs(raw, player))
+            .map(|raw| parse_units(raw, player, &profile.map_unit, Some(source)))
             .unwrap_or_default()
     } else {
         Vec::new()

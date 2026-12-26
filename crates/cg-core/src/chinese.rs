@@ -38,3 +38,45 @@ pub fn ui_text(text: &str, target: ChineseScript) -> String {
 pub fn game_text(text: &str, target: ChineseScript) -> String {
     convert(text, ChineseScript::Traditional, target)
 }
+
+/// Shared by nearby suggestions and live NPC detection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NpcNameQuery {
+    normalized: String,
+    pub exact: bool,
+}
+
+impl NpcNameQuery {
+    pub fn new(name: &str, exact: bool) -> Option<Self> {
+        let normalized = normalize_npc_name(name);
+        (!normalized.is_empty()).then_some(Self { normalized, exact })
+    }
+
+    pub fn matches(&self, name: &str) -> bool {
+        let candidate = normalize_npc_name(name);
+        if self.exact {
+            candidate == self.normalized
+        } else {
+            candidate.contains(&self.normalized)
+        }
+    }
+}
+
+pub fn normalize_npc_name(name: &str) -> String {
+    let simplified = convert(
+        name.trim(),
+        ChineseScript::Traditional,
+        ChineseScript::Simplified,
+    );
+    simplified
+        .chars()
+        .flat_map(|ch| {
+            let mapped = match ch {
+                '\u{3000}' => ' ',
+                '\u{FF01}'..='\u{FF5E}' => char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch),
+                _ => ch,
+            };
+            mapped.to_lowercase()
+        })
+        .collect()
+}

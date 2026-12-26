@@ -1,6 +1,6 @@
 use crate::theme::Theme;
 use crate::view_model::{NpcFinderView, NpcFinderViewState, UiAction};
-use cg_core::chinese::{ui_text, ChineseScript};
+use cg_core::chinese::{ui_text, ChineseScript, NpcNameQuery};
 use eframe::egui::{
     self, pos2, Align2, Color32, Context, Id, Key, Painter, Pos2, Rect, RichText, Stroke,
 };
@@ -12,16 +12,24 @@ const CANDIDATE_LIMIT: usize = 5;
 pub struct NpcFinderUi {
     pub open: bool,
     pub input: String,
+    exact: bool,
     pub confirming: bool,
     pub error: Option<String>,
+    focus_pending: bool,
 }
 
 impl NpcFinderUi {
-    pub fn open(&mut self, current_target: Option<&str>) {
+    pub fn open(&mut self, finder: &NpcFinderView) {
         self.open = true;
-        self.input = current_target.unwrap_or_default().to_owned();
+        self.input = finder.target_name().unwrap_or_default().to_owned();
+        self.exact = finder.exact;
+        self.edit();
+    }
+
+    fn edit(&mut self) {
         self.confirming = false;
         self.error = None;
+        self.focus_pending = true;
     }
 
     pub fn close(&mut self) {
@@ -36,8 +44,7 @@ impl NpcFinderUi {
             return false;
         }
         if self.confirming {
-            self.confirming = false;
-            self.error = None;
+            self.edit();
         } else {
             self.close();
         }
@@ -45,11 +52,11 @@ impl NpcFinderUi {
     }
 }
 
-pub fn candidate_names<'a>(names: &'a [String], query: &str) -> Vec<&'a str> {
-    let query = query.trim().to_lowercase();
+pub fn candidate_names<'a>(names: &'a [String], query: &str, exact: bool) -> Vec<&'a str> {
+    let query = NpcNameQuery::new(query, exact);
     let mut result = Vec::new();
     for name in names {
-        if !query.is_empty() && !name.to_lowercase().contains(&query) {
+        if query.as_ref().is_some_and(|query| !query.matches(name)) {
             continue;
         }
         if result.contains(&name.as_str()) {
@@ -98,11 +105,7 @@ pub(crate) fn show_search_popup(
                 .show(ui, |ui| {
                     ui.set_width(popup_width - 28.0);
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(ui_text("寻找附近 NPC", script))
-                                .strong()
-                                .size(16.0),
-                        );
+                        ui.label(RichText::new(ui_text("找NPC", script)).strong().size(16.0));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .small_button("×")
@@ -117,7 +120,7 @@ pub(crate) fn show_search_popup(
                         if state.confirming {
                             confirm_content(ui, state, script, theme, actions);
                         } else {
-                            input_content(ui, state, finder, script, theme);
+                            input_content(ui, state, finder, script, theme, actions);
                         }
                     }
                 });
@@ -142,25 +145,43 @@ fn input_content(
     finder: &NpcFinderView,
     script: ChineseScript,
     theme: &Theme,
+    actions: &mut Vec<UiAction>,
 ) {
-    ui.label(
-        RichText::new(ui_text("输入完整名字，或点击当前附近的 NPC。", script))
-            .small()
-            .color(theme.muted),
-    );
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut state.exact, ui_text("完整匹配", script));
+        let hint = if state.exact {
+            "只找名称完全相同的 NPC"
+        } else {
+            "名称中包含关键词即可"
+        };
+        ui.label(
+            RichText::new(ui_text(hint, script))
+                .small()
+                .color(theme.muted),
+        );
+    });
     ui.add_space(4.0);
     let response = ui.add(
         egui::TextEdit::singleline(&mut state.input)
-            .hint_text(ui_text("例如：仓库管理员", script))
+            .id_salt("npc-finder-name")
+            .return_key(None)
+            .hint_text(ui_text(
+                if state.exact {
+                    "例如：仓库管理员"
+                } else {
+                    "例如：仓库"
+                },
+                script,
+            ))
             .desired_width(f32::INFINITY)
             .vertical_align(egui::Align::Center),
     );
-    response.request_focus();
+    let enter = crate::popup_input_entered(&response, &mut state.focus_pending);
     if let Some(error) = state.error.as_deref() {
         ui.colored_label(ui.visuals().error_fg_color, ui_text(error, script));
     }
 
-    let candidates = candidate_names(&finder.available_names, &state.input);
+    let candidates = candidate_names(&finder.available_names, &state.input, state.exact);
     if !candidates.is_empty() {
         ui.label(
             RichText::new(ui_text("当前附近", script))
@@ -178,7 +199,6 @@ fn input_content(
         });
     }
 
-    let enter = ui.input(|input| input.key_pressed(Key::Enter));
     let mut proceed = false;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let primary = ui.add(
@@ -186,7 +206,11 @@ fn input_content(
                 .fill(theme.accent),
         );
         proceed = primary.clicked();
-        if ui.button(ui_text("取消", script)).clicked() {
+        if ui.button(ui_text("关闭", script)).clicked() {
+            state.close();
+        }
+        if finder.target_name().is_some() && ui.button(ui_text("停止寻找", script)).clicked() {
+            actions.push(UiAction::StopNpcFinder);
             state.close();
         }
     });
@@ -208,11 +232,12 @@ fn confirm_content(
     actions: &mut Vec<UiAction>,
 ) {
     let target_name = state.input.trim().to_owned();
-    ui.label(
-        RichText::new(ui_text("你要找的是这个 NPC 吗？", script))
-            .strong()
-            .size(17.0),
-    );
+    let question = if state.exact {
+        "只寻找名称完全一致的 NPC？"
+    } else {
+        "寻找名称包含以下关键词的 NPC？"
+    };
+    ui.label(RichText::new(ui_text(question, script)).strong().size(17.0));
     ui.add_space(4.0);
     ui.label(
         RichText::new(&target_name)
@@ -222,10 +247,10 @@ fn confirm_content(
     );
     ui.add_space(4.0);
     for rule in [
-        "✓ 只提醒名称一致的 NPC，不做同音字或相似字猜测",
         "✓ 简体／繁体、全角／半角、前后空格视为相同",
-        "✓ 同名 NPC 任意一个出现都算找到",
-        "✓ 找到后立即自动导航，并只提醒一次",
+        "✓ 多个 NPC 符合条件时，导航到最近的一个",
+        "✓ 换图后继续寻找，直到你点击停止寻找",
+        "✓ 每次进图首次找到时提醒并自动导航",
     ] {
         ui.label(
             RichText::new(ui_text(rule, script))
@@ -243,12 +268,14 @@ fn confirm_content(
         );
         start = primary.clicked();
         if ui.button(ui_text("返回修改", script)).clicked() {
-            state.confirming = false;
-            state.error = None;
+            state.edit();
         }
     });
     if start || enter {
-        actions.push(UiAction::StartNpcFinder { name: target_name });
+        actions.push(UiAction::StartNpcFinder {
+            name: target_name,
+            exact: state.exact,
+        });
         state.close();
     }
 }
@@ -262,7 +289,7 @@ pub(crate) fn show_status_overlay(
     script: ChineseScript,
     actions: &mut Vec<UiAction>,
 ) -> Rect {
-    if matches!(finder.state, NpcFinderViewState::Hidden) {
+    if !finder.overlays_map() {
         return Rect::NOTHING;
     }
     let area = egui::Area::new(Id::new("npc-finder-status"))
@@ -271,15 +298,17 @@ pub(crate) fn show_status_overlay(
         .fixed_pos(pos2(canvas.center().x, dock.top() - 8.0))
         .constrain_to(canvas)
         .show(ctx, |ui| match &finder.state {
-            NpcFinderViewState::Hidden => {}
+            NpcFinderViewState::Hidden | NpcFinderViewState::Acknowledged { .. } => {}
             NpcFinderViewState::Searching {
                 target_name,
                 paused,
             } => {
                 let raw = if *paused {
                     format!("◎ 等待地图恢复：{target_name}")
+                } else if finder.exact {
+                    format!("◎ 正在找：{target_name}（完整匹配）")
                 } else {
-                    format!("◎ 正在找：{target_name}")
+                    format!("◎ 正在找：名称包含「{target_name}」")
                 };
                 egui::Frame::new()
                     .fill(theme.surface)
@@ -298,23 +327,7 @@ pub(crate) fn show_status_overlay(
                                 .on_hover_text(ui_text("停止寻找", script))
                                 .clicked()
                             {
-                                actions.push(UiAction::DismissNpcFinder);
-                            }
-                        });
-                    });
-            }
-            NpcFinderViewState::Notice { target_name } => {
-                let raw = format!("已切换地图，停止寻找「{target_name}」");
-                egui::Frame::new()
-                    .fill(theme.surface)
-                    .stroke(Stroke::new(1.0, theme.route_unknown.gamma_multiply(0.75)))
-                    .corner_radius(10.0)
-                    .inner_margin(egui::Margin::symmetric(12, 8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(ui_text(&raw, script));
-                            if ui.button(ui_text("知道了", script)).clicked() {
-                                actions.push(UiAction::DismissNpcFinder);
+                                actions.push(UiAction::StopNpcFinder);
                             }
                         });
                     });
@@ -323,6 +336,7 @@ pub(crate) fn show_status_overlay(
                 matched_name,
                 cell,
                 matching_count,
+                in_sight,
                 map_available,
                 map_paused,
                 navigating,
@@ -336,6 +350,7 @@ pub(crate) fn show_status_overlay(
                     matched_name,
                     *cell,
                     *matching_count,
+                    *in_sight,
                     *map_available,
                     *map_paused,
                     *navigating,
@@ -358,6 +373,7 @@ fn found_content(
     matched_name: &str,
     cell: cg_core::Cell,
     matching_count: usize,
+    in_sight: bool,
     map_available: bool,
     map_paused: bool,
     navigating: bool,
@@ -381,7 +397,9 @@ fn found_content(
         .inner_margin(egui::Margin::symmetric(12, 9))
         .show(ui, |ui| {
             ui.set_max_width(width - 24.0);
-            let title_raw = if navigating {
+            let title_raw = if map_available && !in_sight {
+                format!("「{matched_name}」已离开视野")
+            } else if navigating {
                 format!("已找到并开始导航：{matched_name}")
             } else {
                 format!("刚才发现「{matched_name}」")
@@ -404,8 +422,10 @@ fn found_content(
             } else {
                 format!("东 {}，南 {} · 当前未导航", cell.east, cell.south)
             };
-            let subtitle_raw = if matching_count > 1 {
-                format!("{subtitle_raw} · 同名 {matching_count} 个")
+            let subtitle_raw = if map_available && !in_sight {
+                format!("最后位置：{subtitle_raw}")
+            } else if matching_count > 1 {
+                format!("{subtitle_raw} · 匹配 {matching_count} 个")
             } else {
                 subtitle_raw
             };
@@ -432,6 +452,9 @@ fn found_content(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button(ui_text("知道了", script)).clicked() {
                     actions.push(UiAction::DismissNpcFinder);
+                }
+                if ui.button(ui_text("停止寻找", script)).clicked() {
+                    actions.push(UiAction::StopNpcFinder);
                 }
                 if map_available
                     && !navigating
@@ -476,6 +499,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nearby_candidates_follow_normalized_matching_rules() {
+        let names = vec!["倉庫管理員".to_owned(), "仓库管理员助手".to_owned()];
+        assert_eq!(
+            candidate_names(&names, " 库管 ", false),
+            vec!["倉庫管理員", "仓库管理员助手"]
+        );
+        assert_eq!(
+            candidate_names(&names, "仓库管理员", true),
+            vec!["倉庫管理員"]
+        );
+    }
+
+    #[test]
     fn nearby_candidates_are_filtered_in_order_deduplicated_and_capped() {
         let names = vec![
             "仓库管理员".to_owned(),
@@ -488,7 +524,7 @@ mod tests {
             "仓库看守".to_owned(),
         ];
         assert_eq!(
-            candidate_names(&names, "仓库"),
+            candidate_names(&names, "仓库", false),
             vec![
                 "仓库管理员",
                 "仓库管理员助手",
@@ -498,7 +534,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            candidate_names(&names, ""),
+            candidate_names(&names, "", false),
             vec!["仓库管理员", "仓库管理员助手", "医师", "仓管", "仓库协调员",]
         );
     }

@@ -1,5 +1,18 @@
 //! Verified BlueCG address layout for the December 2026 client build.
 
+// The map unit links directly to its 32-bit display actor. The first
+// coordinate pair on the actor can lag by a step while walking.
+pub(crate) mod actor {
+    pub const UNIT_POINTER: usize = 0x11c;
+    pub const FLAGS: usize = 0x24;
+    pub const NAME: usize = 0xc4;
+    pub const EAST: usize = 0x204;
+    pub const SOUTH: usize = 0x214;
+    pub const MODEL: usize = 0x2a8;
+    pub const BASE_MODEL: usize = 0x2ac;
+    pub const READ_SIZE: usize = BASE_MODEL + 4;
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct MapUnitLayout {
     pub record_size: usize,

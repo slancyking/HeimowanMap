@@ -485,13 +485,14 @@ pub enum NpcFinderViewState {
         matched_name: String,
         cell: Cell,
         matching_count: usize,
+        in_sight: bool,
         map_available: bool,
         map_paused: bool,
         navigating: bool,
         remaining_steps: Option<usize>,
         direction: Option<&'static str>,
     },
-    Notice {
+    Acknowledged {
         target_name: String,
     },
 }
@@ -499,6 +500,7 @@ pub enum NpcFinderViewState {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NpcFinderView {
     pub state: NpcFinderViewState,
+    pub exact: bool,
     pub sound_enabled: bool,
     pub available_names: Vec<String>,
 }
@@ -509,12 +511,15 @@ impl NpcFinderView {
             NpcFinderViewState::Hidden => None,
             NpcFinderViewState::Searching { target_name, .. }
             | NpcFinderViewState::Found { target_name, .. }
-            | NpcFinderViewState::Notice { target_name } => Some(target_name),
+            | NpcFinderViewState::Acknowledged { target_name } => Some(target_name),
         }
     }
 
     pub fn overlays_map(&self) -> bool {
-        !matches!(self.state, NpcFinderViewState::Hidden)
+        matches!(
+            self.state,
+            NpcFinderViewState::Searching { .. } | NpcFinderViewState::Found { .. }
+        )
     }
 
     pub fn found_target(&self) -> Option<(Cell, bool, bool)> {
@@ -603,8 +608,10 @@ pub enum UiAction {
     SetNpcVisible(bool),
     StartNpcFinder {
         name: String,
+        exact: bool,
     },
     DismissNpcFinder,
+    StopNpcFinder,
     NavigateNpcFinder,
     SetNpcFinderSound(bool),
     SetChineseScript(ChineseScript),
@@ -819,6 +826,7 @@ mod tests {
         assert!(!hidden.overlays_map());
 
         let searching = NpcFinderView {
+            exact: false,
             state: NpcFinderViewState::Searching {
                 target_name: "仓库管理员".into(),
                 paused: false,
@@ -830,11 +838,13 @@ mod tests {
         assert!(searching.overlays_map());
 
         let paused = NpcFinderView {
+            exact: true,
             state: NpcFinderViewState::Found {
                 target_name: "仓库管理员".into(),
                 matched_name: "倉庫管理員".into(),
                 cell: Cell::new(3, 4),
                 matching_count: 1,
+                in_sight: true,
                 map_available: true,
                 map_paused: true,
                 navigating: false,

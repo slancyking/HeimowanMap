@@ -1002,13 +1002,11 @@ impl TaskPanelUi {
                         let state = self.map_picker.as_mut().expect("map picker state exists");
                         let search = ui.add(
                             egui::TextEdit::singleline(&mut state.query)
+                                .id_salt("task-map-search")
                                 .hint_text(hint)
                                 .desired_width(f32::INFINITY),
                         );
-                        if state.focus_pending {
-                            search.request_focus();
-                            state.focus_pending = false;
-                        }
+                        crate::focus_input_once(&search, &mut state.focus_pending);
                         ui.add_space(3.0);
                         let matching: Vec<_> = view
                             .tasks
@@ -1719,7 +1717,7 @@ mod tests {
                 branches: Vec::new(),
             }],
         };
-        for _ in 0..2 {
+        for frame in 0..4 {
             let input = egui::RawInput {
                 screen_rect: Some(viewport),
                 viewports: [(
@@ -1736,9 +1734,18 @@ mod tests {
                 .collect(),
                 ..Default::default()
             };
-            let _ = context.run_ui(input, |ui| {
+            let output = context.run_ui(input, |ui| {
                 panel.show_map_picker(ui.ctx(), &view, &theme, &mut editor);
             });
+            if frame >= 2 {
+                assert!(
+                    !output
+                        .platform_output
+                        .ime
+                        .unwrap()
+                        .should_interrupt_composition
+                );
+            }
         }
         let state = panel
             .map_picker

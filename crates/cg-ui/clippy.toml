@@ -1,0 +1,4 @@
+disallowed-methods = [
+    { path = "egui::Response::request_focus", reason = "Use crate::focus_input_once to avoid interrupting IME composition on redraw." },
+    { path = "egui::Memory::request_focus", reason = "Use crate::focus_input_once to avoid interrupting IME composition on redraw." },
+]

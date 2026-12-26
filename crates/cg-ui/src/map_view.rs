@@ -3181,7 +3181,6 @@ impl MapLibraryUi {
         let mut name = initial_name;
         let mut pending_action = None;
         let mut cancel = false;
-        let request_initial_focus = std::mem::take(&mut self.scheme_focus_pending);
         let explanation = self.t(
             "方案是命名的标记层，可以包含多张地图的标记。导入和已有方案不会被覆盖。",
             view.chinese_script,
@@ -3245,16 +3244,13 @@ impl MapLibraryUi {
                         let response = ui.add_sized(
                             [text_width, 30.0],
                             egui::TextEdit::singleline(&mut name)
+                                .id_salt("scheme-name")
+                                .return_key(None)
                                 .hint_text(hint)
                                 .desired_width(text_width),
                         );
-                        // Request focus only when the dialog opens. Re-requesting every
-                        // frame interrupts Chinese IME composition.
-                        if request_initial_focus {
-                            response.request_focus();
-                        }
-                        let submitted = response.lost_focus()
-                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        let submitted =
+                            crate::popup_input_entered(&response, &mut self.scheme_focus_pending);
                         ui.add_space(6.0);
                         let footer = ui.allocate_ui_with_layout(
                             vec2(text_width, 28.0),
@@ -4973,6 +4969,65 @@ mod tests {
         assert!(layout.footer.max.y <= inner.max.y, "{layout:?}");
         assert!(layout.privacy.max.y <= inner.max.y + 0.5, "{layout:?}");
         assert!(inner.max.y - layout.privacy.max.y <= 12.0, "{layout:?}");
+    }
+
+    #[test]
+    fn scheme_name_keeps_ime_commit_separate_from_save() {
+        let ctx = egui::Context::default();
+        let theme = Theme::for_dark_mode(false);
+        let view = ViewModel::default();
+        let mut state = MapLibraryUi {
+            scheme_editor: Some(SchemeEditor::Create {
+                name: String::new(),
+            }),
+            scheme_focus_pending: true,
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                state.show_scheme_editor_dialog(
+                    ui.ctx(),
+                    &view,
+                    &theme,
+                    &mut actions,
+                    ui.max_rect(),
+                );
+            })
+        };
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let output = frame(vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "lu".into(),
+            active_range_chars: None,
+        })]);
+        assert!(
+            !output
+                .platform_output
+                .ime
+                .unwrap()
+                .should_interrupt_composition
+        );
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![
+            egui::Event::Ime(egui::ImeEvent::Commit("路线".into())),
+            enter,
+        ]);
+        assert!(actions.is_empty());
+        assert!(
+            matches!(state.scheme_editor, Some(SchemeEditor::Create { name }) if name == "路线")
+        );
     }
 
     #[test]

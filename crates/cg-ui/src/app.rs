@@ -157,7 +157,7 @@ const GUIDE_SECTIONS: [(&str, &str); 8] = [
     ),
     (
         "导航与提示",
-        "• 双击地图目标格；或单击楼梯、出口、传送点、NPC、精确采集坐标、道具坐标和玩家标注即可导航。\n• 按 Ctrl+Q 打开“坐标定位”，支持 123 123、123,123、全角数字，也能直接粘贴“NPC(561,387)”这类攻略片段。按 Esc 取消导航。\n• 优先在已探明通路中选择实际距离最近的路线；只有不存在完整已探明路线时才穿越未知区域，整条显示为红色虚线。\n• 路线严格遵守当前真实通行模型；不可寻路目标保持“模糊方向”与红色虚线，不会放宽碰撞强行画成蓝色实线。\n• 点击底部“找人”可按完整名称留意当前地图的 NPC。确认目标后，命中时会自动导航到最近的同名 NPC，只响一次提示音，并显示不会自动消失的提醒卡片和地图光圈；点击“知道了”只收起提醒，不取消导航。\n• BlueCG 的传送点会按静态出口图显示目标地名，例如“◆ 芙蕾雅”“◆ 大聖堂的入口”，右侧列表、悬停提示和方向提示条使用同一名称；未识别目的地的传送点仍显示“传送点”。点击传送点只会在当前地图导航到该出口格。\n• 开启“楼梯方向提示”后，靠近楼梯、洞口、传送石或传送点会显示方向、剩余格数和高亮圈；点击提示条可直接导航。",
+        "• 双击地图目标格；或单击楼梯、出口、传送点、NPC、精确采集坐标、道具坐标和玩家标注即可导航。\n• 按 Ctrl+Q 打开“坐标定位”，支持 123 123、123,123、全角数字，也能直接粘贴“NPC(561,387)”这类攻略片段。按 Esc 取消导航。\n• 优先在已探明通路中选择实际距离最近的路线；只有不存在完整已探明路线时才穿越未知区域，整条显示为红色虚线。\n• 路线严格遵守当前真实通行模型；不可寻路目标保持“模糊方向”与红色虚线，不会放宽碰撞强行画成蓝色实线。\n• 点击底部“找NPC”，输入关键词即可查找名称包含该词的 NPC。勾选“完整匹配”可限定全名。换图后继续按原条件寻找，每次进图首次发现时会提醒并导航到最近的匹配目标。目标移动时路线随之更新，离开视野后保留最后位置。点击“知道了”只收起提醒。要结束寻找，打开“找NPC”并点击“停止寻找”。\n• BlueCG 的传送点会按静态出口图显示目标地名，例如“◆ 芙蕾雅”“◆ 大聖堂的入口”，右侧列表、悬停提示和方向提示条使用同一名称；未识别目的地的传送点仍显示“传送点”。点击传送点只会在当前地图导航到该出口格。\n• 开启“楼梯方向提示”后，靠近楼梯、洞口、传送石或传送点会显示方向、剩余格数和高亮圈；点击提示条可直接导航。",
     ),
     (
         "地图库与地图包",
@@ -296,6 +296,7 @@ pub struct MapperUi {
     right_tab: RightTab,
     right_filter: String,
     coordinate_input: String,
+    coordinate_focus_pending: bool,
     coordinate_error: Option<String>,
     settings_dir: String,
     texture: Option<(u64, TextureHandle)>,
@@ -329,6 +330,7 @@ impl Default for MapperUi {
             right_tab: RightTab::All,
             right_filter: String::new(),
             coordinate_input: String::new(),
+            coordinate_focus_pending: false,
             coordinate_error: None,
             settings_dir: String::new(),
             texture: None,
@@ -705,6 +707,14 @@ impl MapperUi {
         }
     }
 
+    fn open_coordinate_popup(&mut self) {
+        self.npc_finder.close();
+        self.coordinate_input.clear();
+        self.coordinate_error = None;
+        self.coordinate_focus_pending = true;
+        self.modal = Some(Modal::Coordinate);
+    }
+
     fn handle_shortcuts(
         &mut self,
         ctx: &egui::Context,
@@ -714,10 +724,7 @@ impl MapperUi {
         let coordinate_shortcut =
             ctx.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, Key::Q));
         if coordinate_shortcut {
-            self.npc_finder.close();
-            self.coordinate_input.clear();
-            self.coordinate_error = None;
-            self.modal = Some(Modal::Coordinate);
+            self.open_coordinate_popup();
         }
         if ctx.input(|input| input.key_pressed(Key::Escape)) {
             if self.npc_finder.escape() {
@@ -1072,9 +1079,7 @@ impl MapperUi {
                     )
                     .clicked()
                 {
-                    self.coordinate_input.clear();
-                    self.coordinate_error = None;
-                    self.modal = Some(Modal::Coordinate);
+                    self.open_coordinate_popup();
                 }
                 ui.add_space(8.0);
                 let mut npc = view.npc_visible;
@@ -1655,6 +1660,7 @@ impl MapperUi {
         let dock_left = (canvas.center().x - COMPACT_MAP_DOCK_WIDTH * 0.5).max(canvas.left() + 8.0);
         let dock_area = egui::Area::new(Id::new("compact-map-tools"))
             .order(egui::Order::Foreground)
+            .default_size(vec2(COMPACT_MAP_DOCK_WIDTH, COMPACT_MAP_DOCK_HEIGHT))
             .fixed_pos(pos2(
                 dock_left,
                 canvas.bottom() - 8.0 - COMPACT_MAP_DOCK_HEIGHT,
@@ -1685,10 +1691,7 @@ impl MapperUi {
                                 .on_hover_text(self.t("按坐标定位并导航（Ctrl+Q）"))
                                 .clicked()
                             {
-                                self.npc_finder.close();
-                                self.coordinate_input.clear();
-                                self.coordinate_error = None;
-                                self.modal = Some(Modal::Coordinate);
+                                self.open_coordinate_popup();
                             }
                             ui.separator();
                             if ui
@@ -1702,16 +1705,17 @@ impl MapperUi {
                                 self.npc_finder.close();
                                 actions.push(UiAction::SetNpcVisible(!view.npc_visible));
                             }
-                            let finder_active = view.npc_finder.overlays_map();
-                            let finder_enabled = view.npc_supported && view.scene.is_some();
+                            let finder_active = view.npc_finder.target_name().is_some();
+                            let finder_enabled =
+                                finder_active || (view.npc_supported && view.scene.is_some());
                             if ui
                                 .add_enabled(
                                     finder_enabled,
-                                    egui::Button::new(self.t("找人"))
+                                    egui::Button::new(self.t("找NPC"))
                                         .selected(finder_active || self.npc_finder.open),
                                 )
                                 .on_hover_text(if finder_enabled {
-                                    self.t("按名称寻找当前地图的 NPC")
+                                    self.t("按名称寻找 NPC，换图后继续寻找")
                                 } else {
                                     self.t("开始读取当前地图后可用")
                                 })
@@ -1720,7 +1724,7 @@ impl MapperUi {
                                 if self.npc_finder.open {
                                     self.npc_finder.close();
                                 } else {
-                                    self.npc_finder.open(view.npc_finder.target_name());
+                                    self.npc_finder.open(&view.npc_finder);
                                 }
                             }
                             if ui
@@ -2921,10 +2925,16 @@ impl MapperUi {
                         let response = ui.add_sized(
                             [input_width, 30.0],
                             egui::TextEdit::singleline(&mut self.coordinate_input)
+                                .id_salt("coordinate-input")
+                                .return_key(None)
                                 .hint_text(coordinate_hint)
                                 .vertical_align(egui::Align::Center),
                         );
-                        response.on_hover_text(supported_formats).request_focus();
+                        let enter = crate::popup_input_entered(
+                            &response,
+                            &mut self.coordinate_focus_pending,
+                        );
+                        response.on_hover_text(supported_formats);
                         ui.add_sized(
                             [button_width, 30.0],
                             egui::Button::new(
@@ -2933,13 +2943,14 @@ impl MapperUi {
                             .fill(accent),
                         )
                         .clicked()
+                            || enter
                     })
                     .inner;
                 if let Some(error) = &self.coordinate_error {
                     ui.add_space(4.0);
                     ui.colored_label(ui.visuals().error_fg_color, self.t(error));
                 }
-                if submit || ui.input(|input| input.key_pressed(Key::Enter)) {
+                if submit {
                     self.confirm_coordinate(view, actions);
                 }
             });
@@ -4044,6 +4055,167 @@ mod tests {
     use crate::view_model::{GatheringView, RouteView, WindowChoice};
     use cg_guide::GatheringSkill;
 
+    fn input_frame(
+        ctx: &egui::Context,
+        mapper: &mut MapperUi,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 500.0))),
+            events,
+            ..Default::default()
+        };
+        let view = ViewModel::default();
+        ctx.run_ui(input, |ui| {
+            let _ = mapper.show(ui, &view);
+        })
+    }
+
+    fn press_key(key: Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn npc_finder_button_names_the_target_and_offers_explicit_stop() {
+        let mut view = ViewModel {
+            chinese_script: ChineseScript::Simplified,
+            ..Default::default()
+        };
+        assert!(rendered_text(&view).iter().any(|text| text == "找NPC"));
+        view.npc_finder.state = crate::view_model::NpcFinderViewState::Searching {
+            target_name: "医师".into(),
+            paused: false,
+        };
+        let mut mapper = MapperUi::default();
+        mapper.npc_finder.open(&view.npc_finder);
+        let text = rendered_text_with_mapper(&view, &mut mapper);
+        assert!(text.iter().any(|text| text == "停止寻找"));
+        assert!(text.iter().any(|text| text == "完整匹配"));
+        mapper.npc_finder.confirming = true;
+        assert!(rendered_text_with_mapper(&view, &mut mapper)
+            .iter()
+            .any(|text| text.contains("名称包含")));
+        view.npc_finder.exact = true;
+        mapper.npc_finder.open(&view.npc_finder);
+        mapper.npc_finder.confirming = true;
+        assert!(rendered_text_with_mapper(&view, &mut mapper)
+            .iter()
+            .any(|text| text.contains("名称完全一致")));
+    }
+
+    #[test]
+    fn npc_input_keeps_ime_composition_across_repaints_and_resumes_after_back() {
+        let ctx = egui::Context::default();
+        let mut mapper = MapperUi::default();
+        mapper.npc_finder.open(&Default::default());
+        for _ in 0..3 {
+            input_frame(&ctx, &mut mapper, vec![]);
+        }
+        let preedit = egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "yi".into(),
+            active_range_chars: None,
+        });
+        let output = input_frame(&ctx, &mut mapper, vec![preedit]);
+        assert_eq!(mapper.npc_finder.input, "yi");
+        assert!(
+            !output
+                .platform_output
+                .ime
+                .unwrap()
+                .should_interrupt_composition
+        );
+        for _ in 0..3 {
+            let output = input_frame(&ctx, &mut mapper, vec![]);
+            assert!(
+                !output
+                    .platform_output
+                    .ime
+                    .unwrap()
+                    .should_interrupt_composition
+            );
+        }
+        input_frame(
+            &ctx,
+            &mut mapper,
+            vec![egui::Event::Ime(egui::ImeEvent::Commit("医".into()))],
+        );
+        input_frame(&ctx, &mut mapper, vec![egui::Event::Text("师".into())]);
+        assert_eq!(mapper.npc_finder.input, "医师");
+        input_frame(
+            &ctx,
+            &mut mapper,
+            vec![press_key(Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert!(mapper.npc_finder.confirming);
+        input_frame(&ctx, &mut mapper, vec![]);
+        input_frame(
+            &ctx,
+            &mut mapper,
+            vec![press_key(Key::Escape, egui::Modifiers::NONE)],
+        );
+        input_frame(&ctx, &mut mapper, vec![egui::Event::Text("A".into())]);
+        assert_eq!(mapper.npc_finder.input, "医师A");
+    }
+
+    #[test]
+    fn npc_input_does_not_submit_when_enter_commits_an_ime_candidate() {
+        let ctx = egui::Context::default();
+        let mut mapper = MapperUi::default();
+        mapper.npc_finder.open(&Default::default());
+        for _ in 0..3 {
+            input_frame(&ctx, &mut mapper, vec![]);
+        }
+        input_frame(
+            &ctx,
+            &mut mapper,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Commit("医师".into())),
+                press_key(Key::Enter, egui::Modifiers::NONE),
+            ],
+        );
+        assert_eq!(mapper.npc_finder.input, "医师");
+        assert!(!mapper.npc_finder.confirming);
+    }
+
+    #[test]
+    fn coordinate_input_keeps_ime_composition_and_accepts_paste() {
+        let ctx = egui::Context::default();
+        let mut mapper = MapperUi::default();
+        input_frame(
+            &ctx,
+            &mut mapper,
+            vec![press_key(Key::Q, egui::Modifiers::CTRL)],
+        );
+        for _ in 0..3 {
+            input_frame(&ctx, &mut mapper, vec![]);
+        }
+        let output = input_frame(
+            &ctx,
+            &mut mapper,
+            vec![egui::Event::Paste("１２，３４".into())],
+        );
+        assert_eq!(mapper.coordinate_input, "１２，３４");
+        assert!(
+            !output
+                .platform_output
+                .ime
+                .unwrap()
+                .should_interrupt_composition
+        );
+        input_frame(
+            &ctx,
+            &mut mapper,
+            vec![press_key(Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert!(mapper.modal.is_none());
+    }
+
     fn collect_shape_text(shape: &Shape, output: &mut Vec<String>) {
         match shape {
             Shape::Text(text) => output.push(text.galley.text().to_owned()),
@@ -4440,7 +4612,7 @@ mod tests {
                 let _ = mapper.show(ui, &view);
             });
         }
-        mapper.npc_finder.open(Some("仓库管理员"));
+        mapper.npc_finder.open(&view.npc_finder);
         for _ in 0..2 {
             let _ = ctx.run_ui(input.clone(), |ui| {
                 let _ = mapper.show(ui, &view);
@@ -4458,6 +4630,7 @@ mod tests {
             matched_name: "倉庫管理員".into(),
             cell: Cell::new(4, 4),
             matching_count: 2,
+            in_sight: true,
             map_available: true,
             map_paused: false,
             navigating: true,
@@ -4469,7 +4642,7 @@ mod tests {
                 let _ = mapper.show(ui, &view);
             });
         }
-        view.npc_finder.state = crate::view_model::NpcFinderViewState::Notice {
+        view.npc_finder.state = crate::view_model::NpcFinderViewState::Acknowledged {
             target_name: "仓库管理员".into(),
         };
         for _ in 0..2 {
@@ -4631,8 +4804,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn named_teleport_uses_destination_name_in_list_and_guidance() {
+    fn marker_test_view(teleports: Vec<TeleportGroup>) -> ViewModel {
         let map = cg_map::MapData {
             width: 8,
             height: 8,
@@ -4640,9 +4812,6 @@ mod tests {
             objects: vec![0; 64],
             flags: vec![0; 64],
         };
-        let mut named = teleport_group(&[Cell::new(2, 2)]);
-        named.name = Some("芙蕾雅".to_owned());
-        let unnamed = teleport_group(&[Cell::new(6, 6)]);
         let mut view = ViewModel {
             chinese_script: ChineseScript::Simplified,
             connection: ConnectionStatus::Online,
@@ -4662,7 +4831,7 @@ mod tests {
                     &cg_map::GraphicCatalog::new(),
                 )),
                 stairs: Vec::new(),
-                teleports: vec![named, unnamed],
+                teleports,
                 npcs: Vec::new(),
                 clues: Vec::new(),
                 gathering: Vec::new(),
@@ -4670,6 +4839,50 @@ mod tests {
             ..ViewModel::default()
         };
         view.map_path = Some(r"map\0\1000.dat".to_owned());
+        view
+    }
+
+    #[test]
+    fn npc_drawer_replaces_coordinates_without_player_motion_or_map_reload() {
+        let mut view = marker_test_view(vec![]);
+        view.npc_visible = true;
+        let mut mapper = MapperUi {
+            show_right: true,
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        mapper.synchronize_scene(&view);
+        for (east, tab) in [(2, RightTab::Npcs), (3, RightTab::Npcs), (4, RightTab::All)] {
+            mapper.right_tab = tab;
+            Arc::make_mut(view.scene.as_mut().unwrap()).npcs =
+                vec![crate::view_model::NamedPoint {
+                    name: "冰企鹅".into(),
+                    key: format!("npc:{east}:2"),
+                    cell: Cell::new(east, 2),
+                }];
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 500.0))),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+            let mut text = Vec::new();
+            for clipped in &output.shapes {
+                collect_shape_text(&clipped.shape, &mut text);
+            }
+            let rows: Vec<_> = text.iter().filter(|s| s.contains("● 冰企鹅")).collect();
+            assert_eq!(rows.len(), 1, "{text:?}");
+            assert!(rows[0].contains(&format!("({east}, 2)")), "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn named_teleport_uses_destination_name_in_list_and_guidance() {
+        let mut named = teleport_group(&[Cell::new(2, 2)]);
+        named.name = Some("芙蕾雅".to_owned());
+        let unnamed = teleport_group(&[Cell::new(6, 6)]);
+        let view = marker_test_view(vec![named, unnamed]);
 
         let mut mapper = MapperUi::default();
         let text = rendered_text_with_mapper(&view, &mut mapper).join("\n");

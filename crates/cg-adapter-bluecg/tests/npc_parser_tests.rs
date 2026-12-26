@@ -44,6 +44,83 @@ fn empty_table() -> Vec<u8> {
     vec![0; BLUECG.map_unit_record_size * BLUECG.map_unit_max_records]
 }
 
+struct SceneMemory {
+    table: Vec<u8>,
+    actor: Vec<u8>,
+}
+
+impl cg_adapter_api::MemorySource for SceneMemory {
+    fn read(&self, address: usize, size: usize) -> Result<Vec<u8>, cg_adapter_api::ProcessError> {
+        let data = match address {
+            a if a == BLUECG.map_unit_table_address => &self.table,
+            0x123400 => &self.actor,
+            _ => return Err(cg_adapter_api::ProcessError::Read),
+        };
+        data.get(..size)
+            .map(Vec::from)
+            .ok_or(cg_adapter_api::ProcessError::Read)
+    }
+}
+
+impl SceneMemory {
+    fn new() -> Self {
+        let mut table = empty_table();
+        set_unit(&mut table, 0, 2, 1, 241, 246, 0x1000, "冰企鵝");
+        put_i32(&mut table, 284, 0x123400);
+        let mut actor = vec![0; 0x368];
+        put_i32(&mut actor, 0x24, 0x1034);
+        actor[196..213].copy_from_slice(&table[84..101]);
+        put_i32(&mut actor, 680, 100);
+        put_i32(&mut actor, 684, 100);
+        let mut scene = Self { table, actor };
+        scene.move_to(240, 245);
+        scene
+    }
+
+    fn move_to(&mut self, east: i32, south: i32) {
+        put_i32(&mut self.actor, 516, east ^ EAST_KEY);
+        put_i32(&mut self.actor, 520, EAST_KEY);
+        put_i32(&mut self.actor, 532, south ^ SOUTH_KEY);
+        put_i32(&mut self.actor, 536, SOUTH_KEY);
+    }
+
+    fn cells(&self) -> Vec<Cell> {
+        cg_adapter_bluecg::reader::read_snapshot(self, &BLUECG, true)
+            .npcs
+            .into_iter()
+            .map(|n| Cell::new(n.east, n.south))
+            .collect()
+    }
+}
+
+#[test]
+fn live_npc_moves_even_when_the_map_unit_and_player_never_change() {
+    let mut scene = SceneMemory::new();
+    assert_eq!(scene.cells(), [Cell::new(240, 245)]);
+    scene.move_to(239, 245);
+    assert_eq!(scene.cells(), [Cell::new(239, 245)]);
+    scene.move_to(239, 246);
+    assert_eq!(scene.cells(), [Cell::new(239, 246)]);
+    put_i16(&mut scene.table, 0, 0);
+    assert!(scene.cells().is_empty());
+}
+
+#[test]
+fn live_npc_resolves_before_deduplication_and_rejects_unrelated_or_invalid_actors() {
+    let mut scene = SceneMemory::new();
+    set_unit(&mut scene.table, 1, 2, 1, 241, 246, 0x1000, "士兵");
+    assert_eq!(scene.cells(), [Cell::new(240, 245), Cell::new(241, 246)]);
+    for offset in [0x24, 196, 680, 684] {
+        let mut scene = SceneMemory::new();
+        put_i32(&mut scene.actor, offset, 0);
+        assert_eq!(scene.cells(), [Cell::new(241, 246)]);
+    }
+    scene.move_to(-1, 10);
+    assert_eq!(scene.cells(), [Cell::new(241, 246)]);
+    scene.actor.clear();
+    assert_eq!(scene.cells(), [Cell::new(241, 246)]);
+}
+
 #[test]
 fn parses_npc_names_and_xor_encoded_coordinates() {
     let mut raw = empty_table();
