@@ -1219,6 +1219,10 @@ impl AppController {
                         .as_ref()
                         .map_or(0, |plan| plan.path.len().saturating_sub(1))
                 }),
+                direction: self
+                    .snapshot
+                    .player
+                    .map(|player| cg_ui::view_model::direction_arrow(player, found.cell)),
             }
         } else if self.npc_finder.searching() {
             NpcFinderViewState::Searching {

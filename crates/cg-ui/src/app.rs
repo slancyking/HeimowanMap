@@ -6,6 +6,9 @@ use crate::map_view::{
     hovered_saved_route, overlapping_marker_centers, paint_annotation_marker, paint_saved_route,
     route_style_color, saved_route_tooltip_text, teleport_tooltip_text, MapLibraryUi,
 };
+use crate::npc_finder_ui::{
+    paint_found_target, show_search_popup, show_status_overlay, NpcFinderUi,
+};
 use crate::task_panel::TaskPanelUi;
 use crate::theme::Theme;
 use crate::view_model::{
@@ -34,7 +37,7 @@ const COMPACT_DRAWER_MIN_WIDTH: f32 = 200.0;
 const COMPACT_DRAWER_MAX_WIDTH: f32 = 256.0;
 const WINDOW_PICKER_CHROME_HEIGHT: f32 = 104.0;
 const COMPACT_MAP_DOCK_HEIGHT: f32 = 33.0;
-const COMPACT_MAP_DOCK_WIDTH: f32 = 297.0;
+const COMPACT_MAP_DOCK_WIDTH: f32 = 339.0;
 const COMPACT_MAP_LEGEND_WIDTH: f32 = 236.0;
 const GATHERING_SOURCE_FORUM_URL: &str =
     "https://www.bluecg.net/forum.php?mod=viewthread&tid=238653&extra=page%3D2";
@@ -313,6 +316,7 @@ pub struct MapperUi {
     annotation_filter: Option<AnnotationKind>,
     library_view: MapLibraryUi,
     task_panel: TaskPanelUi,
+    npc_finder: NpcFinderUi,
     gathering_icons: GatheringIconCache,
     window_picker_open: bool,
     window_picker_anchor: Option<Rect>,
@@ -345,6 +349,7 @@ impl Default for MapperUi {
             annotation_filter: None,
             library_view: MapLibraryUi::default(),
             task_panel: TaskPanelUi::default(),
+            npc_finder: NpcFinderUi::default(),
             gathering_icons: GatheringIconCache::default(),
             window_picker_open: false,
             window_picker_anchor: None,
@@ -427,6 +432,10 @@ impl MapperUi {
         if (view.follow_player && view.connection == ConnectionStatus::Online)
             || view.connection == ConnectionStatus::WaitingForLogin
             || matches!(view.connection, ConnectionStatus::Error(_))
+            || view
+                .npc_finder
+                .found_target()
+                .is_some_and(|(_, map_available, _)| map_available)
         {
             ctx.request_repaint_after(Duration::from_millis(40));
         }
@@ -705,12 +714,15 @@ impl MapperUi {
         let coordinate_shortcut =
             ctx.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, Key::Q));
         if coordinate_shortcut {
+            self.npc_finder.close();
             self.coordinate_input.clear();
             self.coordinate_error = None;
             self.modal = Some(Modal::Coordinate);
         }
         if ctx.input(|input| input.key_pressed(Key::Escape)) {
-            if self.modal.is_some() {
+            if self.npc_finder.escape() {
+                // The NPC finder popup consumes Escape before navigation.
+            } else if self.modal.is_some() {
                 self.modal = None;
             } else if self.compact_legend_open {
                 self.compact_legend_open = false;
@@ -1663,11 +1675,17 @@ impl MapperUi {
                         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                         ui.spacing_mut().button_padding = vec2(7.0, 4.0);
                         ui.horizontal(|ui| {
+                            let coordinate_label = if canvas.width() < 360.0 {
+                                "坐标"
+                            } else {
+                                "坐标 Ctrl+Q"
+                            };
                             if ui
-                                .button(self.t("坐标 Ctrl+Q"))
+                                .button(self.t(coordinate_label))
                                 .on_hover_text(self.t("按坐标定位并导航（Ctrl+Q）"))
                                 .clicked()
                             {
+                                self.npc_finder.close();
                                 self.coordinate_input.clear();
                                 self.coordinate_error = None;
                                 self.modal = Some(Modal::Coordinate);
@@ -1682,6 +1700,28 @@ impl MapperUi {
                                 .clicked()
                             {
                                 actions.push(UiAction::SetNpcVisible(!view.npc_visible));
+                            }
+                            let finder_active = view.npc_finder.overlays_map();
+                            let finder_enabled = view.npc_supported && view.scene.is_some();
+                            if ui
+                                .add_enabled(
+                                    finder_enabled,
+                                    egui::Button::new(self.t("找人"))
+                                        .selected(finder_active || self.npc_finder.open),
+                                )
+                                .on_hover_text(if finder_enabled {
+                                    self.t("按名称寻找当前地图的 NPC")
+                                } else {
+                                    self.t("开始读取当前地图后可用")
+                                })
+                                .clicked()
+                            {
+                                if self.npc_finder.open {
+                                    self.npc_finder.close();
+                                } else {
+                                    self.npc_finder
+                                        .open(view.npc_finder.target_name());
+                                }
                             }
                             if ui
                                 .add(egui::Button::new(self.t("跟随")).selected(view.follow_player))
@@ -1862,7 +1902,7 @@ impl MapperUi {
                 let painter = ui.painter_at(canvas);
                 let Some(scene) = view.scene.as_ref() else {
                     if compact {
-                        let _ = self.compact_map_tools_overlay(
+                        let (dock_rect, _) = self.compact_map_tools_overlay(
                             &ctx,
                             canvas,
                             view,
@@ -1870,6 +1910,28 @@ impl MapperUi {
                             actions,
                             Rect::NOTHING,
                         );
+                        let _ = if self.npc_finder.open {
+                            show_search_popup(
+                                &ctx,
+                                canvas,
+                                dock_rect,
+                                &mut self.npc_finder,
+                                &view.npc_finder,
+                                view.chinese_script,
+                                theme,
+                                actions,
+                            )
+                        } else {
+                            show_status_overlay(
+                                &ctx,
+                                canvas,
+                                dock_rect,
+                                &view.npc_finder,
+                                theme,
+                                view.chinese_script,
+                                actions,
+                            )
+                        };
                     }
                     painter.rect_filled(canvas, 10.0, theme.panel);
                     painter.text(
@@ -1911,8 +1973,33 @@ impl MapperUi {
                 } else {
                     (Rect::NOTHING, None)
                 };
+                let npc_finder_rect = if self.npc_finder.open {
+                    show_search_popup(
+                        &ctx,
+                        canvas,
+                        dock_rect,
+                        &mut self.npc_finder,
+                        &view.npc_finder,
+                        view.chinese_script,
+                        theme,
+                        actions,
+                    )
+                } else {
+                    show_status_overlay(
+                        &ctx,
+                        canvas,
+                        dock_rect,
+                        &view.npc_finder,
+                        theme,
+                        view.chinese_script,
+                        actions,
+                    )
+                };
                 self.ensure_texture(&ctx, scene);
-                let nearby_guidance = if view.stair_guidance {
+                let nearby_guidance = if view.stair_guidance
+                    && !view.npc_finder.overlays_map()
+                    && !self.npc_finder.open
+                {
                     nearby_exit_guidance(view.player, &scene.stairs, &scene.teleports).filter(
                         |guidance| {
                             view.route
@@ -2001,7 +2088,11 @@ impl MapperUi {
                 let pointer_on_map_name = response
                     .hover_pos()
                     .is_some_and(|pointer| badge_rect.contains(pointer));
+                let pointer_on_npc_finder = response
+                    .hover_pos()
+                    .is_some_and(|pointer| npc_finder_rect.contains(pointer));
                 let pointer_on_map_chrome = pointer_on_guidance
+                    || pointer_on_npc_finder
                     || pointer_on_map_name
                     || response
                         .hover_pos()
@@ -2027,7 +2118,7 @@ impl MapperUi {
                 let (base_cw, base_ch) = fit_isometric_cells(map_size, canvas.size());
                 let mut cw = base_cw * self.zoom;
                 let mut ch = base_ch * self.zoom;
-                if response.hovered() && !pointer_on_guidance {
+                if response.hovered() && !pointer_on_guidance && !pointer_on_npc_finder {
                     let wheel_steps = ui.input(|input| {
                         input
                             .events
@@ -2077,7 +2168,7 @@ impl MapperUi {
                         self.center = self.center.lerp(target, 0.36);
                     }
                 }
-                if response.dragged() && !pointer_on_guidance {
+                if response.dragged() && !pointer_on_guidance && !pointer_on_npc_finder {
                     self.manual_pan = true;
                     let delta = isometric_inverse(response.drag_delta(), cw, ch);
                     self.center -= delta;
@@ -2115,6 +2206,7 @@ impl MapperUi {
 
                 if let Some(hover) = response.hover_pos().filter(|pointer| {
                     !pointer_on_map_chrome
+                        && !pointer_on_npc_finder
                         && !guidance_rect.is_some_and(|rect| rect.contains(*pointer))
                         && !gathering_area_rect.is_some_and(|rect| rect.contains(*pointer))
                 }) {
@@ -2359,6 +2451,14 @@ impl MapperUi {
                         painter.circle_filled(center, 6.5, theme.npc);
                         painter.circle_stroke(center, 8.0, Stroke::new(1.5, Color32::WHITE));
                     }
+                }
+                if let Some((cell, true, _)) = view.npc_finder.found_target() {
+                    paint_found_target(
+                        &painter,
+                        to_screen(cell),
+                        self.blink_epoch.elapsed(),
+                        theme.selection,
+                    );
                 }
                 for clue in &scene.clues {
                     let center = to_screen(clue.cell);
@@ -3088,6 +3188,23 @@ impl MapperUi {
         ui.label(
             RichText::new(self.t(
                 "切换后立即生效并记住手动选择；未手动选择时，简体中文系统自动使用简体，其余系统默认繁体。",
+            ))
+            .small(),
+        );
+        ui.add_space(8.0);
+        let mut npc_finder_sound = view.npc_finder.sound_enabled;
+        if ui
+            .checkbox(
+                &mut npc_finder_sound,
+                self.t("找到 NPC 时播放提示音"),
+            )
+            .changed()
+        {
+            actions.push(UiAction::SetNpcFinderSound(npc_finder_sound));
+        }
+        ui.label(
+            RichText::new(self.t(
+                "关闭后仍会显示锁定提醒、地图光圈，并在程序位于后台时请求任务栏注意。",
             ))
             .small(),
         );

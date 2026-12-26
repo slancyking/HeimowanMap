@@ -488,6 +488,7 @@ pub enum NpcFinderViewState {
         map_available: bool,
         navigating: bool,
         remaining_steps: Option<usize>,
+        direction: Option<&'static str>,
     },
     Notice {
         target_name: String,
