@@ -7,6 +7,7 @@ mod game_text;
 mod local_maps;
 mod map_package;
 mod map_source;
+mod npc_finder;
 mod runtime_log;
 mod system_locale;
 mod tasks;
