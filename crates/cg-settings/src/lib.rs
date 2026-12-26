@@ -48,6 +48,7 @@ pub struct Settings {
     pub window_layout_version: u8,
     pub dark_mode: bool,
     pub npc_visible: bool,
+    pub npc_finder_sound: bool,
     pub follow_player: bool,
     pub stair_guidance: bool,
     pub gathering_visible: bool,
@@ -77,6 +78,7 @@ impl Default for Settings {
             window_layout_version: 0,
             dark_mode: false,
             npc_visible: true,
+            npc_finder_sound: true,
             follow_player: true,
             stair_guidance: true,
             gathering_visible: false,
@@ -269,4 +271,23 @@ fn save_to(path: &Path, settings: &Settings) -> Result<(), SettingsError> {
         return Err(error.into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn npc_finder_sound_defaults_on_for_existing_settings() {
+        let legacy = decode_settings(r#"{"dark_mode":false}"#).unwrap();
+        assert!(legacy.npc_finder_sound);
+    }
+
+    #[test]
+    fn npc_finder_sound_round_trips_when_disabled() {
+        let mut changed = Settings::default();
+        changed.npc_finder_sound = false;
+        let encoded = serde_json::to_string(&changed).unwrap();
+        assert!(!decode_settings(&encoded).unwrap().npc_finder_sound);
+    }
 }
