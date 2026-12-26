@@ -83,7 +83,10 @@ impl StaticMapArchive {
         }
         let mut entries = Vec::with_capacity(count);
         let mut previous_key = None;
-        for raw in bytes[HEADER_LEN..index_end].chunks_exact(INDEX_ENTRY_LEN) {
+        for raw in bytes[HEADER_LEN..index_end]
+            .as_chunks::<INDEX_ENTRY_LEN>()
+            .0
+        {
             let id = read_u32(raw, 0);
             let line = u16::from_le_bytes(raw[4..6].try_into().unwrap());
             if id > i32::MAX as u32 {
@@ -478,13 +481,17 @@ fn parse_payload(entry: &IndexEntry, raw: &[u8]) -> Result<StaticMap, StaticMapE
         .ok_or(StaticMapError::InvalidDimensions)?;
     let ground_bytes = take(raw, &mut cursor, grid_bytes)?;
     let ground = ground_bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     let object_bytes = take(raw, &mut cursor, grid_bytes)?;
     let objects = object_bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     let walk_bytes = take(raw, &mut cursor, cells.div_ceil(8))?;
     if cursor != raw.len() {

@@ -30,8 +30,11 @@ try {
 
     if (-not $SkipChecks) {
         cargo fmt --all -- --check
+        if ($LASTEXITCODE -ne 0) { throw "cargo fmt check failed" }
         cargo clippy --workspace --all-targets --all-features -- -D warnings
+        if ($LASTEXITCODE -ne 0) { throw "cargo clippy failed" }
         cargo test --workspace --all-features --offline
+        if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
     }
     cargo build --release --locked --package cg-app --no-default-features --features $feature --target x86_64-pc-windows-msvc --target-dir $clientTarget --offline
     if ($LASTEXITCODE -ne 0) { throw "Cargo build failed for $ClientProfile" }
@@ -45,6 +48,7 @@ try {
     }
     Remove-Item -LiteralPath $profileCheck -Force -ErrorAction SilentlyContinue
     cargo run --release --locked --package embed-icon --offline -- $builtExe assets\app-icon.png
+    if ($LASTEXITCODE -ne 0) { throw "Icon embedding failed for $ClientProfile" }
 
     $stage = Join-Path $dist $outputDirectory
     $rootFull = [System.IO.Path]::GetFullPath($root).TrimEnd('\') + '\'

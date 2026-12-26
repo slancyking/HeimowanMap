@@ -33,11 +33,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Verify
+      - name: Format
         shell: pwsh
         run: |
           cargo fmt --all -- --check
+      - name: Clippy
+        shell: pwsh
+        run: |
           cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Test
+        shell: pwsh
+        run: |
           cargo test --workspace --all-features
       - name: Build per-client release packages
         shell: pwsh

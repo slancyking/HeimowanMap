@@ -10,4 +10,3 @@ cg-guide = { path = "../../crates/cg-guide", default-features = false, features 
 cg-route = { path = "../../crates/cg-route", default-features = false, features = ["bundled-bluecg-static-data"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-

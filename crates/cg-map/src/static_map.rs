@@ -253,7 +253,7 @@ pub fn decode_grid_layer(
             });
         }
         let mut values = Vec::new();
-        for pair in raw.chunks_exact(4) {
+        for pair in raw.as_chunks::<4>().0 {
             let count = usize::from(u16::from_le_bytes([pair[0], pair[1]]));
             let value = u16::from_le_bytes([pair[2], pair[3]]);
             let next_len = values
@@ -291,8 +291,10 @@ pub fn decode_grid_layer(
         });
     }
     Ok(raw
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .collect())
 }
 
@@ -325,7 +327,7 @@ fn decode_base64(encoded: &str, layer: &'static str) -> Result<Vec<u8>, StaticMa
         });
     }
     let mut decoded = Vec::with_capacity(bytes.len() / 4 * 3);
-    for (chunk_index, chunk) in bytes.chunks_exact(4).enumerate() {
+    for (chunk_index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let last = chunk_index + 1 == bytes.len() / 4;
         let a = base64_value(chunk[0]).ok_or_else(|| base64_error(layer))?;
         let b = base64_value(chunk[1]).ok_or_else(|| base64_error(layer))?;

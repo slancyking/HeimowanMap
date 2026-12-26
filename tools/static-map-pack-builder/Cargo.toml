@@ -9,4 +9,3 @@ cg-core = { path = "../../crates/cg-core" }
 cg-map = { path = "../../crates/cg-map", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
-
