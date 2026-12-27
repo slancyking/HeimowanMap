@@ -105,8 +105,12 @@ impl Theme {
         visuals.selection.stroke.color = self.accent;
         visuals.widgets.noninteractive.bg_stroke.color = self.muted.gamma_multiply(0.35);
         visuals.widgets.inactive.bg_fill = self.surface;
+        // Checkboxes can sit on the same surface as their fill, even without a label.
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, self.muted.gamma_multiply(0.8));
         visuals.widgets.hovered.bg_fill = self.accent.gamma_multiply(0.18);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, self.accent);
         visuals.widgets.active.bg_fill = self.accent.gamma_multiply(0.28);
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, self.accent);
         visuals.window_corner_radius = egui::CornerRadius::same(12);
         ctx.set_theme(if self.dark {
             egui::ThemePreference::Dark
