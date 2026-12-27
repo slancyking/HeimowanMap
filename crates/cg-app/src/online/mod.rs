@@ -5,9 +5,9 @@ mod channel;
 mod tests;
 mod transport;
 
-use crate::maze::{candidate_key, MazeSample};
+use crate::maze::{candidate_key, exit_kind, MazeSample};
 use cg_core::{Cell, ClientKind};
-use cg_map::{MapPixels, MarkerKind};
+use cg_map::MapPixels;
 use cg_ui::{
     theme::Theme,
     view_model::{ShareConfig, ShareMode, ShareView, StairPoint},
@@ -54,11 +54,11 @@ fn valid_grid(native: &MazeSample, remote: &MazeSample) -> bool {
         && remote
             .cells
             .bytes()
-            .all(|c| matches!(c, b'?' | b'.' | b'#' | b'U' | b'D'))
+            .all(|c| matches!(c, b'?' | b'.' | b'#') || exit_kind(c).is_some())
         && remote
             .cells
             .bytes()
-            .filter(|b| matches!(b, b'U' | b'D'))
+            .filter(|&b| exit_kind(b).is_some())
             .take(257)
             .count()
             <= 256
@@ -124,17 +124,10 @@ impl Layer {
                 theme.shared_road()
             };
             pixels.rgba[4 * i..4 * i + 4].copy_from_slice(&color.to_array());
-            if matches!(c, b'U' | b'D') {
+            if let Some(kind) = exit_kind(c) {
                 let cell = Cell::new((i % base.width) as i32, (i / base.width) as i32);
                 shared_stairs.insert(cell);
-                stairs.push(StairPoint {
-                    cell,
-                    kind: if c == b'U' {
-                        MarkerKind::StairUp
-                    } else {
-                        MarkerKind::StairDown
-                    },
-                });
+                stairs.push(StairPoint { cell, kind });
             }
         }
         Some(Self {

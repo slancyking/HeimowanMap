@@ -17,6 +17,15 @@ pub(crate) struct MazeSample {
     pub explored: Vec<bool>,
 }
 
+pub(crate) fn exit_kind(tile: u8) -> Option<MarkerKind> {
+    match tile {
+        b'U' => Some(MarkerKind::StairUp),
+        b'D' => Some(MarkerKind::StairDown),
+        b'J' => Some(MarkerKind::StairJump),
+        _ => None,
+    }
+}
+
 // A nested runtime path is only a candidate. It may also be a permanent special map.
 pub(crate) fn candidate_key(path: &str) -> Option<String> {
     let path = path.replace('\\', "/").to_ascii_lowercase();
@@ -68,10 +77,11 @@ impl MazeSample {
             cells[index] = match kind {
                 MarkerKind::StairUp => b'U',
                 MarkerKind::StairDown => b'D',
+                MarkerKind::StairJump => b'J',
                 _ => b'?',
             };
         }
-        if !matches!(cells[player_index], b'.' | b'U' | b'D') {
+        if cells[player_index] != b'.' && exit_kind(cells[player_index]).is_none() {
             return None;
         }
         Some(Self {
@@ -152,28 +162,28 @@ mod tests {
     }
 
     #[test]
-    fn maze_sample_excludes_unknown_teleports_and_untyped_stairs() {
+    fn maze_sample_includes_known_jumps_but_excludes_unknown_exits_and_teleports() {
         let map = MapData {
-            width: 7,
+            width: 8,
             height: 1,
-            ground: vec![1, 100, 1, 1, 1, 1, 1],
-            objects: vec![0, 0, 12002, 0, 12345, 0, 0],
-            flags: vec![0xc000, 0xc000, 0xc003, 0xc003, 0xc003, 0xc00a, 0],
+            ground: vec![1, 100, 1, 1, 1, 1, 1, 1],
+            objects: vec![0, 0, 12002, 0, 14676, 12345, 0, 0],
+            flags: vec![0xc000, 0xc000, 0xc003, 0xc003, 0xc003, 0xc003, 0xc00a, 0],
         };
         let sample = MazeSample::capture(
             ClientKind::BlueCg,
             "map/1/2/42.dat",
             &map,
-            Cell::new(0, 0),
+            Cell::new(3, 0),
             Some(CollisionMode::GraphicInfo),
             Some(&GraphicCatalog::new()),
         )
         .unwrap();
-        assert_eq!(sample.cells, ".#D????");
+        assert_eq!(sample.cells, ".#DJJ???");
         assert_eq!(
             serde_json::to_value(sample).unwrap(),
             serde_json::json!({
-                "profile":"bluecg","map":"1/2/42","mode":"graphic_info","width":7,"height":1,"cells":".#D????"
+                "profile":"bluecg","map":"1/2/42","mode":"graphic_info","width":8,"height":1,"cells":".#DJJ???"
             })
         );
     }

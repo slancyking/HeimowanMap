@@ -1140,7 +1140,7 @@ impl MapperUi {
                 if view.sharing.enabled {
                     legend_row(ui, &self.t("共享道路"), theme.shared_road());
                     legend_row(ui, &self.t("共享墙体"), theme.shared_wall());
-                    legend_row(ui, &self.t("共享楼梯"), theme.shared_stair());
+                    legend_row(ui, &self.t("共享出口"), theme.shared_stair());
                 }
                 legend_row(ui, &self.t("楼梯 / 出口"), theme.selection);
                 legend_row(ui, &self.t("传送点"), theme.teleport);
@@ -1859,7 +1859,7 @@ impl MapperUi {
                                 entries.extend([
                                     (self.t("共享道路"), theme.shared_road()),
                                     (self.t("共享墙体"), theme.shared_wall()),
-                                    (self.t("共享楼梯"), theme.shared_stair()),
+                                    (self.t("共享出口"), theme.shared_stair()),
                                 ]);
                             }
                             ui.columns(3, |columns| {
@@ -3108,7 +3108,9 @@ impl MapperUi {
         ));
         ui.label(self.t("许可证：MIT"));
         ui.label(
-            self.t("默认关闭联机探索。开启后仅共享迷宫地形、楼梯及匹配所需信息，不包含遥测。"),
+            self.t(
+                "默认关闭联机探索。开启后仅共享迷宫地形、楼梯、跳转点及匹配所需信息，不包含遥测。",
+            ),
         );
         ui.label(self.t("只读声明：不写进程内存、不注入 DLL、不创建远程线程、不自动操作。"));
         ui.separator();
@@ -3747,7 +3749,7 @@ fn marker_name(kind: MarkerKind) -> &'static str {
     match kind {
         MarkerKind::StairUp => "↑ 上楼",
         MarkerKind::StairDown => "↓ 下楼",
-        MarkerKind::StairJump => "⇄ 可移动",
+        MarkerKind::StairJump => "⇄ 跳转点",
         MarkerKind::StairUnknown => "◆ 楼梯",
         MarkerKind::CaveEntrance => "◆ 洞口",
         MarkerKind::TeleportStone => "◆ 传送石",
@@ -4463,6 +4465,11 @@ mod tests {
         view.sharing.connected = true;
         Arc::make_mut(&mut view.sharing.stairs).insert(point.cell);
         assert_eq!(stair_label(&view, &point), format!("{local} · 共享"));
+        let jump = StairPoint {
+            cell: point.cell,
+            kind: MarkerKind::StairJump,
+        };
+        assert_eq!(stair_label(&view, &jump), "⇄ 跳转点 · 共享");
         assert!(rendered_text(&view).iter().any(|s| s == "已联机"));
         let mut mapper = MapperUi {
             modal: Some(Modal::Settings),

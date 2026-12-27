@@ -13,9 +13,21 @@ use tokio::{
 };
 use tokio_tungstenite::{
     connect_async_with_config,
-    tungstenite::{protocol::WebSocketConfig, Message},
+    tungstenite::{client::IntoClientRequest, protocol::WebSocketConfig, Message},
 };
 use uuid::Uuid;
+
+const JUMP_HEADER: &str = "x-heimowan-jumps";
+
+fn wire_sample(samples: &mut watch::Receiver<Arc<MazeSample>>, jumps: bool) -> Arc<MazeSample> {
+    let mut sample = Arc::clone(&samples.borrow_and_update());
+    if !jumps && sample.cells.contains('J') {
+        // Mask only the outbound copy. Local evidence and the map stay intact.
+        let cells = sample.cells.replace('J', "?");
+        Arc::make_mut(&mut sample).cells = cells;
+    }
+    sample
+}
 
 #[derive(Default, Clone)]
 pub(super) struct Report {
@@ -173,15 +185,25 @@ async fn connect(
     let limits = WebSocketConfig::default()
         .max_frame_size(Some(280_000))
         .max_message_size(Some(280_000));
-    let Ok(Ok((mut socket, _))) = timeout(
+    let Ok(mut request) = config.endpoint.as_str().into_client_request() else {
+        return Failure::Reject("请检查联机服务地址");
+    };
+    request
+        .headers_mut()
+        .insert(JUMP_HEADER, "1".parse().unwrap());
+    let Ok(Ok((mut socket, response))) = timeout(
         Duration::from_secs(8),
-        connect_async_with_config(config.endpoint.as_str(), Some(limits), false),
+        connect_async_with_config(request, Some(limits), false),
     )
     .await
     else {
         return Failure::Retry;
     };
-    let mut native = Arc::clone(&samples.borrow_and_update());
+    let jumps = response
+        .headers()
+        .get(JUMP_HEADER)
+        .is_some_and(|v| v == "1");
+    let mut native = wire_sample(samples, jumps);
     let mut instance = None;
     let mut revision = 0;
     let mut seq = 0u64;
@@ -209,7 +231,7 @@ async fn connect(
                 if changed.is_err() {
                     return Failure::Retry;
                 }
-                native = Arc::clone(&samples.borrow_and_update());
+                native = wire_sample(samples, jumps);
                 seq += 1;
                 let update = json!({"seq": seq, "instance": instance, "sample": &*native});
                 outgoing = Some(Message::text(update.to_string()));
@@ -249,6 +271,9 @@ async fn connect(
                 instance = Some(id);
                 revision = rev;
                 report.status = format!("已同步 · 第 {generation} 版");
+                if !jumps {
+                    report.status.push_str(" · 服务端未启用跳转点同步");
+                }
                 report.grid = Some(Arc::new(sample));
                 room
             }

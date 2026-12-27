@@ -1,4 +1,5 @@
 use super::*;
+use cg_map::MarkerKind;
 
 #[test]
 fn sharing_requires_consent_and_a_valid_endpoint_and_channel() {
@@ -215,6 +216,31 @@ fn only_unexplored_cells_are_tinted_and_local_evidence_is_unchanged() {
     let wire = serde_json::to_value(local).unwrap();
     assert!(wire.get("explored").is_none());
     assert_eq!(wire["cells"], ".?????");
+}
+
+#[test]
+fn shared_jump_is_undirected_and_yields_to_local_exploration() {
+    let mut local = sample();
+    let mut remote = sample();
+    remote.cells = ".???J?".into();
+    let pixels = MapPixels {
+        width: 3,
+        height: 2,
+        rgba: vec![7; 24],
+    };
+    let pos = Cell::new(1, 1);
+    let shared = Layer::build(&local, &remote, &pixels, false, 1).unwrap();
+    assert_eq!(shared.stairs.len(), 1);
+    assert_eq!(shared.stairs[0].kind, MarkerKind::StairJump);
+    assert_eq!(shared.stairs[0].cell, pos);
+    assert!(shared.shared_stairs.contains(&pos));
+    local.cells = remote.cells.clone();
+    local.explored[4] = true;
+    let own = Layer::build(&local, &remote, &pixels, false, 2).unwrap();
+    assert!(own.stairs.is_empty());
+    assert_eq!(*own.pixels, pixels);
+    remote.cells = ".???U?".into();
+    assert!(Layer::build(&local, &remote, &pixels, false, 3).is_none());
 }
 
 #[test]

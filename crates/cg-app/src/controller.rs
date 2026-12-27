@@ -4759,7 +4759,7 @@ mod tests {
         fn write_grid(dir: &TempDir, rows: &[usize], refreshed: bool) {
             let layout = [
                 "##..#...", ".##.#..#", "..#.##..", "..U...#.", "#.....#.", "#..#..#.", "##.##...",
-                "...#..D.", "..#.....", "......##",
+                ".J.#..D.", "..#.....", "......##",
             ];
             let mut flags = [0; 80];
             let mut objects = [0; 80];
@@ -4772,6 +4772,7 @@ mod tests {
                         objects[i] = if c == b'U' { 12000 } else { 12002 };
                         0xc003
                     }
+                    b'J' => 0xc003,
                     _ if (c == b'#') != refreshed => 0xc100,
                     _ => 0xc000,
                 };
@@ -4827,6 +4828,7 @@ mod tests {
                 c
             };
             let down = Cell::new(6, 7);
+            let jump = Cell::new(1, 7);
             for private in [false, true] {
                 let (first, second) = (TempDir::new().unwrap(), TempDir::new().unwrap());
                 write_grid(&first, &[0, 1, 2, 3, 4, 5, 7], false);
@@ -4857,6 +4859,11 @@ mod tests {
                 let from_b = wait(&mut a, |v| v.sharing.status.contains("共享 8 格"));
                 let theme = cg_ui::theme::Theme::for_dark_mode(b.settings.dark_mode);
                 let scene = from_a.scene.unwrap();
+                assert!(from_a.sharing.stairs.contains(&jump));
+                assert!(scene
+                    .stairs
+                    .iter()
+                    .any(|s| s.cell == jump && s.kind == cg_map::MarkerKind::StairJump));
                 assert!(scene
                     .stairs
                     .iter()
@@ -4874,7 +4881,9 @@ mod tests {
                     .iter()
                     .any(|s| s.cell == down));
                 assert!(!from_a.sharing.stairs.contains(&Cell::new(2, 3)));
-                eprintln!("{client:?} private={private}: both directions and shared stair OK");
+                eprintln!(
+                    "{client:?} private={private}: both directions, shared stair and jump OK"
+                );
                 if !private {
                     // Keep the same map file and position while changing only the channel.
                     for (realm, number, shared) in [
@@ -4895,6 +4904,7 @@ mod tests {
                         assert!(!b.view_model().sharing.connected);
                         let view = wait(&mut b, |v| v.sharing.connected);
                         assert_eq!(view.sharing.stairs.contains(&down), shared);
+                        assert_eq!(view.sharing.stairs.contains(&jump), shared);
                     }
                     eprintln!("realm and line switches isolate shared tiles and stairs");
                 }
@@ -4904,6 +4914,16 @@ mod tests {
                     v.sharing.connected && !v.sharing.stairs.contains(&down)
                 });
                 let scene = local.scene.unwrap();
+                assert!(!local.sharing.stairs.contains(&jump));
+                assert_eq!(
+                    scene
+                        .stairs
+                        .iter()
+                        .filter(|s| s.cell == jump)
+                        .map(|s| s.kind)
+                        .collect::<Vec<_>>(),
+                    [cg_map::MarkerKind::StairJump]
+                );
                 assert_eq!(scene.stairs.iter().filter(|s| s.cell == down).count(), 1);
                 assert_eq!(
                     scene.pixels.pixel(6, 7),
@@ -4922,7 +4942,13 @@ mod tests {
                     wait(&mut a, |v| v.sharing.status.contains("复核"));
                     std::thread::sleep(Duration::from_millis(810));
                     a.refresh_live_map(MAP, client, true);
-                    wait(&mut a, |v| v.sharing.status.contains("第 2 版"));
+                    let refreshed = wait(&mut a, |v| v.sharing.status.contains("第 2 版"));
+                    assert!(!refreshed
+                        .scene
+                        .unwrap()
+                        .stairs
+                        .iter()
+                        .any(|s| s.cell == jump));
                     wait(&mut b, |v| {
                         !v.sharing.connected && v.sharing.status.contains("刷新")
                     });

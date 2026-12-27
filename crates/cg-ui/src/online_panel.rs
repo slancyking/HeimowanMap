@@ -36,7 +36,7 @@ impl OnlinePanel {
                 ("本机道路", theme.walkable),
                 ("共享道路", theme.shared_road()),
                 ("共享墙体", theme.shared_wall()),
-                ("共享楼梯", theme.shared_stair()),
+                ("共享出口", theme.shared_stair()),
             ] {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
                 ui.painter().rect_filled(r, 2.0, color);
@@ -98,7 +98,7 @@ impl OnlinePanel {
             });
         }
         ui.small(t(
-            "开启后向所填服务发送区服、线路、地图标识、已探索地形和楼梯。仅本次运行有效。",
+            "开启后向所填服务发送区服、线路、地图标识、已探索地形、楼梯和跳转点。仅本次运行有效。",
         ));
         ui.small(t(match draft.mode {
             ShareMode::Public => "公共频道会与同区服、同线路且迷宫匹配的玩家共享。",
