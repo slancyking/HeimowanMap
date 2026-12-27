@@ -1,10 +1,11 @@
 [workspace]
 resolver = "2"
+# Keep the paused adapter source out of workspace and --all-features builds.
+exclude = ["crates/cg-adapter-mainland-classic"]
 members = [
     "crates/cg-core",
     "crates/cg-adapter-api",
     "crates/cg-adapter-bluecg",
-    "crates/cg-adapter-mainland-classic",
     "crates/cg-update-protocol",
     "crates/cg-map",
     "crates/cg-route",
@@ -22,7 +23,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.27"
+version = "0.2.28"
 edition = "2021"
 license = "MIT"
 

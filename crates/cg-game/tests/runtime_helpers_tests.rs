@@ -17,7 +17,8 @@ fn compiled_profile_contains_only_selected_adapters() {
         client_is_compiled(ClientKind::MainlandClassic3000),
         cfg!(feature = "client-classic-3000")
     );
-    assert!(!available_clients().is_empty());
+    assert_eq!(available_clients(), &[ClientKind::BlueCg]);
+    assert!(cg_game::client::adapter_for_client(ClientKind::MainlandClassic3000).is_none());
     let ids = available_clients()
         .iter()
         .map(|client| client.id())

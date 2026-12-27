@@ -19,17 +19,18 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - name: Verify release tag matches Cargo version
-        if: github.ref_type == 'tag'
+      - name: Read Cargo version and verify release tag
+        id: version
         shell: pwsh
         run: |
           $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           $package = $metadata.packages | Where-Object { $_.name -eq 'cg-app' }
           if (-not $package) { throw "Unable to find the cg-app package version." }
-          $tagVersion = "${{ github.ref_name }}".TrimStart('v')
-          if ($tagVersion -ne $package.version) {
+          $tagVersion = $env:GITHUB_REF_NAME.TrimStart('v')
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $tagVersion -ne $package.version) {
             throw "Release tag v$tagVersion does not match Cargo package version $($package.version). Bump the workspace version before tagging."
           }
+          "version=$($package.version)" >> $env:GITHUB_OUTPUT
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -40,80 +41,78 @@ jobs:
       - name: Clippy
         shell: pwsh
         run: |
-          cargo clippy --workspace --all-targets --all-features -- -D warnings
+          cargo clippy --workspace --locked --all-targets -- -D warnings
       - name: Test
         shell: pwsh
         run: |
-          cargo test --workspace --all-features
-      - name: Build per-client release packages
+          cargo test --workspace --locked
+      - name: Build and sign BlueCG release packages
+        id: package
         shell: pwsh
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
-          $version = "${{ github.ref_type == 'tag' && github.ref_name || 'edge' }}".TrimStart('v')
-          $releaseTag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v$version" }
+          $version = "${{ steps.version.outputs.version }}"
+          $releaseTag = "v$version"
           $revision = [uint64]$env:GITHUB_RUN_NUMBER
           if ([string]::IsNullOrWhiteSpace($env:UPDATE_SIGNING_KEY)) {
             throw "UPDATE_SIGNING_KEY secret is required to sign release manifests."
           }
           $env:HEIMOWAN_UPDATE_SIGNING_KEY = $env:UPDATE_SIGNING_KEY.Trim()
           $env:HEIMOWAN_GATHERING_REVISION = [string]$revision
-          & ./packaging/build-content-packs.ps1 -Revision $revision
+          & ./packaging/build-content-packs.ps1 -Revision $revision -ClientProfile bluecg
           if (-not $?) { throw "build-content-packs.ps1 failed" }
-          foreach ($profile in @("bluecg", "mainland-classic-3000")) {
-            & ./packaging/release.ps1 -Version $version -ClientProfile $profile -SkipChecks
-            if (-not $?) { throw "release.ps1 failed for $profile" }
-          }
+          & ./packaging/release.ps1 -Version $version -ClientProfile bluecg -SkipChecks
+          if (-not $?) { throw "release.ps1 failed for BlueCG" }
           $asset = "heimowan-map-$version-win-x64.zip"
           $hash = (Get-FileHash "dist/$asset" -Algorithm SHA256).Hash.ToLowerInvariant()
-          $url = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/$asset"
+          $url = "https://github.com/${{ github.repository }}/releases/download/$releaseTag/$asset"
           $manifest = @{
             version = $version
-            tag = "${{ github.ref_name }}"
+            tag = $releaseTag
             published_at = (Get-Date).ToUniversalTime().ToString('o')
             notes = "See the GitHub Release page for changes."
             asset = @{ name = $asset; url = $url; sha256 = $hash; size = (Get-Item "dist/$asset").Length }
           }
           $manifest | ConvertTo-Json -Depth 5 | Set-Content dist/latest.json -Encoding utf8
           $publishedAt = (Get-Date).ToUniversalTime().ToString('o')
-          foreach ($profile in @("bluecg", "mainland-classic-3000")) {
-            $contentAsset = "heimowan-content-$profile-gathering-r$revision.zip"
-            & cargo run --release --locked --package update-signer -- sign-content `
-              --profile $profile `
-              --pack gathering `
-              --version $version `
-              --tag $releaseTag `
-              --revision $revision `
-              --min-app $version `
-              --asset (Join-Path dist $contentAsset) `
-              --out (Join-Path dist "update-$profile-gathering.json") `
-              --published-at $publishedAt `
-              --notes "采集资料内容包。"
-            if ($LASTEXITCODE -ne 0) { throw "Failed to sign gathering pack for $profile." }
-          }
-          foreach ($entry in @(
-            @{ Profile = "bluecg"; Manifest = "update-bluecg.json"; Asset = $asset },
-            @{ Profile = "mainland-classic-3000"; Manifest = "update-mainland-classic-3000.json"; Asset = "heimowan-map-$version-mainland-classic-win-x64.zip" }
-          )) {
-            & cargo run --release --locked --package update-signer -- sign `
-              --profile $entry.Profile `
-              --version $version `
-              --asset (Join-Path dist $entry.Asset) `
-              --out (Join-Path dist $entry.Manifest) `
-              --published-at $publishedAt `
-              --notes "更新说明见 Release 页面与 CHANGELOG.md。"
-            if ($LASTEXITCODE -ne 0) { throw "Failed to sign $($entry.Profile) manifest." }
-          }
+          $contentAsset = "heimowan-content-bluecg-gathering-r$revision.zip"
+          & cargo run --release --locked --package update-signer -- sign-content `
+            --profile bluecg `
+            --pack gathering `
+            --version $version `
+            --tag $releaseTag `
+            --revision $revision `
+            --min-app $version `
+            --asset (Join-Path dist $contentAsset) `
+            --out (Join-Path dist "update-bluecg-gathering.json") `
+            --published-at $publishedAt `
+            --notes "采集资料内容包。"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to sign BlueCG gathering pack." }
+          & cargo run --release --locked --package update-signer -- sign `
+            --profile bluecg `
+            --version $version `
+            --asset (Join-Path dist $asset) `
+            --out (Join-Path dist "update-bluecg.json") `
+            --published-at $publishedAt `
+            --notes "更新说明见 Release 页面与 CHANGELOG.md。"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to sign BlueCG manifest." }
+          "app_asset=$asset" >> $env:GITHUB_OUTPUT
+          "content_asset=$contentAsset" >> $env:GITHUB_OUTPUT
       - name: Publish GitHub Release
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
-            dist/*.zip
-            dist/*.sha256
+            dist/${{ steps.package.outputs.app_asset }}
+            dist/${{ steps.package.outputs.app_asset }}.sha256
+            dist/${{ steps.package.outputs.content_asset }}
+            dist/${{ steps.package.outputs.content_asset }}.sha256
             dist/latest.json
-            dist/update-*.json
+            dist/update-bluecg.json
+            dist/update-bluecg-gathering.json
       - name: Sync main and release tag to Gitee
         if: github.ref_type == 'tag'
         shell: pwsh

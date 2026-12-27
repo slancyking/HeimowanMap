@@ -1,8 +1,8 @@
 //! The UI holds the only result receiver. Dropping it cancels DNS, connects,
 //! reads, writes and backoff without waiting for the network on the UI thread.
+use super::SyncEndpoint;
 use super::{diagnostics, Channel, Composition};
 use crate::maze::MazeSample;
-use cg_ui::view_model::ShareConfig;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
@@ -12,65 +12,22 @@ use tokio::{
     time::{sleep, timeout, Instant},
 };
 use tokio_tungstenite::{
-    connect_async_tls_with_config,
+    connect_async_with_config,
     tungstenite::{client::IntoClientRequest, protocol::WebSocketConfig, Message},
-    Connector,
 };
 use uuid::Uuid;
 
 mod delta;
 mod packed;
 
+// Discard the remote overlay after two missed heartbeats, including when a
+// network path silently stops forwarding packets without closing TCP.
+const PING_INTERVAL: Duration = Duration::from_secs(12);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const CREDIT_HEADER: &str = "x-heimowan-contributions";
 const JUMP_HEADER: &str = "x-heimowan-jumps";
 const DELTA_HEADER: &str = "x-heimowan-deltas";
 const PACKED_HEADER: &str = "x-heimowan-packed";
-
-// Only the private test build reads an application-local client identity.
-// A different endpoint must never receive this identity or trust its CA.
-#[cfg(feature = "private-sync")]
-fn private_connector(
-    endpoint: &str,
-    dir: &std::path::Path,
-) -> Result<Option<Connector>, Box<dyn std::error::Error>> {
-    use rustls::{
-        pki_types::{CertificateDer, PrivatePkcs8KeyDer},
-        ClientConfig, RootCertStore,
-    };
-    use std::fs;
-    if !endpoint.starts_with("wss://") || !dir.try_exists()? {
-        return Ok(None);
-    }
-    let expected = fs::read_to_string(dir.join("endpoint.txt"))?;
-    if endpoint != expected.trim() {
-        return Ok(None);
-    }
-    let mut roots = RootCertStore::empty();
-    roots.add(CertificateDer::from(fs::read(dir.join("ca.der"))?))?;
-    let cert = CertificateDer::from(fs::read(dir.join("client.der"))?);
-    let key = PrivatePkcs8KeyDer::from(fs::read(dir.join("client.key"))?);
-    #[allow(
-        deprecated,
-        reason = "Only the temporary private-sync build uses ring; official builds use Windows TLS"
-    )]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_client_auth_cert(vec![cert], key.into())?;
-    Ok(Some(Connector::Rustls(Arc::new(config))))
-}
-
-fn connector_for(_endpoint: &str) -> Result<Option<Connector>, Failure> {
-    #[cfg(feature = "private-sync")]
-    {
-        let path = std::env::current_exe().map_err(|_| Failure::Reject("无法定位测试证书"))?;
-        private_connector(_endpoint, &path.with_file_name("maze-test"))
-            .map_err(|_| Failure::Reject("请检查助手目录中的 maze-test 测试证书"))
-    }
-    #[cfg(not(feature = "private-sync"))]
-    Ok(None)
-}
 
 #[derive(Clone)]
 struct Reading {
@@ -134,7 +91,7 @@ impl Worker {
     }
 
     pub fn start(
-        config: ShareConfig,
+        endpoint: SyncEndpoint,
         channel: Channel,
         character: String,
         initial: Arc<MazeSample>,
@@ -166,7 +123,7 @@ impl Worker {
                 runtime.block_on(async {
                     tokio::select! {
                         _ = reports.closed() => {}
-                        _ = run(&config, &scope, &character,samples, &reports) => {}
+                        _ = run(endpoint, &scope, &character,samples, &reports) => {}
                         _ = compose(requests) => {}
                     }
                 });
@@ -210,20 +167,25 @@ enum Failure {
 }
 
 async fn run(
-    config: &ShareConfig,
+    endpoint: SyncEndpoint,
     channel: &Channel,
     character: &str,
     mut samples: watch::Receiver<Reading>,
     reports: &watch::Sender<Report>,
 ) {
+    let url = endpoint.url();
     let mut delay = 1;
     let mut last_resync: Option<Instant> = None;
     loop {
-        sync_log!("connect tls={}", config.endpoint.starts_with("wss://"));
-        let failure = connect(config, channel, character, &mut samples, reports).await;
+        sync_log!("connect tls={}", url.starts_with("wss://"));
+        let failure = connect(&url, channel, character, &mut samples, reports).await;
+        if matches!(failure, Failure::Retry) && reports.borrow().grid.is_some() {
+            // A previous outage shouldn't delay recovery from a new disconnect.
+            delay = 1;
+        }
         let status = match failure {
             Failure::Reject(message) => message,
-            Failure::Retry => "连接中断，正在重试",
+            Failure::Retry => "联机暂不可用，后台自动重试",
             Failure::Resync => "地图版本不一致，正在重新同步",
         };
         reports.send_replace(Report {
@@ -286,7 +248,7 @@ impl Drop for Connection {
 }
 
 async fn connect(
-    config: &ShareConfig,
+    url: &str,
     channel: &Channel,
     character: &str,
     samples: &mut watch::Receiver<Reading>,
@@ -295,21 +257,17 @@ async fn connect(
     let limits = WebSocketConfig::default()
         .max_frame_size(Some(280_000))
         .max_message_size(Some(280_000));
-    let Ok(mut request) = config.endpoint.as_str().into_client_request() else {
-        return Failure::Reject("请检查联机服务地址");
+    let Ok(mut request) = url.into_client_request() else {
+        return Failure::Reject("联机初始化失败");
     };
     for header in [JUMP_HEADER, CREDIT_HEADER, DELTA_HEADER, PACKED_HEADER] {
         request.headers_mut().insert(header, "1".parse().unwrap());
     }
-    let connector = match connector_for(&config.endpoint) {
-        Ok(value) => value,
-        Err(error) => return error,
-    };
     let started = Instant::now();
-    sync_log!("handshake identity={}", connector.is_some());
+    sync_log!("handshake");
     let (mut socket, response) = match timeout(
         Duration::from_secs(8),
-        connect_async_tls_with_config(request, Some(limits), false, connector),
+        connect_async_with_config(request, Some(limits), false),
     )
     .await
     {
@@ -368,7 +326,7 @@ async fn connect(
     let mut seq = 0u64;
     let mut additions = 0;
     let mut outgoing = Some(Message::text(hello(channel, name, &native)));
-    let mut ping = Instant::now() + Duration::from_secs(25);
+    let mut ping = Instant::now() + PING_INTERVAL;
     let mut deadline = Instant::now() + Duration::from_secs(10);
     let mut ready = false;
     loop {
@@ -407,7 +365,7 @@ async fn connect(
         let packet = tokio::select! {
             _ = tokio::time::sleep_until(deadline) => {sync_log!("receive_timeout cid={cid} ready={ready}");return Failure::Retry;},
             _ = tokio::time::sleep_until(ping) => {
-                ping = Instant::now() + Duration::from_secs(25);
+                ping = Instant::now() + PING_INTERVAL;
                 outgoing = Some(Message::Ping(Default::default()));
                 continue;
             }
@@ -482,7 +440,7 @@ async fn connect(
                     connection.skipped,
                     connection.packed
                 );
-                deadline = Instant::now() + Duration::from_secs(60);
+                deadline = Instant::now() + IDLE_TIMEOUT;
                 continue;
             }
             Some(Err(e)) => {
@@ -506,7 +464,7 @@ async fn connect(
         };
         connection.received += bytes as u64;
         ready = true;
-        deadline = Instant::now() + Duration::from_secs(60);
+        deadline = Instant::now() + IDLE_TIMEOUT;
         let invitation = match reply {
             Reply::Snapshot {
                 code: room,
@@ -638,24 +596,5 @@ async fn connect(
         }
         connection.packed += u64::from(binary);
         reports.send_replace(report.clone());
-    }
-}
-
-#[cfg(all(test, feature = "private-sync"))]
-mod tests {
-    use super::private_connector;
-    #[test]
-    fn private_credentials_only_apply_to_the_exact_tls_endpoint() {
-        let dir = tempfile::tempdir().unwrap();
-        let url = "wss://example.org:60001/v1/maze/sync";
-        std::fs::write(dir.path().join("endpoint.txt"), url).unwrap();
-        for other in [
-            "ws://127.0.0.1:60001/v1/maze/sync",
-            "wss://example.org/v1/maze/sync",
-            "wss://other.org:60001/v1/maze/sync",
-        ] {
-            assert!(private_connector(other, dir.path()).unwrap().is_none());
-        }
-        assert!(private_connector(url, dir.path()).is_err());
     }
 }

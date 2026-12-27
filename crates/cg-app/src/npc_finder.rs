@@ -3,6 +3,9 @@ use cg_core::chinese::{normalize_npc_name, NpcNameQuery};
 use cg_core::Cell;
 use std::collections::HashSet;
 
+// Only fresh NPC lists count. A transient loss of sight must not alert again.
+const MISSES_BEFORE_RETRY: u8 = 3;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoundNpc {
     search: Search,
@@ -14,6 +17,7 @@ pub struct FoundNpc {
     pub cell: Cell,
     pub matching_count: usize,
     pub in_sight: bool,
+    missed_reads: u8,
 }
 
 impl FoundNpc {
@@ -28,6 +32,7 @@ impl FoundNpc {
             cell: Cell::new(npc.east, npc.south),
             matching_count: matches.len(),
             in_sight: true,
+            missed_reads: 0,
         };
         found.retain_same_name(&mut matches);
         found.remember_neighbors(&matches);
@@ -42,6 +47,7 @@ impl FoundNpc {
             map_key: path.to_owned(),
             target_name: npc.name.clone(),
             query: NpcNameQuery::new(&npc.name, true)?,
+            continuous: false,
         };
         let matches = search.matches(npcs);
         Some(Self::new(search, npc, matches))
@@ -54,7 +60,7 @@ impl FoundNpc {
     // Never adopt a known neighbour when the original unit disappears.
     fn remember_neighbors(&mut self, matches: &[&Npc]) {
         if self.unit_id != 0 {
-            if self.in_sight {
+            if self.in_sight && !self.search.continuous {
                 self.other_unit_ids.extend(
                     matches
                         .iter()
@@ -102,9 +108,9 @@ impl FoundNpc {
             })
             .min_by_key(|npc| distance_key(npc, Some(self.cell)))
             .or_else(|| {
-                // A respawn may replace the unit ID. Rebind only when there is
-                // one plausible replacement of the same full name and model.
-                if self.unit_id == 0 {
+                // Ordinary tracking accepts a unique replacement. Continuous
+                // searches must first confirm that the original ID disappeared.
+                if self.unit_id == 0 || self.search.continuous {
                     return None;
                 }
                 let mut replacements = matches.iter().copied().filter(|npc| {
@@ -115,6 +121,7 @@ impl FoundNpc {
             });
         self.in_sight = selected.is_some();
         if let Some(npc) = selected {
+            self.missed_reads = 0;
             if npc.unit_id != 0 && npc.unit_id != self.unit_id {
                 log::info!(target: "heimowan_map::runtime",
                     "[NPC 寻找] 重新识别目标：单位 ID {} → {}，坐标=({}, {})",
@@ -124,6 +131,8 @@ impl FoundNpc {
             self.model_id = npc.model_id;
             self.cell = Cell::new(npc.east, npc.south);
             self.name.clone_from(&npc.name);
+        } else if self.search.continuous {
+            self.missed_reads = self.missed_reads.saturating_add(1);
         }
         self.remember_neighbors(&matches);
     }
@@ -134,6 +143,7 @@ struct Search {
     map_key: String,
     target_name: String,
     query: NpcNameQuery,
+    continuous: bool,
 }
 
 impl Search {
@@ -154,7 +164,7 @@ pub struct NpcFinder {
 }
 
 impl NpcFinder {
-    pub fn start(&mut self, name: &str, map_key: &str, exact: bool) -> bool {
+    pub fn start(&mut self, name: &str, map_key: &str, exact: bool, continuous: bool) -> bool {
         let Some(query) = NpcNameQuery::new(name, exact) else {
             return false;
         };
@@ -169,12 +179,24 @@ impl NpcFinder {
             map_key: map_key.to_owned(),
             target_name: name.trim().to_owned(),
             query,
+            continuous,
         });
         true
     }
 
     /// Only a new discovery can take over navigation and trigger a notification.
     pub fn observe(&mut self, npcs: &[Npc], player: Option<Cell>) -> bool {
+        if let Some(found) = &mut self.tracked {
+            found.refresh(npcs);
+            // A pending user query always wins over a previous moving route.
+            if self.search.is_none() && found.missed_reads >= MISSES_BEFORE_RETRY {
+                log::info!(target: "heimowan_map::runtime",
+                    "[NPC 寻找] 连续 {} 次未见原目标，按原条件重新寻找", found.missed_reads);
+                self.alert_open = false;
+                self.search = self.tracked.take().map(|npc| npc.search);
+            }
+        }
+        // Search this same list so a nearby replacement can be selected now.
         if let Some(search) = self.search.take() {
             let matches = search.matches(npcs);
             if let Some(&npc) = matches.iter().min_by_key(|npc| distance_key(npc, player)) {
@@ -184,9 +206,6 @@ impl NpcFinder {
                 return true;
             }
             self.search = Some(search);
-        }
-        if let Some(found) = &mut self.tracked {
-            found.refresh(npcs);
         }
         false
     }
@@ -226,13 +245,17 @@ impl NpcFinder {
             .is_some_and(|search| search.query.exact)
     }
 
+    pub fn continuous(&self) -> bool {
+        self.current_search().is_some_and(|s| s.continuous)
+    }
+
     pub fn map_matches(&self, path: &str) -> bool {
         self.current_search()
             .is_some_and(|session| session.map_key.eq_ignore_ascii_case(path))
     }
 
-    /// Keep the requested name across maps. Unit IDs, coordinates and the
-    /// one-time discovery alert are local to a single visit to a map.
+    /// Keep the search options across maps. Only the tracked unit and the
+    /// current alert belong to a single visit.
     pub fn map_available(&mut self, current_map: Option<&str>) {
         let Some(path) = current_map.filter(|path| !path.is_empty()) else {
             return;
@@ -308,8 +331,8 @@ mod tests {
     fn partial_matches_choose_nearest_then_follow_only_the_selected_name() {
         let mut finder = NpcFinder::default();
         let player = Some(Cell::new(0, 0));
-        assert!(!finder.start("　 ", "map-a", false));
-        assert!(finder.start(" 庫管 ", "map-a", false));
+        assert!(!finder.start("　 ", "map-a", false, false));
+        assert!(finder.start(" 庫管 ", "map-a", false, false));
         let others = [npc("仓库管理员助手", 1, 2), npc("倉庫管理員", 5, 2)];
         assert!(finder.observe(&others, player));
         assert_eq!(finder.found().unwrap().matching_count, 2);
@@ -327,7 +350,7 @@ mod tests {
     #[test]
     fn exact_mode_rejects_longer_names_even_after_map_change() {
         let mut finder = NpcFinder::default();
-        assert!(finder.start("ＮＰＣ 仓库", "map-a", true));
+        assert!(finder.start("ＮＰＣ 仓库", "map-a", true, false));
         assert!(!finder.observe(&[npc("npc 倉庫管理員", 1, 1)], None));
         finder.map_available(Some("map-b"));
         assert!(!finder.observe(&[npc("小npc 倉庫", 2, 2)], None));
@@ -337,7 +360,7 @@ mod tests {
     #[test]
     fn first_match_latches_nearest_npc_and_notifies_once() {
         let mut finder = NpcFinder::default();
-        assert!(finder.start("仓库管理员", r"map\0\100.dat", true));
+        assert!(finder.start("仓库管理员", r"map\0\100.dat", true, false));
         assert!(finder.observe(
             &[npc("仓库管理员", 8, 2), npc("仓库管理员", 3, 1)],
             Some(Cell::new(0, 0)),
@@ -353,7 +376,7 @@ mod tests {
     #[test]
     fn follows_same_unit_across_moves_and_gaps_without_repeating_notification() {
         let mut finder = NpcFinder::default();
-        finder.start("医师", "map-a", false);
+        finder.start("医师", "map-a", false, false);
         let doctor = |unit_id, east| Npc {
             unit_id,
             ..npc("医师", east, 1)
@@ -374,7 +397,7 @@ mod tests {
     #[test]
     fn recreated_target_requires_a_unique_match_and_excludes_known_neighbors() {
         let mut finder = NpcFinder::default();
-        finder.start("冰企鹅", "map-a", false);
+        finder.start("冰企鹅", "map-a", false, false);
         let penguin = |unit_id, model_id, east, south| Npc {
             unit_id,
             model_id,
@@ -398,7 +421,7 @@ mod tests {
     #[test]
     fn without_unit_id_prefers_same_model_near_last_position() {
         let mut finder = NpcFinder::default();
-        finder.start("医师", "map-a", false);
+        finder.start("医师", "map-a", false, false);
         let doctor = |model_id, east| Npc {
             model_id,
             ..npc("医师", east, 1)
@@ -418,10 +441,99 @@ mod tests {
         assert!(finder.found().unwrap().in_sight);
     }
 
+    fn guard(unit_id: i32, east: i32) -> Npc {
+        Npc {
+            unit_id,
+            model_id: 31,
+            ..npc("巡逻守卫", east, 2)
+        }
+    }
+
+    #[test]
+    fn continuous_search_ignores_brief_gaps_then_finds_a_new_unit_after_dismissal() {
+        let mut finder = NpcFinder::default();
+        let player = Some(Cell::new(0, 0));
+        assert!(finder.start("守卫", "map-a", false, true));
+        assert!(finder.observe(&[guard(1, 1), guard(2, 8)], player));
+        finder.dismiss();
+        for _ in 0..2 {
+            assert!(!finder.observe(&[guard(2, 6)], player));
+            assert_eq!(finder.tracked_cell(), Some(Cell::new(1, 2)));
+        }
+        assert!(!finder.observe(&[guard(1, 4), guard(2, 1)], player));
+        assert_eq!(finder.visible_cell(), Some(Cell::new(4, 2)));
+        assert!(finder.found().is_none());
+        for _ in 0..2 {
+            assert!(!finder.observe(&[guard(2, 6)], player));
+        }
+        // The old neighbour is eligible again, and the original partial
+        // query can also find a nearer unit with a different full name.
+        assert!(finder.observe(&[guard(2, 6), npc("北门守卫", 1, 1)], player));
+        assert_eq!(finder.found().unwrap().name, "北门守卫");
+        assert_eq!(finder.target_name(), Some("守卫"));
+        assert!(!finder.exact() && finder.continuous());
+        assert_eq!(finder.notification_serial(), 2);
+    }
+
+    #[test]
+    fn continuous_search_treats_a_replacement_id_as_a_new_target_once() {
+        let mut finder = NpcFinder::default();
+        finder.start("巡逻守卫", "map-a", true, true);
+        assert!(finder.observe(&[guard(1, 2)], None));
+        for _ in 0..2 {
+            assert!(!finder.observe(&[guard(20, 2)], None));
+        }
+        assert!(finder.observe(&[guard(20, 2)], None));
+        for x in 3..10 {
+            assert!(!finder.observe(&[guard(20, x)], None));
+        }
+        assert_eq!(finder.notification_serial(), 2);
+        assert_eq!(finder.visible_cell(), Some(Cell::new(9, 2)));
+        finder.map_available(Some("map-b"));
+        assert!(finder.continuous() && finder.exact() && finder.searching());
+        assert!(!finder.observe(&[npc("巡逻守卫队长", 2, 2)], None));
+        assert!(finder.observe(&[guard(20, 3)], None));
+        assert_eq!(finder.notification_serial(), 3);
+    }
+
+    #[test]
+    fn continuous_search_can_switch_to_a_known_neighbour_without_ids() {
+        let mut finder = NpcFinder::default();
+        let player = Some(Cell::new(0, 0));
+        finder.start("巡逻守卫", "map-a", true, true);
+        assert!(finder.observe(&[guard(0, 1), guard(0, 8)], player));
+        for _ in 0..2 {
+            assert!(!finder.observe(&[guard(0, 8)], player));
+        }
+        assert!(finder.observe(&[guard(0, 8)], player));
+        assert_eq!(finder.visible_cell(), Some(Cell::new(8, 2)));
+        assert_eq!(finder.notification_serial(), 2);
+    }
+
+    #[test]
+    fn continuous_search_never_supersedes_a_new_pending_query() {
+        let mut finder = NpcFinder::default();
+        finder.start("巡逻守卫", "map-a", true, true);
+        assert!(finder.observe(&[guard(1, 1)], None));
+        finder.start("商人", "map-a", false, false);
+        for _ in 0..4 {
+            assert!(!finder.observe(&[], None));
+        }
+        assert!(!finder.observe(&[guard(2, 1)], None));
+        assert_eq!(finder.target_name(), Some("商人"));
+        assert!(!finder.continuous());
+        assert!(finder.observe(&[npc("旅行商人", 4, 3)], None));
+        for _ in 0..6 {
+            assert!(!finder.observe(&[], None));
+        }
+        assert!(!finder.searching());
+        assert_eq!(finder.tracked_cell(), Some(Cell::new(4, 3)));
+    }
+
     #[test]
     fn map_change_keeps_name_and_forgets_map_local_identity_and_position() {
         let mut finder = NpcFinder::default();
-        assert!(finder.start("医师", "map-a", false));
+        assert!(finder.start("医师", "map-a", false, false));
         finder.map_available(None);
         finder.map_available(Some("map-b"));
         assert!(finder.searching());
@@ -454,9 +566,9 @@ mod tests {
     #[test]
     fn map_change_keeps_new_search_instead_of_previous_route() {
         let mut finder = NpcFinder::default();
-        finder.start("医师", "map-a", false);
+        finder.start("医师", "map-a", false, false);
         finder.observe(&[npc("医师", 4, 5)], None);
-        finder.start("护士", "map-a", false);
+        finder.start("护士", "map-a", false, false);
         finder.map_available(Some("map-b"));
         assert_eq!(finder.target_name(), Some("护士"));
         assert_eq!(finder.tracked_cell(), None);

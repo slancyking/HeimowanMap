@@ -1,3 +1,5 @@
+#![cfg(feature = "bundled-mainland-classic-guides")]
+
 use cg_core::Cell;
 use cg_guide::{
     CoordinatePrecision, GatheringPack, GatheringSkill, MapCatalog, MAINLAND_CLASSIC_PROFILE,

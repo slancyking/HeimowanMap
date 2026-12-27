@@ -94,5 +94,8 @@ pub struct GameSnapshot {
     pub player: Option<Cell>,
     pub collision_mode: Option<CollisionMode>,
     pub portals: Vec<Portal>,
+    /// False when NPCs were skipped or the list could not be read. An empty
+    /// but valid list is evidence that a tracked NPC left the visible area.
+    pub npc_list_valid: bool,
     pub npcs: Vec<Npc>,
 }

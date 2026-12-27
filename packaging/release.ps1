@@ -1,6 +1,6 @@
 param(
-    [string]$Version = "0.2.27",
-    [ValidateSet("bluecg", "mainland-classic-3000")]
+    [string]$Version = "0.2.28",
+    [ValidateSet("bluecg")]
     [string]$ClientProfile = "bluecg",
     [switch]$SkipChecks
 )
@@ -14,6 +14,9 @@ try {
     if (-not $profile) { throw "Unknown client profile: $ClientProfile" }
     $feature = [string]$profile.cargo_feature
     $suffix = [string]$profile.artifact_suffix
+    if ($feature -cne "client-bluecg" -or $suffix -ne "") {
+        throw "The BlueCG package requires the client-bluecg feature and the standard asset name."
+    }
     $productName = [string]$profile.product_name
     $executableName = [string]$profile.executable_name
     $outputDirectory = [string]$profile.output_directory
@@ -31,9 +34,9 @@ try {
     if (-not $SkipChecks) {
         cargo fmt --all -- --check
         if ($LASTEXITCODE -ne 0) { throw "cargo fmt check failed" }
-        cargo clippy --workspace --all-targets --all-features -- -D warnings
+        cargo clippy --workspace --locked --all-targets -- -D warnings
         if ($LASTEXITCODE -ne 0) { throw "cargo clippy failed" }
-        cargo test --workspace --all-features --offline
+        cargo test --workspace --locked --offline
         if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
     }
     cargo build --release --locked --package cg-app --no-default-features --features $feature --target x86_64-pc-windows-msvc --target-dir $clientTarget --offline

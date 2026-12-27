@@ -42,6 +42,21 @@ const ONLINE_TITLE_GRACE: Duration = Duration::from_millis(1500);
 const FULL_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const PLAYER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
+fn clear_invalid_game_directories(settings: &mut Settings) -> bool {
+    // Don't probe or remove saved paths for paused editions.
+    let mut dirty = false;
+    for &client in available_clients() {
+        if settings
+            .client_dir(client)
+            .is_some_and(|dir| !client.matches_directory(dir))
+        {
+            settings.remove_client_dir(client);
+            dirty = true;
+        }
+    }
+    dirty
+}
+
 fn migrate_window_layout(settings: &mut Settings) -> bool {
     if settings.window_layout_version >= WINDOW_LAYOUT_VERSION {
         return false;
@@ -185,17 +200,7 @@ impl AppController {
         if settings.migrate_client_directories() {
             dirty = true;
         }
-        let invalid_client_dirs: Vec<ClientKind> = settings
-            .client_dirs
-            .iter()
-            .filter_map(|(client, directory)| {
-                (!client.matches_directory(directory)).then_some(*client)
-            })
-            .collect();
-        for client in invalid_client_dirs {
-            settings.remove_client_dir(client);
-            dirty = true;
-        }
+        dirty |= clear_invalid_game_directories(&mut settings);
         log::info!(
             target: "heimowan_map::startup",
             "[控制器] 读取设置：完成，已配置游戏目录={}，线索数={}，内存地图缩放记录数={}",
@@ -392,9 +397,7 @@ impl AppController {
                     self.apply(UiAction::CancelNavigation);
                 }
                 self.maze_sample = None;
-                if let Some(endpoint) = self.online.configure(config) {
-                    self.settings.sync_endpoint = endpoint;
-                }
+                self.online.configure(config);
                 self.settings.sync_enabled = self.online.enabled();
                 self.save_settings();
                 self.rebuild_route();
@@ -501,13 +504,17 @@ impl AppController {
                 self.save_settings();
                 self.last_poll = None;
             }
-            UiAction::StartNpcFinder { name, exact } => {
+            UiAction::StartNpcFinder {
+                name,
+                exact,
+                continuous,
+            } => {
                 if client_capabilities(self.active_client()).dynamic_npcs {
                     if let Some(path) = self.tracker.visible_map_path().map(str::to_owned) {
-                        if self.npc_finder.start(&name, &path, exact) {
+                        if self.npc_finder.start(&name, &path, exact, continuous) {
                             log::info!(
                                 target: "heimowan_map::runtime",
-                                "[操作] 开始寻找 NPC：name={name:?}，完整匹配={exact}，map={path:?}"
+                                "[操作] 开始寻找 NPC：name={name:?}，完整匹配={exact}，持续寻找={continuous}，map={path:?}"
                             );
                             self.last_poll = None;
                         }
@@ -708,6 +715,9 @@ impl AppController {
                 self.route_key = None;
             }
             UiAction::SetGameDirectory { client, directory } => {
+                if !cg_game::client::client_is_compiled(client) {
+                    return;
+                }
                 let path = PathBuf::from(directory);
                 if client.matches_directory(&path) {
                     log::info!(
@@ -1155,11 +1165,15 @@ impl AppController {
     }
 
     fn advance_npc_finder(&mut self) {
-        self.refresh_selected_npc();
         let Some(path) = self.tracker.visible_map_path() else {
             return;
         };
         self.npc_finder.map_available(Some(path));
+        // Only a live scene can confirm that a unit has disappeared.
+        if !self.snapshot.npc_list_valid || self.snapshot.player.is_none() {
+            return;
+        }
+        self.refresh_selected_npc();
         if self.npc_finder.target_name().is_none() {
             return;
         }
@@ -1169,13 +1183,18 @@ impl AppController {
             .npc_finder
             .observe(&self.snapshot.npcs, self.snapshot.player);
         let Some(cell) = self.npc_finder.tracked_cell() else {
+            if following {
+                self.apply(UiAction::CancelNavigation);
+            }
             return;
         };
         let current = self.npc_finder.visible_cell();
+        let manual_route = !following && !self.automatic_target && self.tracker.target().is_some();
+        let auto_navigate = discovered && !(self.npc_finder.continuous() && manual_route);
         if discovered {
             log::info!(
                 target: "heimowan_map::runtime",
-                "[NPC 寻找] 已发现目标并自动开始导航：cell=({}, {})，匹配数量={}",
+                "[NPC 寻找] 已发现目标：cell=({}, {})，自动导航={auto_navigate}，匹配数量={}",
                 cell.east,
                 cell.south,
                 self.npc_finder.found().map_or(0, |found| found.matching_count)
@@ -1185,7 +1204,7 @@ impl AppController {
                 "[NPC 寻找] 未识别到目标，保留最后坐标=({}, {})，跟随={following}",
                 cell.east, cell.south);
         }
-        if discovered || (following && self.tracker.target() != Some(cell)) {
+        if auto_navigate || (following && self.tracker.target() != Some(cell)) {
             self.start_npc_finder_navigation(cell);
         }
         if !discovered && previous != current && current.is_some() {
@@ -1398,6 +1417,7 @@ impl AppController {
         NpcFinderView {
             state,
             exact: self.npc_finder.exact(),
+            continuous: self.npc_finder.continuous(),
             sound_enabled: self.settings.npc_finder_sound,
             available_names,
         }
@@ -1728,9 +1748,7 @@ impl AppController {
             route_save_revision: self.guide.route_save_revision(),
         };
         ViewModel {
-            sharing: self
-                .online
-                .view(&self.settings.sync_endpoint, &self.sharing_line()),
+            sharing: self.online.view(&self.sharing_line()),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             product_name: self.ui_text(self.active_client().product_name()),
             windows,
@@ -2002,6 +2020,7 @@ impl AppController {
             snapshot.player = self.snapshot.player;
             snapshot.portals = self.snapshot.portals.clone();
             snapshot.npcs = self.snapshot.npcs.clone();
+            snapshot.npc_list_valid = false;
             snapshot.collision_mode = self.snapshot.collision_mode;
         }
         self.tracker.observe_with_memory_login(
@@ -2899,6 +2918,7 @@ mod tests {
             online: Online::default(),
             overlay_cache: OverlayCache::default(),
             snapshot: GameSnapshot {
+                npc_list_valid: true,
                 player: Some(Cell::new(0, 0)),
                 ..GameSnapshot::default()
             },
@@ -3065,6 +3085,7 @@ mod tests {
             model_id: 1,
         }];
         controller.apply(UiAction::StartNpcFinder {
+            continuous: false,
             name: "仓库".into(),
             exact: true,
         });
@@ -3072,6 +3093,7 @@ mod tests {
         assert!(controller.npc_finder_view().exact);
         assert!(controller.tracker.target().is_none());
         controller.apply(UiAction::StartNpcFinder {
+            continuous: false,
             name: "仓库".into(),
             exact: false,
         });
@@ -3081,12 +3103,103 @@ mod tests {
         assert_eq!(controller.npc_finder_notification_serial(), 1);
     }
 
+    fn start_continuous_search(temp: &TempDir) -> AppController {
+        let mut c = controller_with_map(temp);
+        c.settings.npc_visible = false;
+        c.apply(UiAction::StartNpcFinder {
+            name: "医师".into(),
+            exact: true,
+            continuous: true,
+        });
+        c.snapshot.npcs = vec![cg_adapter_api::Npc {
+            name: "医师".into(),
+            east: 1,
+            south: 2,
+            unit_id: 17,
+            model_id: 1,
+        }];
+        c.advance_npc_finder();
+        assert_eq!(c.npc_finder_notification_serial(), 1);
+        assert!(c.following_npc() && c.npc_finder_view().continuous);
+        c
+    }
+
+    #[test]
+    fn continuous_search_waits_for_fresh_reads_then_releases_only_its_own_route() {
+        let temp = TempDir::new().unwrap();
+        let mut c = start_continuous_search(&temp);
+        c.apply(UiAction::DismissNpcFinder);
+        let mut npc = c.snapshot.npcs.pop().unwrap();
+        c.snapshot.npc_list_valid = false;
+        for _ in 0..5 {
+            c.advance_npc_finder();
+        }
+        assert_eq!(c.npc_finder.visible_cell(), Some(Cell::new(1, 2)));
+        c.snapshot.npc_list_valid = true;
+        let player = c.snapshot.player.take();
+        for _ in 0..5 {
+            c.advance_npc_finder();
+        }
+        assert_eq!(c.npc_finder.visible_cell(), Some(Cell::new(1, 2)));
+        c.snapshot.player = player;
+        for _ in 0..2 {
+            c.advance_npc_finder();
+            assert_eq!(c.tracker.target(), Some(Cell::new(1, 2)));
+        }
+        c.advance_npc_finder();
+        assert!(c.should_read_npcs());
+        assert!(matches!(
+            c.npc_finder_view().state,
+            NpcFinderViewState::Searching { .. }
+        ));
+        assert!(c.npc_finder_view().continuous && c.npc_finder_view().exact);
+        assert!(c.tracker.target().is_none() && c.route.is_none());
+        assert_eq!(c.npc_finder_notification_serial(), 1);
+        // A respawn can reuse an ID. Once loss was confirmed, it's a new hit.
+        npc.east = 3;
+        c.snapshot.npcs.push(npc);
+        c.advance_npc_finder();
+        assert_eq!(c.npc_finder_notification_serial(), 2);
+        assert_eq!(c.tracker.target(), Some(Cell::new(3, 2)));
+        assert!(c.npc_finder.found().is_some());
+        c.apply(UiAction::StopNpcFinder);
+        c.advance_npc_finder();
+        assert_eq!(c.npc_finder_notification_serial(), 2);
+        assert!(c.tracker.target().is_none() && !c.should_read_npcs());
+        assert!(!c.npc_finder_view().continuous);
+    }
+
+    #[test]
+    fn continuous_search_keeps_a_manual_route_until_user_chooses_the_new_target() {
+        let temp = TempDir::new().unwrap();
+        let mut c = start_continuous_search(&temp);
+        let manual = Cell::new(3, 3);
+        c.apply(UiAction::Navigate(manual));
+        let mut npc = c.snapshot.npcs.pop().unwrap();
+        for _ in 0..3 {
+            c.advance_npc_finder();
+        }
+        assert_eq!(c.tracker.target(), Some(manual));
+        assert!(c.npc_finder.searching());
+        npc.unit_id = 99;
+        npc.east = 2;
+        c.snapshot.npcs.push(npc);
+        c.advance_npc_finder();
+        assert_eq!(c.npc_finder_notification_serial(), 2);
+        assert_eq!(c.tracker.target(), Some(manual));
+        assert!(!c.following_npc());
+        c.apply(UiAction::NavigateNpcFinder);
+        assert!(c.following_npc());
+        assert_eq!(c.tracker.target(), Some(Cell::new(2, 2)));
+    }
+
     #[test]
     fn npc_finder_match_takes_over_navigation_once_and_alert_survives_cancel_navigation() {
         let temp = TempDir::new().unwrap();
         let mut controller = controller_with_map(&temp);
 
         controller.apply(UiAction::StartNpcFinder {
+            continuous: false,
             exact: false,
             name: "仓库管理员".to_owned(),
         });
@@ -3160,6 +3273,7 @@ mod tests {
         let mut controller = controller_with_map(&temp);
         controller.settings.npc_visible = false;
         controller.apply(UiAction::StartNpcFinder {
+            continuous: false,
             name: "冰企鹅".into(),
             exact: false,
         });
@@ -3205,6 +3319,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let mut controller = controller_with_map(&temp);
         controller.apply(UiAction::StartNpcFinder {
+            continuous: false,
             name: "冰企鹅".into(),
             exact: false,
         });
@@ -3244,6 +3359,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let mut controller = controller_with_map(&temp);
         controller.apply(UiAction::StartNpcFinder {
+            continuous: false,
             name: "冰企鹅".into(),
             exact: false,
         });
@@ -3281,6 +3397,7 @@ mod tests {
         let mut controller = controller_with_map(&temp);
         controller.settings.npc_visible = false;
         controller.apply(UiAction::StartNpcFinder {
+            continuous: false,
             exact: false,
             name: "医师".into(),
         });
@@ -3354,6 +3471,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let mut controller = controller_with_map(&temp);
         controller.apply(UiAction::StartNpcFinder {
+            continuous: false,
             exact: false,
             name: "医师".into(),
         });
@@ -3393,6 +3511,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let mut controller = controller_with_map(&temp);
         controller.apply(UiAction::StartNpcFinder {
+            continuous: false,
             exact: false,
             name: "医师".into(),
         });
@@ -3405,6 +3524,7 @@ mod tests {
         }];
         controller.advance_npc_finder();
         controller.apply(UiAction::StartNpcFinder {
+            continuous: false,
             exact: false,
             name: "护士".into(),
         });
@@ -3752,44 +3872,28 @@ mod tests {
         .load();
         assert_eq!(saved.cg_dir.as_deref(), Some(valid.as_path()));
 
-        controller.apply(UiAction::SetGameDirectory {
-            client: ClientKind::MainlandClassic3000,
-            directory: valid.display().to_string(),
-        });
-        assert_eq!(
-            controller
-                .settings
-                .client_dir(ClientKind::MainlandClassic3000),
-            None,
-            "a BlueCG installation must not validate as the classic client"
-        );
-
+        let paused = ClientKind::MainlandClassic3000;
+        let previous = temp.path().join("old-install");
+        controller.settings.set_client_dir(paused, previous.clone());
+        assert!(!clear_invalid_game_directories(&mut controller.settings));
+        controller.save_settings();
         let classic = temp.path().join("魔力宝贝怀旧");
         std::fs::create_dir_all(classic.join("map")).unwrap();
         std::fs::write(classic.join("cg_se_3000.exe"), b"stub").unwrap();
         controller.apply(UiAction::SetGameDirectory {
-            client: ClientKind::MainlandClassic3000,
+            client: paused,
             directory: classic.display().to_string(),
         });
         assert_eq!(
-            controller
-                .settings
-                .client_dir(ClientKind::MainlandClassic3000),
-            Some(classic.as_path())
+            controller.settings.client_dir(paused),
+            Some(previous.as_path())
         );
-        assert_eq!(controller.settings.cg_dir.as_deref(), Some(valid.as_path()));
-        let reloaded = SettingsStore::new(
-            temp.path().join("portable.json"),
-            temp.path().join("fallback.json"),
-        )
-        .load();
-        assert_eq!(
-            reloaded.client_dir(ClientKind::MainlandClassic3000),
-            Some(classic.as_path())
-        );
+        let reloaded = controller.settings_store.load();
+        assert_eq!(reloaded.client_dir(paused), Some(previous.as_path()));
         assert_eq!(reloaded.cg_dir.as_deref(), Some(valid.as_path()));
     }
 
+    #[cfg(feature = "client-classic-3000")]
     #[test]
     fn classic_view_enables_native_npcs_gathering_and_hides_bluecg_only_overlays() {
         let temp = TempDir::new().unwrap();
@@ -4761,10 +4865,9 @@ mod tests {
         let mut restored = Online::from_settings(&c.settings_store.load());
         assert!(!restored.prepare("map/1/2/3.dat", ClientKind::BlueCg, "樱之舞 I"));
         assert!(!restored.enabled());
-        c.apply(UiAction::SetSharing(Some(cg_ui::view_model::ShareConfig {
-            endpoint: "ws://127.0.0.1:60001".into(),
-            ..Default::default()
-        })));
+        c.apply(UiAction::SetSharing(Some(
+            cg_ui::view_model::ShareConfig::default(),
+        )));
         let saved = c.settings_store.load();
         assert!(saved.sync_enabled);
         assert!(Online::from_settings(&saved).enabled());
@@ -4775,10 +4878,7 @@ mod tests {
         use cg_ui::view_model::ShareConfig;
         let temp = TempDir::new().unwrap();
         let mut controller = controller_with_map(&temp);
-        controller.apply(UiAction::SetSharing(Some(ShareConfig {
-            endpoint: "ws://127.0.0.1:8080".into(),
-            ..Default::default()
-        })));
+        controller.apply(UiAction::SetSharing(Some(ShareConfig::default())));
         for (label, server, line) in [
             ("露比 I", "露比", "I"),
             ("露比 II", "露比", "II"),
@@ -4804,11 +4904,150 @@ mod tests {
         }
     }
 
+    const SYNC_MAP: &str = r"map\1\3\2855.dat";
+
+    fn maze_controller(
+        dir: &TempDir,
+        client: ClientKind,
+        endpoint: &str,
+        realm: &str,
+        line: u128,
+        character: &str,
+    ) -> AppController {
+        let mut c = controller_with_map(dir);
+        c.windows[0].client = client;
+        c.settings.set_client_dir(client, dir.path().to_path_buf());
+        c.snapshot.map_path = Some(SYNC_MAP.into());
+        c.snapshot.player = Some(Cell::new(2, 3));
+        c.snapshot.collision_mode = Some(CollisionMode::Flags);
+        c.tracker.observe(PollInput {
+            process_id: 42,
+            title: &format!(
+                "{} [{realm} {line}] Map:测试 Name:{character} Hp:100",
+                client.short_name()
+            ),
+            memory_identity: Some(&MemoryIdentity::default()),
+            map_path: Some(SYNC_MAP),
+        });
+        let port = endpoint
+            .strip_prefix("ws://127.0.0.1:")
+            .unwrap()
+            .parse()
+            .unwrap();
+        c.online = Online::for_loopback(port);
+        assert!(c.online.enabled());
+        c.refresh_live_map(SYNC_MAP, client, true);
+        c
+    }
+
+    #[tokio::test]
+    async fn local_map_and_routes_survive_unavailable_sync_and_resume_on_reconnect() {
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::{json, Value};
+        use tokio::{
+            net::TcpListener,
+            time::{sleep, timeout},
+        };
+        use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+        async fn wait_for(c: &mut AppController, connected: bool) -> ViewModel {
+            let start = Instant::now();
+            loop {
+                c.refresh_shared_layer();
+                let view = c.view_model();
+                assert!(view.status_error.is_none());
+                assert!(view.sharing.enabled);
+                if view.sharing.connected == connected
+                    && (connected || view.sharing.status.contains("重试"))
+                {
+                    return view;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(3),
+                    "{}",
+                    view.sharing.status
+                );
+                sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let mut flags = [0xc000; 80];
+        flags[56..].fill(0);
+        write_test_map(&dir.path().join(SYNC_MAP), 8, 10, &flags);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+        let mut c = maze_controller(&dir, ClientKind::BlueCg, &endpoint, "狮子", 1, "甲");
+        let local = Cell::new(5, 3);
+        let down = Cell::new(6, 7);
+        let revision = c.loaded.as_ref().unwrap().revision;
+        let accept = || timeout(Duration::from_secs(5), listener.accept());
+        // Leave the upgrade hanging while the user navigates, then drop TCP.
+        let (peer, _) = accept().await.unwrap().unwrap();
+        c.apply(UiAction::Navigate(local));
+        assert!(!c.route.as_ref().unwrap().uses_unknown);
+        drop(peer);
+        let offline = wait_for(&mut c, false).await;
+        assert!(offline.sharing.status.contains("本机"));
+        assert!(!offline.route.unwrap().uses_unknown);
+        for _ in 0..3 {
+            c.refresh_live_map(SYNC_MAP, ClientKind::BlueCg, true);
+            c.refresh_shared_layer();
+            assert_eq!(c.loaded.as_ref().unwrap().revision, revision);
+        }
+
+        for attempt in 0..2 {
+            let (peer, _) = accept().await.unwrap().unwrap();
+            let mut ws = accept_async(peer).await.unwrap();
+            let hello = timeout(Duration::from_secs(3), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let mut sample =
+                serde_json::from_str::<Value>(hello.to_text().unwrap()).unwrap()["sample"].take();
+            let mut cells = sample["cells"].as_str().unwrap().to_owned();
+            assert_eq!(&cells[62..63], "?");
+            assert_eq!(&cells[56..57], if attempt == 0 { "?" } else { "." });
+            cells.replace_range(62..63, "D");
+            sample["cells"] = json!(cells);
+            let snapshot = json!({"type":"snapshot", "instance":"12345678-1234-4321-8123-000000000001",
+                                  "generation":1, "revision":1, "sample":sample});
+            ws.send(Message::text(snapshot.to_string())).await.unwrap();
+            let view = wait_for(&mut c, true).await;
+            assert!(view.sharing.stairs.contains(&down));
+            if attempt == 1 {
+                assert!(!view.route.unwrap().uses_unknown);
+                break;
+            }
+            c.apply(UiAction::Navigate(down));
+            assert!(!c.route.as_ref().unwrap().uses_unknown);
+            drop(ws);
+            let offline = wait_for(&mut c, false).await;
+            assert!(offline.sharing.stairs.is_empty());
+            assert_eq!(
+                offline.scene.unwrap().terrain.kind_at(6, 7),
+                CellKind::Unexplored
+            );
+            assert_eq!(c.tracker.target(), Some(down));
+            assert!(offline.route.unwrap().uses_unknown);
+            // Keep exploring locally during backoff. Only this native change may be re-uploaded.
+            flags[56] = 0xc000;
+            write_test_map(&dir.path().join(SYNC_MAP), 8, 10, &flags);
+            c.refresh_live_map(SYNC_MAP, ClientKind::BlueCg, true);
+            c.refresh_shared_layer();
+            assert_eq!(
+                c.loaded.as_ref().unwrap().terrain.kind_at(0, 7),
+                CellKind::Walkable
+            );
+        }
+    }
+
     #[test]
     #[ignore = "set HEIMOWAN_SYNC_TEST_URL to an isolated loopback test server"]
     fn online_two_clients() {
         use cg_ui::view_model::ShareConfig;
-        const MAP: &str = r"map\1\3\2855.dat";
+        const MAP: &str = SYNC_MAP;
         fn write_grid(dir: &TempDir, rows: &[usize], refreshed: bool) {
             let layout = [
                 "##..#...", ".##.#..#", "..#.##..", "..U...#.", "#.....#.", "#..#..#.", "##.##...",
@@ -4854,28 +5093,9 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        for client in [ClientKind::BlueCg, ClientKind::MainlandClassic3000] {
+        for &client in cg_game::client::available_clients() {
             let start = |dir: &TempDir, realm: &str, character: &str| {
-                let mut c = controller_with_map(dir);
-                c.windows[0].client = client;
-                c.settings.set_client_dir(client, dir.path().to_path_buf());
-                c.snapshot.map_path = Some(MAP.into());
-                c.snapshot.player = Some(Cell::new(2, 3));
-                c.snapshot.collision_mode = Some(CollisionMode::Flags);
-                c.tracker.observe(PollInput {
-                    process_id: 42,
-                    title: &format!(
-                        "{} [{realm} {line}] Map:测试 Name:{character} Hp:100",
-                        client.short_name()
-                    ),
-                    memory_identity: Some(&MemoryIdentity::default()),
-                    map_path: Some(MAP),
-                });
-                c.settings.sync_endpoint = endpoint.clone();
-                c.online = Online::from_settings(&c.settings);
-                assert!(c.online.enabled());
-                c.refresh_live_map(MAP, client, true);
-                c
+                maze_controller(dir, client, &endpoint, realm, line, character)
             };
             let down = Cell::new(6, 7);
             let jump = Cell::new(1, 7);
@@ -4950,10 +5170,7 @@ mod tests {
                     b.view_model().scene.unwrap().terrain.kind_at(6, 7),
                     CellKind::Unexplored
                 );
-                b.apply(UiAction::SetSharing(Some(ShareConfig {
-                    endpoint: endpoint.clone(),
-                    ..Default::default()
-                })));
+                b.apply(UiAction::SetSharing(Some(ShareConfig::default())));
                 b.refresh_live_map(MAP, client, true);
                 let restored = wait(&mut b, |v| v.sharing.stairs.contains(&down));
                 assert!(!restored.route.unwrap().uses_unknown);
@@ -4980,7 +5197,7 @@ mod tests {
                         assert_eq!(view.sharing.stairs.contains(&down), shared);
                         assert_eq!(view.sharing.stairs.contains(&jump), shared);
                     }
-                    eprintln!("BlueCG realm and classic line rules OK");
+                    eprintln!("{client:?} channel matching OK");
                 }
                 write_grid(&second, &[0, 1, 2, 3, 4, 5, 6, 7], false);
                 b.refresh_live_map(MAP, client, true);

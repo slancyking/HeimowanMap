@@ -153,11 +153,11 @@ fn game_period_color(period: GamePeriod, theme: &Theme) -> Color32 {
 const GUIDE_SECTIONS: [(&str, &str); 8] = [
     (
         "快速开始",
-        "1. 先在顶部“游戏窗口”中选择客户端：BlueCG 或怀旧服 3.0。再打开右上角“设置”，点击“选择文件夹…”选择该客户端的根目录；两个客户端目录分别保存。\n2. 点击“开始读取”。BlueCG 需要包含 bluecg.exe 和 map；大陆怀旧服需要包含 cg_se_3000.exe 和 map。程序只读运行中的地图与状态数据，不会操作角色。若怀旧服提示权限不足，点击“管理员重启”，新进程会自动接续原窗口。\n3. 首次进入地图时显示角色周围区域，走过后会补全已探明区域。底栏显示地图文件名、角色位置和所有服务器共用的世界时段倒计时。\n4. 怀旧服支持实时地图、坐标、旧版通行规则、寻路、楼梯、传送点和附近 NPC。两端采集资料各自打包：怀旧服只显示怀旧服物品与坐标，水蓝魔力专属的 Wiki、标注和任务资料不会叠加到怀旧服。",
+        "1. 当前版本仅支持水蓝魔力（BlueCG）。在顶部“游戏窗口”中选择要读取的窗口。\n2. 打开右上角“设置”，点击“选择文件夹…”，选择包含 bluecg.exe 和 map 文件夹的游戏根目录。\n3. 联机迷宫探索默认开启。进入迷宫后，助手会在后台共享地形、楼梯和跳转点，并发送角色名统计贡献。不想参与时，请先在“设置 → 联机迷宫探索”中关闭共享。\n4. 点击“开始读取”。助手只读游戏数据，不会操作角色。探索时地图会逐步补全，底栏显示地图文件名、角色位置和世界时段倒计时。",
     ),
     (
         "导航与提示",
-        "• 双击地图目标格；或单击楼梯、出口、传送点、NPC、精确采集坐标、道具坐标和玩家标注即可导航。\n• 按 Ctrl+Q 打开“坐标定位”，支持 123 123、123,123、全角数字，也能直接粘贴“NPC(561,387)”这类攻略片段。按 Esc 取消导航。\n• 优先在已探明通路中选择实际距离最近的路线；只有不存在完整已探明路线时才穿越未知区域，整条显示为红色虚线。\n• 路线严格遵守当前真实通行模型；不可寻路目标保持“模糊方向”与红色虚线，不会放宽碰撞强行画成蓝色实线。\n• 点击底部“找NPC”，输入关键词即可查找名称包含该词的 NPC。勾选“完整匹配”可限定全名。换图后继续按原条件寻找，每次进图首次发现时会提醒并导航到最近的匹配目标。目标移动时路线随之更新，离开视野后保留最后位置。点击“知道了”只收起提醒。要结束寻找，打开“找NPC”并点击“停止寻找”。\n• BlueCG 的传送点会按静态出口图显示目标地名，例如“◆ 芙蕾雅”“◆ 大聖堂的入口”，右侧列表、悬停提示和方向提示条使用同一名称；未识别目的地的传送点仍显示“传送点”。点击传送点只会在当前地图导航到该出口格。\n• 开启“楼梯方向提示”后，靠近楼梯、洞口、传送石或传送点会显示方向、剩余格数和高亮圈；点击提示条可直接导航。",
+        "• 双击地图目标格；或单击楼梯、出口、传送点、NPC、精确采集坐标、道具坐标和玩家标注即可导航。\n• 按 Ctrl+Q 打开“坐标定位”，支持 123 123、123,123、全角数字，也能直接粘贴“NPC(561,387)”这类攻略片段。按 Esc 取消导航。\n• 优先在已探明通路中选择实际距离最近的路线；只有不存在完整已探明路线时才穿越未知区域，整条显示为红色虚线。\n• 路线严格遵守当前真实通行模型；不可寻路目标保持“模糊方向”与红色虚线，不会放宽碰撞强行画成蓝色实线。\n• 点击底部“找NPC”，输入关键词即可查找名称包含该词的 NPC。勾选“完整匹配”可限定全名。换图后继续寻找，首次发现时提醒并导航到最近的匹配目标。目标移动时路线随之更新。\n• “持续寻找”默认关闭，目标离开视野后保留最后位置。勾选后，连续 3 次有效读取都未见原目标时，助手会按原条件重新寻找最近的匹配目标。原目标仍在场时不重复提醒。点击“知道了”只收起提醒，点击“停止寻找”才会结束寻找。\n• BlueCG 的传送点会按静态出口图显示目标地名，例如“◆ 芙蕾雅”“◆ 大聖堂的入口”，右侧列表、悬停提示和方向提示条使用同一名称；未识别目的地的传送点仍显示“传送点”。点击传送点只会在当前地图导航到该出口格。\n• 开启“楼梯方向提示”后，靠近楼梯、洞口、传送石或传送点会显示方向、剩余格数和高亮圈；点击提示条可直接导航。",
     ),
     (
         "地图库与地图包",
@@ -169,7 +169,7 @@ const GUIDE_SECTIONS: [(&str, &str); 8] = [
     ),
     (
         "采集资料",
-        "• 点击顶部“采集”，按当前客户端资料包提供的技能和等级选择物品，再展开物品查看位置。\n• 只有当前地图的精确坐标可以直接点击或双击交给现有寻路；其他地图、附近、全域和范围资料只供查阅。当前地图有范围或全域资料时，地图左上方会显示“本图范围采集”提示。\n• 设置中的“显示采集坐标”是主地图总开关，开启后默认显示资料包提供的全部采集分类；可分别勾选分类，右侧选中某个物品只用于聚焦闪烁，不会隐藏其他已启用分类。该开关不改变采集资料数量。\n• 主要来源随客户端资料包不同，各端只加载本端资料：BlueCG 使用 BlueCG 论坛采集指南帖与水蓝魔力 WIKI「狩猎调查」；大陆怀旧服使用魔力百科的怀旧服花木矿与料理狩猎资料，并在“说明 → 采集资料”中列出当前来源链接。",
+        "• 点击顶部“采集”，选择挖掘、狩猎、伐木或剪取，再按等级筛选物品。展开物品即可查看位置。\n• 点击当前地图的精确坐标即可导航。其他地图、附近、全域和范围资料只供查阅。当前地图有范围或全域资料时，地图左上方会显示“本图范围采集”提示。\n• 在设置中打开“显示采集坐标”可显示全部采集分类，也可以分别勾选。右侧选中物品会让它的标记闪烁，不会隐藏其他已启用分类。\n• 主要来源包括 BlueCG 论坛采集指南帖和水蓝魔力 WIKI「狩猎调查」等页面。可在下方查看来源链接。",
     ),
     (
         "任务与 Wiki",
@@ -181,7 +181,7 @@ const GUIDE_SECTIONS: [(&str, &str); 8] = [
     ),
     (
         "常见问题",
-        "• 无法检测：确认已选择受支持的 BlueCG 或怀旧服 3.0 窗口。若提示权限不足，点击“管理员重启”并确认 UAC，程序会自动继续读取原窗口。\n• 地图无法读取：在设置中确认当前客户端目录包含对应的可执行文件（bluecg.exe 或 cg_se_3000.exe）和 map 文件夹。\n• 路线经过黑色区域：表示该区域尚未探明，接近后会自动更新；红色虚线表示未知路线或仅有方向。\n• Wiki 读取失败：确认网络可以访问 Gamerch、链接属于 BlueCG 数字任务页；也可以改用“粘贴明文”。\n• 更新失败：查看界面显示的阶段与原因，检查网络和代理后重试；旧程序会被保留或自动恢复。\n• 软件不会写进程内存、注入 DLL、创建远程线程、调用游戏函数或自动操作角色。",
+        "• 找不到游戏窗口时，请确认水蓝魔力已启动。若提示权限不足，点击“管理员重启”并确认 Windows 提示，助手会继续读取原窗口。\n• 地图无法读取时，请检查游戏根目录是否包含 bluecg.exe 和 map 文件夹。\n• 迷宫共享连不上或中途断线时，助手会使用本机地图规划路线。临时网络故障会触发后台自动重连。若长时间未恢复，请在“设置 → 联机迷宫探索”中查看状态。若区服未识别，可先关闭共享，展开“区服与共享说明”补填区服和线路，再开启共享。\n• 黑色区域尚未探明，接近后地图会自动更新。红色虚线表示路线经过未知区域或只能提示方向。\n• Wiki 读取失败时，请确认能访问 Gamerch 且链接属于 BlueCG 数字任务页，也可改用“粘贴明文”。\n• 更新失败时，请查看界面提示的阶段与原因，检查网络和代理。助手会保留或自动恢复旧程序。\n• 软件不会写进程内存、注入 DLL、创建远程线程、调用游戏函数或自动操作角色。",
     ),
 ];
 
@@ -1034,7 +1034,7 @@ impl MapperUi {
             let state = if view.sharing.connected {
                 "已联机"
             } else {
-                "待同步"
+                "本机图"
             };
             let color = if view.sharing.connected {
                 theme.clue
@@ -2747,7 +2747,11 @@ impl MapperUi {
         let root_rect = root_ui.max_rect();
         let bottom_panel = egui::Panel::bottom("bottom-status")
             .exact_size(42.0)
-            .frame(egui::Frame::new().fill(theme.surface).inner_margin(6.0))
+            .frame(
+                egui::Frame::new()
+                    .fill(theme.surface)
+                    .inner_margin(egui::Margin::symmetric(6, 5)),
+            )
             .show(root_ui, |ui| {
                 if compact {
                     ui.horizontal_centered(|ui| {
@@ -3093,7 +3097,7 @@ impl MapperUi {
             ui.label(
                 RichText::new(
                     self.t(
-                        "每个客户端只加载本端采集资料；同一物品在不同服务器使用各自核对的坐标。",
+                        "采集坐标适用于水蓝魔力（BlueCG）。若资料与游戏中的位置不符，请以游戏内实际位置为准。",
                     ),
                 )
                 .small(),
@@ -3118,7 +3122,7 @@ impl MapperUi {
         ui.label(self.t("许可证：MIT"));
         ui.label(
             self.t(
-                "联机迷宫探索默认开启。读取迷宫时共享地形、楼梯和跳转点，并发送角色名统计贡献。可在设置中关闭。",
+                "联机迷宫探索默认开启。进入迷宫后会在后台共享地形、楼梯和跳转点，并发送角色名统计贡献。可在设置中关闭。",
             ),
         );
         ui.label(self.t("只读声明：不写进程内存、不注入 DLL、不创建远程线程、不自动操作。"));
@@ -4184,6 +4188,7 @@ mod tests {
         let text = rendered_text_with_mapper(&view, &mut mapper);
         assert!(text.iter().any(|text| text == "停止寻找"));
         assert!(text.iter().any(|text| text == "完整匹配"));
+        assert!(text.iter().any(|text| text == "持续寻找"));
         mapper.npc_finder.confirming = true;
         assert!(rendered_text_with_mapper(&view, &mut mapper)
             .iter()
@@ -4194,6 +4199,112 @@ mod tests {
         assert!(rendered_text_with_mapper(&view, &mut mapper)
             .iter()
             .any(|text| text.contains("名称完全一致")));
+    }
+
+    #[test]
+    fn npc_finder_fits_compact_window_with_chinese_fonts() {
+        let ctx = egui::Context::default();
+        MapperUi::install_fonts(&ctx);
+        let mut view = marker_test_view(vec![]);
+        view.npc_supported = true;
+        view.chinese_script = ChineseScript::Simplified;
+        let mut mapper = MapperUi::default();
+        mapper.npc_finder.open(&view.npc_finder);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                vec2(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1]),
+            )),
+            ..Default::default()
+        };
+        let mut text = Vec::new();
+        for _ in 0..3 {
+            let output = ctx.run_ui(input.clone(), |ui| {
+                let _ = mapper.show(ui, &view);
+            });
+            for clipped in &output.shapes {
+                collect_shape_text(&clipped.shape, &mut text);
+            }
+        }
+        assert!(text.iter().any(|t| t == "持续寻找"));
+    }
+
+    #[test]
+    fn npc_finder_continuous_search_can_be_selected_and_resumed_in_a_small_window() {
+        for script in [ChineseScript::Simplified, ChineseScript::Traditional] {
+            let ctx = egui::Context::default();
+            MapperUi::install_fonts(&ctx);
+            let mut view = marker_test_view(vec![]);
+            view.chinese_script = script;
+            view.npc_supported = true;
+            view.npc_finder.available_names = (1..=5).map(|n| format!("见习医师第{n}号")).collect();
+            let mut mapper = MapperUi::default();
+            mapper.npc_finder.open(&view.npc_finder);
+            mapper.npc_finder.input = "医师".into();
+            let canvas = Rect::from_min_size(pos2(8., 152.), vec2(240., 160.));
+            let dock = Rect::from_min_size(pos2(12., 276.), vec2(232., 32.));
+            let frame = |mapper: &mut MapperUi, view: &ViewModel, events| {
+                let mut actions = Vec::new();
+                let mut popup = Rect::NOTHING;
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(520., 360.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        popup = show_search_popup(
+                            ui.ctx(),
+                            canvas,
+                            dock,
+                            &mut mapper.npc_finder,
+                            &view.npc_finder,
+                            script,
+                            &Theme::light(),
+                            &mut actions,
+                        );
+                    },
+                );
+                (output, actions, popup)
+            };
+            let press = |mapper: &mut MapperUi, view: &ViewModel, label| {
+                frame(mapper, view, vec![]);
+                frame(mapper, view, vec![]);
+                let (output, _, popup) = frame(mapper, view, vec![]);
+                assert!(canvas.contains_rect(popup), "{label}: {popup:?}");
+                frame(mapper, view, click(&output, &ui_text(label, script))).1
+            };
+            press(&mut mapper, &view, "持续寻找");
+            press(&mut mapper, &view, "继续");
+            press(&mut mapper, &view, "返回修改");
+            press(&mut mapper, &view, "继续");
+            let actions = press(&mut mapper, &view, "开始寻找");
+            assert!(matches!(
+                actions.as_slice(),
+                [UiAction::StartNpcFinder { name, exact: false, continuous: true }] if name == "医师"
+            ));
+
+            view.npc_finder.continuous = true;
+            view.npc_finder.exact = true;
+            view.npc_finder.state = crate::view_model::NpcFinderViewState::Searching {
+                target_name: "医师".into(),
+                paused: false,
+            };
+            assert!(rendered_text(&view)
+                .iter()
+                .any(|s| s.contains(&ui_text("持续寻找", script))));
+            mapper.npc_finder.open(&view.npc_finder);
+            press(&mut mapper, &view, "继续");
+            let summary = rendered_text_with_mapper(&view, &mut mapper).join(" ");
+            for rule in ["持续寻找", "不重复提醒", "连续 3 次", "按原条件"] {
+                assert!(summary.contains(&ui_text(rule, script)), "{summary}");
+            }
+            let actions = press(&mut mapper, &view, "开始寻找");
+            assert!(matches!(
+                actions.as_slice(),
+                [UiAction::StartNpcFinder { name, exact: true, continuous: true }] if name == "医师"
+            ));
+        }
     }
 
     #[test]
@@ -4498,6 +4609,7 @@ mod tests {
         let local = stair_label(&view, &point);
         assert!(!local.contains("共享"));
         view.sharing.enabled = true;
+        assert!(rendered_text(&view).iter().any(|s| s == "本机图"));
         view.sharing.connected = true;
         Arc::make_mut(&mut view.sharing.stairs).insert(point.cell);
         assert_eq!(stair_label(&view, &point), format!("{local} · 共享"));
@@ -4537,7 +4649,6 @@ mod tests {
         ctx.memory_mut(|m| m.set_everything_is_visible(true));
         let mut view = marker_test_view(vec![]);
         view.sharing.enabled = true;
-        view.sharing.endpoint = "wss://example.org/v1/maze/sync".into();
         let mut mapper = MapperUi::default();
         for (width, script, enabled) in [
             (280., ChineseScript::Simplified, false),
@@ -4598,6 +4709,83 @@ mod tests {
                     .collect::<Vec<_>>()
             );
         }
+    }
+
+    fn click(output: &egui::FullOutput, label: &str) -> Vec<egui::Event> {
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|item| match &item.shape {
+                Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"));
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        for pressed in [true, false] {
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        events
+    }
+    #[test]
+    fn online_panel_hides_the_sync_address_and_allows_realm_input() {
+        let ctx = egui::Context::default();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let mut panel = crate::online_panel::OnlinePanel::default();
+        let mut view = marker_test_view(vec![]);
+        let mut frame = |view: &ViewModel, events| {
+            let mut actions = Vec::new();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| panel.show(ui, view, &mut actions),
+            );
+            (output, actions)
+        };
+        for script in [ChineseScript::Simplified, ChineseScript::Traditional] {
+            view.chinese_script = script;
+            for enabled in [false, true] {
+                view.sharing.enabled = enabled;
+                let (output, _) = frame(&view, vec![]);
+                let mut text = Vec::new();
+                for item in &output.shapes {
+                    collect_shape_text(&item.shape, &mut text);
+                }
+                assert!(
+                    text.iter().all(|s| {
+                        !s.contains("://")
+                            && !s.contains("/v1/maze/sync")
+                            && !s.contains(&ui_text("服务地址", script))
+                    }),
+                    "{text:?}"
+                );
+                assert!(text.contains(&ui_text("区服与共享说明", script)));
+                assert!(text.contains(&ui_text("共享道路", script)));
+            }
+        }
+
+        view.chinese_script = ChineseScript::Simplified;
+        view.sharing.enabled = false;
+        let (output, _) = frame(&view, vec![]);
+        frame(&view, click(&output, "未识别时可补填完整线路，如 露比 I"));
+        let (output, _) = frame(&view, vec![egui::Event::Paste("露比 II".into())]);
+        let (_, actions) = frame(&view, click(&output, "开启共享"));
+        assert!(matches!(
+            actions.as_slice(),
+            [UiAction::SetSharing(Some(config))] if config.fallback_line == "露比 II"
+        ));
+        view.sharing.enabled = true;
+        let (output, _) = frame(&view, vec![]);
+        let (_, actions) = frame(&view, click(&output, "关闭共享"));
+        assert!(matches!(actions.as_slice(), [UiAction::SetSharing(None)]));
     }
 
     #[test]

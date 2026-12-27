@@ -4,34 +4,47 @@ use cg_map::MarkerKind;
 mod delta;
 
 #[test]
-fn sharing_requires_consent_and_a_valid_endpoint_and_channel() {
+fn service_is_fixed_across_legacy_settings_and_toggles() {
+    const EXPECTED: &str = "wss://64.176.45.23:60001/v1/maze/sync";
+    for url in [
+        "ws://127.0.0.1:60001/v1/maze/sync",
+        "wss://example.org/v1/maze/sync",
+    ] {
+        let settings = serde_json::from_value(serde_json::json!({
+            "sync_endpoint": url, "sync_endpoint_version": 1, "sync_enabled": true
+        }))
+        .unwrap();
+        let mut online = Online::from_settings(&settings);
+        assert!(online.enabled());
+        assert_eq!(online.endpoint.url(), EXPECTED);
+        online.configure(None);
+        assert!(!online.view("").enabled);
+        assert_eq!(online.endpoint.url(), EXPECTED);
+        online.configure(Some(ShareConfig {
+            fallback_line: "露比 I".into(),
+        }));
+        assert!(online.enabled());
+        assert_eq!(online.endpoint.url(), EXPECTED);
+        let view = online.view("狮子 II");
+        assert_eq!(view.server, "狮子");
+        assert_eq!(view.line, "II");
+    }
+}
+
+#[test]
+fn sharing_requires_consent_and_a_valid_channel() {
     let mut online = Online::default();
     assert!(!online.enabled());
     assert!(!online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "露比 I"));
-    for url in [
-        "http://localhost",
-        "ws://map.example.org",
-        "wss://user@example.org",
-        "wss://example.org/?token=1",
-        "wss://example.org/other",
-    ] {
-        assert!(endpoint(url).is_none(), "{url}");
-    }
-    assert_eq!(
-        endpoint("ws://127.0.0.1:8080").unwrap(),
-        "ws://127.0.0.1:8080/v1/maze/sync"
-    );
-    let config = ShareConfig {
-        endpoint: "wss://map.example.org".into(),
-        ..Default::default()
-    };
-    assert_eq!(
-        online.configure(Some(config)).unwrap(),
-        "wss://map.example.org/v1/maze/sync"
-    );
+    online.configure(Some(ShareConfig::default()));
     assert!(!online.prepare("map/1/2/3.dat", ClientKind::BlueCg, ""));
     assert!(online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "露比"));
     assert!(!online.prepare("map/1/2/3.dat", ClientKind::MainlandClassic3000, "露比"));
+    assert!(!online.prepare("map/1/2/3.dat", ClientKind::MainlandClassic3000, "露比 I"));
+    let mut unsupported = sample();
+    unsupported.profile = ClientKind::MainlandClassic3000;
+    online.sample("露比 I", unsupported);
+    assert!(online.worker.is_none());
     assert!(!online.prepare("map/0/3.dat", ClientKind::BlueCg, "露比 I"));
     assert!(online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "露比 I"));
     online.set_character("甲");
@@ -45,12 +58,9 @@ fn sharing_requires_consent_and_a_valid_endpoint_and_channel() {
 #[test]
 fn manual_line_only_fills_missing_data_for_the_current_realm() {
     let mut online = Online::default();
-    online
-        .configure(Some(ShareConfig {
-            endpoint: "ws://localhost:8080".into(),
-            fallback_line: "雙子座 II".into(),
-        }))
-        .unwrap();
+    online.configure(Some(ShareConfig {
+        fallback_line: "雙子座 II".into(),
+    }));
     assert_eq!(online.channel(""), Channel::parse("双子 II"));
     assert_eq!(online.channel("双子"), Channel::parse("双子 II"));
     assert!(!online.channel("狮子座").complete());
@@ -94,17 +104,11 @@ fn stalled_handshake_does_not_block_refresh_or_cancel() {
     // Accept TCP but never answer the WebSocket upgrade. A synchronous connect
     // would wait for the eight-second deadline and miss the UI progress signal.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+    let port = listener.local_addr().unwrap().port();
     let (progress, events) = std::sync::mpsc::channel();
     let (resume, start_frames) = std::sync::mpsc::channel();
     let ui = std::thread::spawn(move || {
-        let mut online = Online::default();
-        online
-            .configure(Some(ShareConfig {
-                endpoint,
-                ..Default::default()
-            }))
-            .unwrap();
+        let mut online = Online::for_loopback(port);
         online.sample("露比 I", sample());
         progress.send(()).unwrap();
         start_frames.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -157,13 +161,7 @@ fn stalled_handshake_does_not_block_refresh_or_cancel() {
 #[test]
 fn refresh_queues_composition_and_discards_obsolete_results() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut online = Online::default();
-    online
-        .configure(Some(ShareConfig {
-            endpoint: format!("ws://{}", listener.local_addr().unwrap()),
-            ..Default::default()
-        }))
-        .unwrap();
+    let mut online = Online::for_loopback(listener.local_addr().unwrap().port());
     online.sample("露比 I", sample());
     let mut remote = sample();
     remote.cells = ".D.#UD".into();
@@ -201,6 +199,17 @@ fn refresh_queues_composition_and_discards_obsolete_results() {
         assert!(started.elapsed() < Duration::from_secs(2));
         std::thread::sleep(Duration::from_millis(5));
     }
+    // Simulate an abruptly terminated worker with the last good grid still
+    // visible and no final error notification.
+    online.worker.as_mut().unwrap().output = tokio::sync::watch::channel(online.report.clone()).1;
+    online.refresh(&pixels, &terrain(), 2, true, &mut revision);
+    assert!(online.layer.is_none() && !online.composing());
+    assert!(online.view("露比 I").status.contains("本机"));
+    assert!(!online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "露比 I"));
+    online.sample("露比 I", sample());
+    assert!(online.worker.is_none());
+    online.restart_after = Some(Instant::now());
+    assert!(online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "露比 I"));
     online.configure(None);
     online.refresh(&pixels, &terrain(), 2, true, &mut revision);
     assert!(online.layer.is_none());

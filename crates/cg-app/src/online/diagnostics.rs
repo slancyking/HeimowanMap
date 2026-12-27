@@ -48,10 +48,9 @@ pub(crate) fn start(runtime_log: &Path) -> Option<LogGuard> {
         .ok()?;
     SINK.set(tx).ok()?;
     emit(format_args!(
-        "session_start version={} profile={} test_tls={}",
+        "session_start version={} profile={}",
         env!("CARGO_PKG_VERSION"),
-        cg_game::client::build_profile_id(),
-        cfg!(feature = "private-sync")
+        cg_game::client::build_profile_id()
     ));
     Some(LogGuard(Some(worker)))
 }

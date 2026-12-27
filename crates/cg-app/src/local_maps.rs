@@ -2232,6 +2232,7 @@ mod tests {
             .is_some());
     }
 
+    #[cfg(feature = "client-classic-3000")]
     #[test]
     fn mainland_classic_profile_uses_only_its_own_gathering_pack() {
         let temp = tempfile::tempdir().unwrap();

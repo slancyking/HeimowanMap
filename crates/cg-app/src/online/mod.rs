@@ -23,28 +23,25 @@ use std::{
     time::{Duration, Instant},
 };
 use transport::{Report, Worker};
-use url::{Host, Url};
 
-fn endpoint(address: &str) -> Option<String> {
-    let mut url = Url::parse(address.trim()).ok()?;
-    let local = match url.host()? {
-        Host::Domain("localhost") => true,
-        Host::Ipv4(ip) => ip.is_loopback(),
-        Host::Ipv6(ip) => ip.is_loopback(),
-        _ => false,
-    };
-    if !(url.scheme() == "wss" || (url.scheme() == "ws" && local))
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return None;
+// Never accept a network destination from settings, UI actions or game data.
+// Test binaries alone can use an isolated IPv4 loopback listener.
+#[derive(Clone, Copy, Default)]
+enum SyncEndpoint {
+    #[default]
+    Public,
+    #[cfg(test)]
+    Loopback(u16),
+}
+
+impl SyncEndpoint {
+    fn url(self) -> String {
+        match self {
+            Self::Public => "wss://64.176.45.23:60001/v1/maze/sync".into(),
+            #[cfg(test)]
+            Self::Loopback(port) => format!("ws://127.0.0.1:{port}/v1/maze/sync"),
+        }
     }
-    if url.path() == "/" {
-        url.set_path("/v1/maze/sync")
-    }
-    (url.path() == "/v1/maze/sync").then(|| url.into())
 }
 
 fn same_map(native: &MazeSample, remote: &MazeSample) -> bool {
@@ -194,10 +191,12 @@ impl Composition {
 
 #[derive(Default)]
 pub(crate) struct Online {
-    config: Option<ShareConfig>,
+    enabled: bool,
+    endpoint: SyncEndpoint,
     character: String,
     fallback: Option<Channel>,
     worker: Option<Worker>,
+    restart_after: Option<Instant>,
     report: Report,
     reread: Option<Instant>,
     base: Option<u64>,
@@ -212,40 +211,38 @@ impl Online {
     pub fn from_settings(settings: &cg_settings::Settings) -> Self {
         let mut online = Self::default();
         if settings.sync_enabled {
-            online.configure(Some(ShareConfig {
-                endpoint: settings.sync_endpoint.clone(),
-                ..Default::default()
-            }));
+            online.configure(Some(ShareConfig::default()));
         }
         online
     }
 
-    pub fn configure(&mut self, config: Option<ShareConfig>) -> Option<String> {
+    #[cfg(test)]
+    pub(crate) fn for_loopback(port: u16) -> Self {
+        Self {
+            endpoint: SyncEndpoint::Loopback(port),
+            enabled: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn configure(&mut self, config: Option<ShareConfig>) {
         sync_log!("sharing enabled={}", config.is_some());
-        *self = Self::default();
-        let mut config = config?;
-        let Some(url) = endpoint(&config.endpoint) else {
-            self.pause("请填写 wss:// 服务地址，本机可用 ws://127.0.0.1:60001");
-            return None;
+        *self = Self {
+            endpoint: self.endpoint,
+            ..Self::default()
         };
+        let Some(config) = config else { return };
         if !config.fallback_line.trim().is_empty() {
             let fallback = Channel::parse(&config.fallback_line);
             if !fallback.complete() {
                 self.pause("未能识别区服和线路，请检查线路编号");
-                return None;
+                return;
             }
             self.fallback = Some(fallback);
-            config.fallback_line.clear();
         }
-        sync_log!(
-            "configured tls={} manual_line={}",
-            url.starts_with("wss://"),
-            self.fallback.is_some()
-        );
-        config.endpoint = url.clone();
-        self.config = Some(config);
+        sync_log!("configured manual_line={}", self.fallback.is_some());
+        self.enabled = true;
         self.pause("等待开始读取并进入迷宫");
-        Some(url)
     }
 
     fn channel(&self, detected: &str) -> Channel {
@@ -261,7 +258,7 @@ impl Online {
     }
 
     pub fn enabled(&self) -> bool {
-        self.config.is_some()
+        self.enabled
     }
 
     pub fn composing(&self) -> bool {
@@ -273,6 +270,7 @@ impl Online {
             sync_log!("pause cid={} reason={status:?}", self.report.cid);
         }
         self.worker = None;
+        self.restart_after = None;
         self.pending = None;
         self.layer = None;
         self.reread = None;
@@ -281,6 +279,16 @@ impl Online {
             status: status.into(),
             ..Default::default()
         };
+    }
+
+    // A failed thread start must not force a fresh map read on every UI poll.
+    fn worker_unavailable(&mut self) {
+        self.pause("联机暂不可用，使用本机地图，稍后自动重试");
+        self.restart_after = Some(Instant::now() + Duration::from_secs(15));
+    }
+
+    fn waiting_to_restart(&self) -> bool {
+        self.restart_after.is_some_and(|when| Instant::now() < when)
     }
 
     pub fn set_character(&mut self, name: &str) {
@@ -316,7 +324,7 @@ impl Online {
             self.pause(if profile == ClientKind::BlueCg {
                 "等待识别区服"
             } else {
-                "等待识别区服和线路，若一直未识别可关闭共享后补填"
+                "当前客户端不支持联机共享"
             });
             return false;
         }
@@ -326,13 +334,16 @@ impl Online {
         }) {
             self.pause("正在切换地图、区服或线路");
         }
-        self.worker.is_none() || self.reread.is_some_and(|when| Instant::now() >= when)
+        !self.waiting_to_restart()
+            && (self.worker.is_none() || self.reread.is_some_and(|when| Instant::now() >= when))
     }
 
     pub fn sample(&mut self, detected: &str, sample: MazeSample) {
-        let Some(config) = &self.config else { return };
+        if !self.enabled {
+            return;
+        }
         let channel = self.channel(detected);
-        if !channel.ready_for(sample.profile) {
+        if !channel.ready_for(sample.profile) || self.waiting_to_restart() {
             return;
         }
         let force = self.reread.take().is_some();
@@ -367,15 +378,16 @@ impl Online {
             sample.height,
             !self.character.is_empty()
         );
+        self.restart_after = None;
         self.worker = Worker::start(
-            config.clone(),
+            self.endpoint,
             channel,
             self.character.clone(),
             Arc::new(sample),
         )
         .ok();
         if self.worker.is_none() {
-            self.pause("无法启动联机线程")
+            self.worker_unavailable();
         }
     }
 
@@ -408,6 +420,12 @@ impl Online {
                 .report
                 .reread
                 .then(|| Instant::now() + Duration::from_millis(750));
+        }
+        // Even if the worker exits without a final report, never leave its
+        // remote terrain or queued composition active for local navigation.
+        if self.report.grid.is_some() && worker.output.has_changed().is_err() {
+            self.worker_unavailable();
+            return;
         }
         let new_base = self.base != Some(revision);
         if new_base || self.report.grid.is_none() {
@@ -467,7 +485,7 @@ impl Online {
         }));
     }
 
-    pub fn view(&self, endpoint: &str, detected: &str) -> ShareView {
+    pub fn view(&self, detected: &str) -> ShareView {
         let channel = self.channel(detected);
         let status = if let Some(layer) = &self.layer {
             format!("{} · 共享 {} 格", self.report.status, layer.count)
@@ -477,11 +495,12 @@ impl Online {
             "等待本机地图与共享地图一致".into()
         } else if self.report.status.is_empty() {
             "已关闭".into()
+        } else if self.worker.is_some() {
+            format!("{} · 使用本机地图", self.report.status)
         } else {
             self.report.status.clone()
         };
         ShareView {
-            endpoint: endpoint.into(),
             server: channel.server,
             line: channel.line,
             enabled: self.enabled(),

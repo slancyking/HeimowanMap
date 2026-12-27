@@ -28,7 +28,34 @@ $checksumPath = Join-Path $DistDir $checksumName
 $giteeDist = Join-Path $DistDir "gitee"
 $manifestPath = Join-Path $giteeDist "latest.json"
 
-foreach ($path in @($assetPath, $checksumPath)) {
+# Resolve the two BlueCG manifests before contacting Gitee. A reused dist
+# directory may also contain packages from older profiles or revisions.
+$appManifest = Join-Path $DistDir "update-bluecg.json"
+$contentManifest = Join-Path $DistDir "update-bluecg-gathering.json"
+foreach ($path in @($appManifest, $contentManifest)) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "Missing signed BlueCG manifest: $path"
+    }
+    $payload = (Get-Content -LiteralPath $path -Raw -Encoding utf8 | ConvertFrom-Json).payload
+    if ($payload.profile -cne "bluecg" -or $payload.version -cne $version -or $payload.tag -cne $Tag) {
+        throw "Signed manifest $path does not match BlueCG release $Tag."
+    }
+    if ($path -eq $contentManifest) {
+        if ($payload.pack_id -cne "gathering" -or [string]$payload.revision -notmatch '^[1-9][0-9]*$') {
+            throw "Invalid BlueCG gathering manifest: $path"
+        }
+        $contentName = "heimowan-content-bluecg-gathering-r$($payload.revision).zip"
+        $contentAsset = Join-Path $DistDir $contentName
+        $expectedName = $contentName
+    } else {
+        $expectedName = $assetName
+    }
+    if ($payload.asset.name -cne $expectedName) {
+        throw "Expected $expectedName in signed manifest $path."
+    }
+}
+$releaseArtifacts = @($assetPath, $checksumPath, $contentAsset, "$contentAsset.sha256", $appManifest, $contentManifest)
+foreach ($path in $releaseArtifacts) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Missing release artifact: $path"
     }
@@ -276,45 +303,6 @@ $manifest = [ordered]@{
 }
 $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
 
-$releaseArtifacts = @($assetPath, $checksumPath)
-$extraPackages = @(Get-ChildItem -LiteralPath $DistDir -File -Filter "heimowan-map-$version-*.zip" |
-    Where-Object { $_.Name -ne $assetName } | Sort-Object Name)
-foreach ($package in $extraPackages) {
-    $extraChecksum = $package.FullName + ".sha256"
-    if (-not (Test-Path -LiteralPath $extraChecksum -PathType Leaf)) {
-        throw "Missing checksum for additional release package: $extraChecksum"
-    }
-    $releaseArtifacts += $package.FullName
-    $releaseArtifacts += $extraChecksum
-}
-$signedManifests = @(
-    "update-bluecg.json",
-    "update-mainland-classic-3000.json",
-    "update-bluecg-gathering.json",
-    "update-mainland-classic-3000-gathering.json"
-)
-foreach ($manifestName in $signedManifests) {
-    $signedPath = Join-Path $DistDir $manifestName
-    if (-not (Test-Path -LiteralPath $signedPath -PathType Leaf)) {
-        throw "Missing signed profile manifest: $signedPath"
-    }
-    $signed = Get-Content -LiteralPath $signedPath -Raw | ConvertFrom-Json
-    if ([string]$signed.payload.version -ne $version -or [string]$signed.payload.tag -ne $Tag) {
-        throw "Signed manifest $manifestName does not match release $Tag."
-    }
-    if ($manifestName -like "*-gathering.json") {
-        $contentAsset = Join-Path $DistDir ([string]$signed.payload.asset.name)
-        $contentChecksum = "$contentAsset.sha256"
-        foreach ($requiredContent in @($contentAsset, $contentChecksum)) {
-            if (-not (Test-Path -LiteralPath $requiredContent -PathType Leaf)) {
-                throw "Missing content asset for ${manifestName}: $requiredContent"
-            }
-        }
-        $releaseArtifacts += $contentAsset
-        $releaseArtifacts += $contentChecksum
-    }
-    $releaseArtifacts += $signedPath
-}
 $releaseArtifacts += $manifestPath
 
 $attachmentsUrl = "$apiBase/releases/$releaseId/attach_files"

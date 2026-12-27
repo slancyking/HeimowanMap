@@ -147,6 +147,7 @@ pub fn read_snapshot(
         player,
         collision_mode,
         portals,
+        npc_list_valid: include_npcs && map_units.is_some(),
         npcs,
     }
 }

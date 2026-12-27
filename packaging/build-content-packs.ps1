@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][ValidateRange(1, [uint64]::MaxValue)][uint64]$Revision,
-    [string]$DistDir = "dist"
+    [string]$DistDir = "dist",
+    [ValidateSet("bluecg", IgnoreCase = $false)][string]$ClientProfile = "bluecg"
 )
 
 $ErrorActionPreference = "Stop"
@@ -44,7 +45,5 @@ New-Item -ItemType Directory -Path $stageRoot -Force | Out-Null
     items = @($items.ToArray())
     locations = @($locations.ToArray())
 } | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $bluePath -Encoding utf8NoBOM
-Write-Zip -Profile "bluecg" -JsonPath $bluePath
-
-Write-Zip -Profile "mainland-classic-3000" -JsonPath (Join-Path $data "mainland_classic_gathering.json")
+Write-Zip -Profile $ClientProfile -JsonPath $bluePath
 Remove-Item -LiteralPath $stageRoot -Recurse -Force

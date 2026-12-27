@@ -9,7 +9,9 @@
       "artifact_suffix": "",
       "output_directory": "bluecg",
       "target_directory": "clients/bluecg"
-    },
+    }
+  },
+  "disabled_profiles": {
     "mainland-classic-3000": {
       "display_name": "大陆怀旧服 3.0.0",
       "product_name": "黑魔丸怀旧服地图助手",

@@ -110,6 +110,7 @@ pub fn read_mainland_classic_snapshot(
         player,
         collision_mode: Some(profile.collision_mode),
         portals: Vec::new(),
+        npc_list_valid: include_npcs && !npcs.is_empty(),
         npcs,
     }
 }

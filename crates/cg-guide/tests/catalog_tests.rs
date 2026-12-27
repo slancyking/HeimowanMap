@@ -2,6 +2,14 @@ use cg_guide::catalog::{LearnedMapStore, MapCatalog};
 use std::path::Path;
 
 #[test]
+fn paused_mainland_classic_profile_has_an_empty_catalog() {
+    let catalog = MapCatalog::bundled_for_profile(cg_guide::MAINLAND_CLASSIC_PROFILE).unwrap();
+    assert_eq!(catalog.profile(), cg_guide::MAINLAND_CLASSIC_PROFILE);
+    assert!(catalog.entries().is_empty());
+}
+
+#[cfg(feature = "bundled-mainland-classic-guides")]
+#[test]
 fn mainland_classic_catalog_has_only_classic_identities_and_bindings() {
     let catalog = MapCatalog::mainland_classic_bundled().unwrap();
 

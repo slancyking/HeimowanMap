@@ -5,17 +5,22 @@ use eframe::egui::{self, RichText};
 
 #[derive(Default)]
 pub(crate) struct OnlinePanel {
-    draft: Option<ShareConfig>,
+    draft: ShareConfig,
 }
 
 impl OnlinePanel {
     pub fn show(&mut self, ui: &mut egui::Ui, view: &ViewModel, actions: &mut Vec<UiAction>) {
         let t = |text: &str| ui_text(text, view.chinese_script);
         let state = &view.sharing;
-        let draft = self.draft.get_or_insert_with(|| ShareConfig {
-            endpoint: state.endpoint.clone(),
-            ..Default::default()
-        });
+        let draft = &mut self.draft;
+        let blue = view.active_client == cg_core::ClientKind::BlueCg;
+        let can_fill = !state.enabled
+            && state.line.is_empty()
+            && (!blue || state.server.is_empty())
+            && matches!(view.connection, ConnectionStatus::Online);
+        if !can_fill {
+            draft.fallback_line.clear();
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(t("联机迷宫探索")).size(20.0).strong());
             if state.enabled {
@@ -50,7 +55,7 @@ impl OnlinePanel {
             }
             ui.small(t("已关闭共享。只显示本机地图，不上传或接收迷宫数据。"));
         }
-        egui::CollapsingHeader::new(t("服务地址与共享说明"))
+        egui::CollapsingHeader::new(t("区服与共享说明"))
             .id_salt("online-exploration")
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -66,10 +71,6 @@ impl OnlinePanel {
                         ui.small(t(name));
                     }
                 });
-                let blue = view.active_client == cg_core::ClientKind::BlueCg;
-                let can_fill = state.line.is_empty()
-                    && (!blue || state.server.is_empty())
-                    && matches!(view.connection, ConnectionStatus::Online);
                 if !state.line.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(t(&format!("区服 {} · 线路 {}", state.server, state.line)));
@@ -84,30 +85,17 @@ impl OnlinePanel {
                 } else {
                     ui.label(t("等待自动识别区服和线路"));
                 }
-                ui.label(t("服务地址"));
-                if state.enabled {
-                    ui.add(egui::Label::new(&state.endpoint).wrap());
-                    draft.fallback_line.clear();
-                } else {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut draft.endpoint)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("wss://map.example.com/v1/maze/sync"),
-                    );
-                    if can_fill {
-                        let hint = if state.server.is_empty() {
-                            "未识别时可补填完整线路，如 露比 I"
-                        } else {
-                            "未识别时可补填线路编号，如 I"
-                        };
-                        ui.add(
-                            egui::TextEdit::singleline(&mut draft.fallback_line)
-                                .desired_width(f32::INFINITY)
-                                .hint_text(t(hint)),
-                        );
+                if can_fill {
+                    let hint = if state.server.is_empty() {
+                        "未识别时可补填完整线路，如 露比 I"
                     } else {
-                        draft.fallback_line.clear();
-                    }
+                        "未识别时可补填线路编号，如 I"
+                    };
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.fallback_line)
+                            .desired_width(f32::INFINITY)
+                            .hint_text(t(hint)),
+                    );
                 }
                 let scope = if blue {
                     "同区服全线共享，地图匹配后可沿共享道路规划路线。"
@@ -115,7 +103,9 @@ impl OnlinePanel {
                     "同区服同线路共享，地图匹配后可沿共享道路规划路线。"
                 };
                 ui.small(t(scope));
-                ui.small(t("关闭后会移除共享区域，改用本机地图规划路线。"));
+                ui.small(t(
+                    "连不上或断线时，助手使用本机地图规划路线。遇到临时网络故障会在后台自动重连。关闭共享会移除共享区域并停止重连。",
+                ));
                 ui.small(t(
                     "地图缓存 8 小时。角色名和首次共享的格数会长期保留，用于贡献排行。",
                 ));

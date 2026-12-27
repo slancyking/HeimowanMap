@@ -125,9 +125,25 @@ fn reads_identity_map_path_coordinates_and_npcs_from_memory() {
         (snapshot.portals[0].east, snapshot.portals[0].south),
         (116, 64)
     );
+    assert!(snapshot.npc_list_valid);
     assert_eq!(snapshot.npcs.len(), 1);
     assert_eq!(snapshot.npcs[0].name, "士兵");
     assert_eq!((snapshot.npcs[0].east, snapshot.npcs[0].south), (7, 9));
+}
+
+#[test]
+fn empty_npc_list_is_valid_only_when_the_unit_table_was_read() {
+    let mut memory = FakeMemory(HashMap::new());
+    assert!(!read_snapshot(&memory, &BLUECG, true).npc_list_valid);
+    put(
+        &mut memory.0,
+        BLUECG.map_unit_table_address,
+        vec![0; BLUECG.map_unit_record_size * BLUECG.map_unit_max_records],
+    );
+    assert!(!read_snapshot(&memory, &BLUECG, false).npc_list_valid);
+    let empty = read_snapshot(&memory, &BLUECG, true);
+    assert!(empty.npc_list_valid);
+    assert!(empty.npcs.is_empty());
 }
 
 #[test]

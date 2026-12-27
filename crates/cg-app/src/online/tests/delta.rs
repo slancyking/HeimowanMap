@@ -30,10 +30,7 @@ fn local(prefix: &str) -> Arc<MazeSample> {
 async fn start() -> (TcpListener, Worker) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let worker = Worker::start(
-        ShareConfig {
-            endpoint: format!("ws://{}/v1/maze/sync", listener.local_addr().unwrap()),
-            ..Default::default()
-        },
+        SyncEndpoint::Loopback(listener.local_addr().unwrap().port()),
         Channel::parse("露比 I"),
         String::new(),
         local("."),
@@ -238,13 +235,7 @@ async fn forced_rereads_and_instance_changes_must_not_be_elided() {
     let (listener, worker) = start().await;
     let mut socket = accept(&listener, true, true).await;
     read(&mut socket).await;
-    let mut online = Online::default();
-    online
-        .configure(Some(ShareConfig {
-            endpoint: format!("ws://{}", listener.local_addr().unwrap()),
-            ..Default::default()
-        }))
-        .unwrap();
+    let mut online = Online::for_loopback(listener.local_addr().unwrap().port());
     online.worker = Some(worker);
     reply(
         &mut socket,
@@ -411,13 +402,7 @@ async fn invalid_delta_never_enters_the_shared_layer() {
 #[tokio::test]
 async fn dimension_switch_isolates_in_flight_snapshots_and_allows_revalidation() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut online = Online::default();
-    online
-        .configure(Some(ShareConfig {
-            endpoint: format!("ws://{}", listener.local_addr().unwrap()),
-            ..Default::default()
-        }))
-        .unwrap();
+    let mut online = Online::for_loopback(listener.local_addr().unwrap().port());
     let line = "露比 I";
     online.sample(line, (*local(".")).clone());
     let mut old = accept(&listener, true, true).await;
@@ -448,6 +433,29 @@ async fn dimension_switch_isolates_in_flight_snapshots_and_allows_revalidation()
     assert_eq!(confirmation["sample"], json!(sample()));
     assert_eq!(confirmation["seq"], 1);
     assert!(confirmation["instance"].is_null());
+}
+
+#[tokio::test]
+#[ignore = "exercises the real eight-second network timeout"]
+async fn timed_out_handshake_recovers_with_latest_local_map() {
+    let (listener, mut worker) = start().await;
+    let (_stalled, _) = timeout(LIMIT, listener.accept()).await.unwrap().unwrap();
+    timeout(Duration::from_secs(12), worker.output.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    let report = worker.output.borrow_and_update().clone();
+    assert!(report.grid.is_none() && report.status.contains("重试"));
+    worker.submit(local(".#"), false);
+    let mut socket = accept(&listener, true, true).await;
+    assert_eq!(
+        read(&mut socket).await["sample"]["cells"],
+        local(".#").cells
+    );
+    assert!(reply(&mut socket, &mut worker, snapshot(".#U"))
+        .await
+        .grid
+        .is_some());
 }
 
 #[tokio::test]
@@ -558,10 +566,7 @@ async fn hundred_workers_follow_then_branch_out() {
     let mut workers = (0..NUM)
         .map(|i| {
             Worker::start(
-                ShareConfig {
-                    endpoint: format!("{addr}/v1/maze/sync"),
-                    ..Default::default()
-                },
+                SyncEndpoint::Loopback(port),
                 Channel::parse("露比 I"),
                 format!("walker{i}"),
                 grid(0, None),

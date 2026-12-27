@@ -5,8 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-# The normal release is the original BlueCG product. Other client builds are
-# selected explicitly with --no-default-features --features <profile>.
+# Only the BlueCG product is enabled.
 default = ["client-bluecg"]
 client-bluecg = [
     "cg-game/client-bluecg",
@@ -14,12 +13,8 @@ client-bluecg = [
     "cg-route/bundled-bluecg-static-data",
     "cg-guide/bundled-bluecg-guides",
 ]
-client-classic-3000 = ["cg-game/client-classic-3000", "cg-guide/bundled-mainland-classic-guides"]
-client-all = ["client-bluecg", "client-classic-3000"]
-private-sync = ["dep:rustls", "tokio-tungstenite/rustls-tls-webpki-roots"]
 
 [dependencies]
-rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 cg-core = { path = "../cg-core" }
 cg-adapter-api = { path = "../cg-adapter-api" }
 cg-map = { path = "../cg-map" }
@@ -58,3 +53,7 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 tempfile.workspace = true
 
+# Keep dormant source guards checked without declaring a Cargo feature that
+# --all-features could reactivate.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("client-classic-3000"))'] }

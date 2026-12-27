@@ -23,6 +23,15 @@ fn only_location<'a>(
 }
 
 #[test]
+fn paused_mainland_classic_profile_has_an_empty_gathering_pack() {
+    let pack = GatheringPack::bundled_for_profile(cg_guide::MAINLAND_CLASSIC_PROFILE).unwrap();
+    assert!(pack.sources().is_empty());
+    assert!(pack.items().is_empty());
+    assert!(pack.locations().is_empty());
+    assert!(pack.available_skills().is_empty());
+}
+
+#[test]
 fn bundled_guides_and_hunting_supplement_keep_the_four_skills() {
     let pack = GatheringPack::bundled().unwrap();
     assert_eq!(pack.schema_version(), 1);

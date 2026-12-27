@@ -52,7 +52,6 @@ pub struct Settings {
     pub follow_player: bool,
     pub stair_guidance: bool,
     pub sync_enabled: bool,
-    pub sync_endpoint: String,
     pub gathering_visible: bool,
     pub gathering_mining_visible: bool,
     pub gathering_hunting_visible: bool,
@@ -84,7 +83,6 @@ impl Default for Settings {
             follow_player: true,
             stair_guidance: true,
             sync_enabled: true,
-            sync_endpoint: "ws://127.0.0.1:60001/v1/maze/sync".into(),
             gathering_visible: false,
             gathering_mining_visible: true,
             gathering_hunting_visible: true,
@@ -242,6 +240,7 @@ pub fn read_settings_without_writing(path: &Path) -> Option<Settings> {
 fn decode_settings(text: &str) -> Result<Settings, serde_json::Error> {
     let value: serde_json::Value = serde_json::from_str(text)?;
     let legacy_without_preference = value.get("language_preference").is_none();
+    // Unknown fields from older builds (including sync_endpoint) are ignored.
     let mut settings: Settings = serde_json::from_value(value)?;
     // Older versions had no automatic mode. A stored simplified script must
     // therefore have been an explicit user choice; traditional remains the
@@ -292,34 +291,35 @@ mod tests {
         let off = decode_settings(r#"{"sync_enabled":false,"sync_endpoint":"wss://example.org"}"#)
             .unwrap();
         let restored = decode_settings(&serde_json::to_string(&off).unwrap()).unwrap();
-        assert_eq!(restored.sync_endpoint, "wss://example.org");
-        assert_eq!(
-            serde_json::to_value(restored).unwrap()["sync_enabled"],
-            false
-        );
+        assert!(!restored.sync_enabled);
     }
 
     #[test]
-    fn maze_endpoint_defaults_to_60001_but_keeps_explicit_ports() {
-        assert_eq!(
-            Settings::default().sync_endpoint,
-            "ws://127.0.0.1:60001/v1/maze/sync"
-        );
-        let saved =
-            decode_settings(r#"{"sync_endpoint":"ws://127.0.0.1:8080/v1/maze/sync"}"#).unwrap();
-        assert_eq!(saved.sync_endpoint, "ws://127.0.0.1:8080/v1/maze/sync");
-    }
-
-    #[test]
-    fn legacy_sync_server_does_not_override_the_game_or_persist() {
-        let legacy =
-            decode_settings(r#"{"sync_server":"旧区服","sync_endpoint":"wss://example.org"}"#)
-                .unwrap();
-        assert_eq!(legacy.sync_endpoint, "wss://example.org");
-        assert!(serde_json::to_value(legacy)
-            .unwrap()
-            .get("sync_server")
-            .is_none());
+    fn obsolete_connection_settings_are_ignored_and_never_written_back() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let store = SettingsStore::new(&path, root.path().join("fallback.json"));
+        for endpoint in [
+            serde_json::json!("ws://127.0.0.1:60001/v1/maze/sync"),
+            serde_json::json!("wss://example.org:60001/v1/maze/sync"),
+            serde_json::json!({"invalid":"address"}),
+        ] {
+            let input = serde_json::json!({
+                "sync_endpoint": endpoint, "sync_endpoint_version": 1,
+                "sync_server": "旧区服", "sync_enabled": false, "dark_mode": true,
+            });
+            fs::write(&path, input.to_string()).unwrap();
+            let settings = store.load();
+            assert!(!settings.sync_enabled);
+            assert!(settings.dark_mode);
+            store.save(&settings).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            for key in ["sync_endpoint", "sync_endpoint_version", "sync_server"] {
+                assert!(saved.get(key).is_none(), "{key}");
+            }
+            assert_eq!(store.load(), settings);
+        }
     }
 
     #[test]

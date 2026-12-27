@@ -7,12 +7,14 @@ use eframe::egui::{
 use std::time::Duration;
 
 const CANDIDATE_LIMIT: usize = 5;
+const CONTINUOUS_HINT: &str = "连续 3 次未见目标后，按原条件重新寻找";
 
 #[derive(Default)]
 pub struct NpcFinderUi {
     pub open: bool,
     pub input: String,
     exact: bool,
+    continuous: bool,
     pub confirming: bool,
     pub error: Option<String>,
     focus_pending: bool,
@@ -23,6 +25,7 @@ impl NpcFinderUi {
         self.open = true;
         self.input = finder.target_name().unwrap_or_default().to_owned();
         self.exact = finder.exact;
+        self.continuous = finder.target_name().is_some() && finder.continuous;
         self.edit();
     }
 
@@ -104,8 +107,14 @@ pub(crate) fn show_search_popup(
                 .inner_margin(14.0)
                 .show(ui, |ui| {
                     ui.set_width(popup_width - 28.0);
+                    ui.set_max_height(canvas.height() - 32.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(ui_text("找NPC", script)).strong().size(16.0));
+                        let title = if state.confirming && state.continuous {
+                            "找NPC · 持续寻找"
+                        } else {
+                            "找NPC"
+                        };
+                        ui.label(RichText::new(ui_text(title, script)).strong().size(16.0));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .small_button("×")
@@ -139,27 +148,31 @@ pub(crate) fn show_search_popup(
     rect
 }
 
-fn input_content(
+fn input_fields(
     ui: &mut egui::Ui,
     state: &mut NpcFinderUi,
     finder: &NpcFinderView,
     script: ChineseScript,
     theme: &Theme,
-    actions: &mut Vec<UiAction>,
-) {
+) -> bool {
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut state.exact, ui_text("完整匹配", script));
-        let hint = if state.exact {
-            "只找名称完全相同的 NPC"
-        } else {
-            "名称中包含关键词即可"
-        };
-        ui.label(
-            RichText::new(ui_text(hint, script))
-                .small()
-                .color(theme.muted),
-        );
+        ui.checkbox(&mut state.exact, ui_text("完整匹配", script))
+            .on_hover_text(ui_text("只找名称完全相同的 NPC", script));
+        ui.checkbox(&mut state.continuous, ui_text("持续寻找", script))
+            .on_hover_text(ui_text(CONTINUOUS_HINT, script));
     });
+    let hint = if state.continuous {
+        CONTINUOUS_HINT
+    } else if state.exact {
+        "只找名称完全相同的 NPC"
+    } else {
+        "名称中包含关键词即可"
+    };
+    ui.label(
+        RichText::new(ui_text(hint, script))
+            .small()
+            .color(theme.muted),
+    );
     ui.add_space(4.0);
     let response = ui.add(
         egui::TextEdit::singleline(&mut state.input)
@@ -198,14 +211,25 @@ fn input_content(
             }
         });
     }
+    enter
+}
 
-    let mut proceed = false;
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+fn input_content(
+    ui: &mut egui::Ui,
+    state: &mut NpcFinderUi,
+    finder: &NpcFinderView,
+    script: ChineseScript,
+    theme: &Theme,
+    actions: &mut Vec<UiAction>,
+) {
+    let enter = above_actions(ui, "npc-input", |ui| {
+        input_fields(ui, state, finder, script, theme)
+    });
+    let proceed = action_row(ui, |ui| {
         let primary = ui.add(
             egui::Button::new(RichText::new(ui_text("继续", script)).color(Color32::WHITE))
                 .fill(theme.accent),
         );
-        proceed = primary.clicked();
         if ui.button(ui_text("关闭", script)).clicked() {
             state.close();
         }
@@ -213,6 +237,7 @@ fn input_content(
             actions.push(UiAction::StopNpcFinder);
             state.close();
         }
+        primary.clicked()
     });
     if state.open && (proceed || enter) {
         if state.input.trim().is_empty() {
@@ -222,6 +247,28 @@ fn input_content(
             state.confirming = true;
         }
     }
+}
+
+// Center the buttons within one row, independent of the remaining canvas height.
+fn action_row(ui: &mut egui::Ui, buttons: impl FnOnce(&mut egui::Ui) -> bool) -> bool {
+    ui.add_space(4.0);
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+        egui::Layout::right_to_left(egui::Align::Center),
+        buttons,
+    )
+    .inner
+}
+
+// Keep the action buttons in reach even on narrow maps with long NPC names.
+fn above_actions<R>(ui: &mut egui::Ui, id: &str, content: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let footer = ui.spacing().interact_size.y + ui.spacing().item_spacing.y + 8.0;
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .min_scrolled_height(18.0)
+        .max_height((ui.available_height() - footer).max(18.0))
+        .show(ui, content)
+        .inner
 }
 
 fn confirm_content(
@@ -237,44 +284,59 @@ fn confirm_content(
     } else {
         "寻找名称包含以下关键词的 NPC？"
     };
-    ui.label(RichText::new(ui_text(question, script)).strong().size(17.0));
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new(&target_name)
-            .strong()
-            .size(18.0)
-            .color(theme.accent),
-    );
-    ui.add_space(4.0);
-    for rule in [
-        "✓ 简体／繁体、全角／半角、前后空格视为相同",
-        "✓ 多个 NPC 符合条件时，导航到最近的一个",
-        "✓ 换图后继续寻找，直到你点击停止寻找",
-        "✓ 每次进图首次找到时提醒并自动导航",
-    ] {
+    let [alert, missing, navigation] = if state.continuous {
+        [
+            "原目标在场时不重复提醒",
+            CONTINUOUS_HINT,
+            "优先找最近的目标，保留手动路线",
+        ]
+    } else {
+        [
+            "每次进图首次找到时提醒",
+            "目标离开视野后保留最后位置",
+            "自动导航到最近的目标",
+        ]
+    };
+    above_actions(ui, "npc-confirm", |ui| {
+        ui.label(RichText::new(ui_text(question, script)).strong().size(17.0));
+        ui.add_space(4.0);
         ui.label(
-            RichText::new(ui_text(rule, script))
-                .small()
-                .color(theme.text.gamma_multiply(0.86)),
+            RichText::new(&target_name)
+                .strong()
+                .size(18.0)
+                .color(theme.accent),
         );
-    }
-    ui.add_space(4.0);
+        ui.add_space(4.0);
+        for rule in [
+            alert,
+            missing,
+            navigation,
+            "换图后继续寻找",
+            "简繁、全半角及首尾空格不影响匹配",
+        ] {
+            ui.label(
+                RichText::new(format!("✓ {}", ui_text(rule, script)))
+                    .small()
+                    .color(theme.text.gamma_multiply(0.86)),
+            );
+        }
+    });
     let enter = ui.input(|input| input.key_pressed(Key::Enter));
-    let mut start = false;
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    let start = action_row(ui, |ui| {
         let primary = ui.add(
             egui::Button::new(RichText::new(ui_text("开始寻找", script)).color(Color32::WHITE))
                 .fill(theme.accent),
         );
-        start = primary.clicked();
         if ui.button(ui_text("返回修改", script)).clicked() {
             state.edit();
         }
+        primary.clicked()
     });
     if start || enter {
         actions.push(UiAction::StartNpcFinder {
             name: target_name,
             exact: state.exact,
+            continuous: state.continuous,
         });
         state.close();
     }
@@ -303,12 +365,17 @@ pub(crate) fn show_status_overlay(
                 target_name,
                 paused,
             } => {
-                let raw = if *paused {
-                    format!("◎ 等待地图恢复：{target_name}")
-                } else if finder.exact {
-                    format!("◎ 正在找：{target_name}（完整匹配）")
+                let mode = if finder.continuous {
+                    "持续寻找"
                 } else {
-                    format!("◎ 正在找：名称包含「{target_name}」")
+                    "正在找"
+                };
+                let raw = if *paused {
+                    format!("◎ {mode}「{target_name}」· 等待地图恢复")
+                } else if finder.exact {
+                    format!("◎ {mode}「{target_name}」（完整匹配）")
+                } else {
+                    format!("◎ {mode} · 名称包含「{target_name}」")
                 };
                 egui::Frame::new()
                     .fill(theme.surface)
@@ -316,7 +383,8 @@ pub(crate) fn show_status_overlay(
                     .corner_radius(18.0)
                     .inner_margin(egui::Margin::symmetric(12, 7))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.set_max_width((canvas.width() - 42.0).clamp(160.0, 520.0));
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(
                                 RichText::new(ui_text(&raw, script))
                                     .strong()
@@ -356,7 +424,7 @@ pub(crate) fn show_status_overlay(
                     *navigating,
                     *remaining_steps,
                     *direction,
-                    finder.sound_enabled,
+                    finder,
                     theme,
                     script,
                     actions,
@@ -379,7 +447,7 @@ fn found_content(
     navigating: bool,
     remaining_steps: Option<usize>,
     direction: Option<&str>,
-    sound_enabled: bool,
+    finder: &NpcFinderView,
     theme: &Theme,
     script: ChineseScript,
     actions: &mut Vec<UiAction>,
@@ -431,7 +499,7 @@ fn found_content(
             };
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(if sound_enabled { "♪" } else { "●" })
+                    RichText::new(if finder.sound_enabled { "♪" } else { "●" })
                         .size(24.0)
                         .color(theme.selection),
                 );
@@ -446,6 +514,9 @@ fn found_content(
                             .small()
                             .color(theme.text.gamma_multiply(0.82)),
                     );
+                    if finder.continuous {
+                        ui.small(ui_text("持续寻找中，点击“知道了”只收起提醒", script));
+                    }
                 });
             });
             ui.add_space(2.0);
@@ -497,6 +568,79 @@ pub(crate) fn paint_found_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn npc_finder_buttons_stay_close_to_content_on_tall_maps() {
+        let ctx = Context::default();
+        crate::app::MapperUi::install_fonts(&ctx);
+        let mut finder = NpcFinderView {
+            state: NpcFinderViewState::Searching {
+                target_name: "医师".into(),
+                paused: false,
+            },
+            ..Default::default()
+        };
+        let mut state = NpcFinderUi::default();
+        state.open(&finder);
+        let canvas = Rect::from_min_size(Pos2::ZERO, egui::vec2(920., 840.));
+        let dock = Rect::from_min_size(pos2(300., 800.), egui::vec2(320., 32.));
+        let mut popup = Rect::NOTHING;
+        for (confirming, candidates, last, primary) in [
+            (false, 0, "医师", "继续"),
+            (false, 5, "● 见习医师5", "继续"),
+            (true, 0, "✓ 简繁、全半角及首尾空格不影响匹配", "开始寻找"),
+            (false, 0, "医师", "继续"),
+        ] {
+            state.confirming = confirming;
+            finder.available_names = (1..=candidates).map(|n| format!("见习医师{n}")).collect();
+            let mut frame = || {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(canvas),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        popup = show_search_popup(
+                            ui.ctx(),
+                            canvas,
+                            dock,
+                            &mut state,
+                            &finder,
+                            ChineseScript::Simplified,
+                            &Theme::light(),
+                            &mut Vec::new(),
+                        );
+                    },
+                )
+            };
+            frame();
+            frame();
+            let output = frame();
+            let text_rect = |label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|item| match &item.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => {
+                            Some(Rect::from_min_size(t.pos, t.galley.size()))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing {label}"))
+            };
+            let button = text_rect(primary);
+            let gap = button.top() - text_rect(last).bottom();
+            let padding = popup.bottom() - button.bottom();
+            assert!((0.0..=24.0).contains(&gap), "before {primary}: {gap}");
+            assert!(
+                (0.0..=30.0).contains(&padding),
+                "below {primary}: {padding}"
+            );
+            if !confirming {
+                assert!((text_rect("停止寻找").center().y - button.center().y).abs() < 1.0);
+            }
+        }
+    }
 
     #[test]
     fn nearby_candidates_follow_normalized_matching_rules() {

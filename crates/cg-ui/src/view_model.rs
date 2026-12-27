@@ -501,6 +501,7 @@ pub enum NpcFinderViewState {
 pub struct NpcFinderView {
     pub state: NpcFinderViewState,
     pub exact: bool,
+    pub continuous: bool,
     pub sound_enabled: bool,
     pub available_names: Vec<String>,
 }
@@ -537,13 +538,11 @@ impl NpcFinderView {
 
 #[derive(Clone, Debug, Default)]
 pub struct ShareConfig {
-    pub endpoint: String,
     pub fallback_line: String,
 }
 
 #[derive(Clone, Default)]
 pub struct ShareView {
-    pub endpoint: String,
     pub server: String,
     pub line: String,
     pub enabled: bool,
@@ -628,6 +627,7 @@ pub enum UiAction {
     StartNpcFinder {
         name: String,
         exact: bool,
+        continuous: bool,
     },
     DismissNpcFinder,
     StopNpcFinder,
@@ -842,10 +842,12 @@ mod tests {
     fn npc_finder_view_distinguishes_hidden_and_visible_states() {
         let hidden = NpcFinderView::default();
         assert_eq!(hidden.target_name(), None);
+        assert!(!hidden.continuous);
         assert!(!hidden.overlays_map());
 
         let searching = NpcFinderView {
             exact: false,
+            continuous: true,
             state: NpcFinderViewState::Searching {
                 target_name: "仓库管理员".into(),
                 paused: false,
@@ -858,6 +860,7 @@ mod tests {
 
         let paused = NpcFinderView {
             exact: true,
+            continuous: false,
             state: NpcFinderViewState::Found {
                 target_name: "仓库管理员".into(),
                 matched_name: "倉庫管理員".into(),
