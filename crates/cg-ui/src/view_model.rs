@@ -535,20 +535,10 @@ impl NpcFinderView {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ShareMode {
-    #[default]
-    Public,
-    Create,
-    Join,
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct ShareConfig {
     pub endpoint: String,
     pub fallback_line: String,
-    pub mode: ShareMode,
-    pub invitation: String,
 }
 
 #[derive(Clone, Default)]
@@ -559,7 +549,6 @@ pub struct ShareView {
     pub enabled: bool,
     pub connected: bool,
     pub status: String,
-    pub invitation: Option<String>,
     pub stairs: Arc<std::collections::HashSet<Cell>>,
 }
 

@@ -1,5 +1,5 @@
 use crate::theme::Theme;
-use crate::view_model::{ConnectionStatus, ShareConfig, ShareMode, UiAction, ViewModel};
+use crate::view_model::{ConnectionStatus, ShareConfig, UiAction, ViewModel};
 use cg_core::chinese::ui_text;
 use eframe::egui::{self, RichText};
 
@@ -72,39 +72,9 @@ impl OnlinePanel {
             } else {
                 draft.fallback_line.clear();
             }
-            ui.horizontal_wrapped(|ui| {
-                for (value, label) in [
-                    (ShareMode::Public, "公共频道"),
-                    (ShareMode::Create, "创建房间"),
-                    (ShareMode::Join, "加入房间"),
-                ] {
-                    ui.selectable_value(&mut draft.mode, value, t(label));
-                }
-            });
-            if draft.mode == ShareMode::Join {
-                ui.add(
-                    egui::TextEdit::singleline(&mut draft.invitation)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(t("粘贴房间邀请码")),
-                );
-            }
         });
-        if let Some(code) = &state.invitation {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(t("复制邀请码")).clicked() {
-                    ui.ctx().copy_text(code.clone());
-                }
-                ui.monospace(code);
-            });
-        }
-        ui.small(t(
-            "开启后向所填服务发送区服、线路、地图标识、已探索地形、楼梯和跳转点。仅本次运行有效。",
-        ));
-        ui.small(t(match draft.mode {
-            ShareMode::Public => "公共频道会与同区服、同线路且迷宫匹配的玩家共享。",
-            ShareMode::Create => "进入迷宫后可复制邀请码。换图后请将新码发给队友。",
-            ShareMode::Join => "邀请码仅限当前地图，需与房主在同一区服、同一线路。",
-        }));
+        ui.small(t("开启后，与同区服、同线路、同一轮迷宫的玩家共享已探索的地形、楼梯和跳转点。仅本次运行有效。"));
+        ui.small(t("服务端接收区服、线路和地图标识，地图缓存 8 小时。角色名和首次共享的格数会长期保留，用于贡献排行。"));
         ui.horizontal_wrapped(|ui| {
             if state.enabled {
                 if ui.button(t("关闭共享")).clicked() {

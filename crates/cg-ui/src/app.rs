@@ -3109,7 +3109,7 @@ impl MapperUi {
         ui.label(self.t("许可证：MIT"));
         ui.label(
             self.t(
-                "默认关闭联机探索。开启后仅共享迷宫地形、楼梯、跳转点及匹配所需信息，不包含遥测。",
+                "联机探索默认关闭。开启后共享迷宫地形、楼梯、跳转点和匹配信息，并发送角色名统计探索贡献。",
             ),
         );
         ui.label(self.t("只读声明：不写进程内存、不注入 DLL、不创建远程线程、不自动操作。"));
@@ -4500,6 +4500,10 @@ mod tests {
                 text.contains(&format!("区服 {server} · 线路 {line}")),
                 "{text:?}"
             );
+            assert!(text.iter().any(|s| s.contains("开启共享")));
+            assert!(!text
+                .iter()
+                .any(|s| s.contains("房间") || s.contains("邀请码")));
             assert!(!text
                 .iter()
                 .any(|s| s.contains("填写相同区服") || s.contains("可补填")));

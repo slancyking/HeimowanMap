@@ -2,7 +2,7 @@
 //! reads, writes and backoff without waiting for the network on the UI thread.
 use super::{Channel, Composition};
 use crate::maze::MazeSample;
-use cg_ui::view_model::{ShareConfig, ShareMode};
+use cg_ui::view_model::ShareConfig;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
@@ -17,6 +17,7 @@ use tokio_tungstenite::{
 };
 use uuid::Uuid;
 
+const CREDIT_HEADER: &str = "x-heimowan-contributions";
 const JUMP_HEADER: &str = "x-heimowan-jumps";
 
 fn wire_sample(samples: &mut watch::Receiver<Arc<MazeSample>>, jumps: bool) -> Arc<MazeSample> {
@@ -32,7 +33,6 @@ fn wire_sample(samples: &mut watch::Receiver<Arc<MazeSample>>, jumps: bool) -> A
 #[derive(Default, Clone)]
 pub(super) struct Report {
     pub status: String,
-    pub code: Option<Uuid>,
     pub grid: Option<Arc<MazeSample>>,
     pub reread: bool,
 }
@@ -59,6 +59,7 @@ impl Worker {
     pub fn start(
         config: ShareConfig,
         channel: Channel,
+        character: String,
         initial: Arc<MazeSample>,
     ) -> std::io::Result<Self> {
         let (input, samples) = watch::channel(initial);
@@ -84,7 +85,7 @@ impl Worker {
                 runtime.block_on(async {
                     tokio::select! {
                         _ = reports.closed() => {}
-                        _ = run(&config, &scope, samples, &reports) => {}
+                        _ = run(&config, &scope, &character,samples, &reports) => {}
                         _ = compose(requests) => {}
                     }
                 });
@@ -121,37 +122,28 @@ enum Reply {
 
 enum Failure {
     Retry,
-    RoomGone,
     Reject(&'static str),
 }
 
 async fn run(
     config: &ShareConfig,
     channel: &Channel,
+    character: &str,
     mut samples: watch::Receiver<Arc<MazeSample>>,
     reports: &watch::Sender<Report>,
 ) {
-    let mut code = Uuid::parse_str(&config.invitation).ok();
     let mut delay = 1;
     loop {
-        let failure = connect(config, channel, &mut code, &mut samples, reports).await;
+        let failure = connect(config, channel, character, &mut samples, reports).await;
         let status = match failure {
-            Failure::RoomGone if config.mode == ShareMode::Create => {
-                code = None;
-                "原房间已关闭，正在重新创建"
-            }
-            Failure::RoomGone => "邀请码已失效或区服、线路、地图不一致",
             Failure::Reject(message) => message,
             Failure::Retry => "连接中断，正在重试",
         };
         reports.send_replace(Report {
             status: status.into(),
-            code,
             ..Default::default()
         });
-        if matches!(failure, Failure::Reject(_))
-            || (matches!(failure, Failure::RoomGone) && config.mode != ShareMode::Create)
-        {
+        if matches!(failure, Failure::Reject(_)) {
             return;
         }
         sleep(Duration::from_secs(delay)).await;
@@ -159,26 +151,20 @@ async fn run(
     }
 }
 
-fn hello(
-    config: &ShareConfig,
-    channel: &Channel,
-    code: Option<Uuid>,
-    sample: &MazeSample,
-) -> String {
-    let mode = match config.mode {
-        ShareMode::Public => "public",
-        ShareMode::Create if code.is_none() => "create",
-        _ => "join",
-    };
+fn hello(channel: &Channel, character: Option<&str>, sample: &MazeSample) -> String {
     // Keep the full line label expected by earlier sync clients.
     let line = format!("{} {}", channel.server, channel.line);
-    json!({"mode":mode,"code":code,"server":channel.server,"line":line,"sample":sample}).to_string()
+    let mut message = json!({"mode":"public","server":channel.server,"line":line,"sample":sample});
+    if let Some(name) = character {
+        message["character"] = json!(name);
+    }
+    message.to_string()
 }
 
 async fn connect(
     config: &ShareConfig,
     channel: &Channel,
-    code: &mut Option<Uuid>,
+    character: &str,
     samples: &mut watch::Receiver<Arc<MazeSample>>,
     reports: &watch::Sender<Report>,
 ) -> Failure {
@@ -191,6 +177,9 @@ async fn connect(
     request
         .headers_mut()
         .insert(JUMP_HEADER, "1".parse().unwrap());
+    request
+        .headers_mut()
+        .insert(CREDIT_HEADER, "1".parse().unwrap());
     let Ok(Ok((mut socket, response))) = timeout(
         Duration::from_secs(8),
         connect_async_with_config(request, Some(limits), false),
@@ -203,11 +192,16 @@ async fn connect(
         .headers()
         .get(JUMP_HEADER)
         .is_some_and(|v| v == "1");
+    let credit = response
+        .headers()
+        .get(CREDIT_HEADER)
+        .is_some_and(|v| v == "1");
+    let name = (credit && !character.is_empty()).then_some(character);
     let mut native = wire_sample(samples, jumps);
     let mut instance = None;
     let mut revision = 0;
     let mut seq = 0u64;
-    let mut outgoing = Some(Message::text(hello(config, channel, *code, &native)));
+    let mut outgoing = Some(Message::text(hello(channel, name, &native)));
     let mut ping = Instant::now() + Duration::from_secs(25);
     let mut deadline = Instant::now() + Duration::from_secs(10);
     let mut ready = false;
@@ -274,6 +268,9 @@ async fn connect(
                 if !jumps {
                     report.status.push_str(" · 服务端未启用跳转点同步");
                 }
+                if name.is_none() {
+                    report.status.push_str(" · 未记录贡献");
+                }
                 report.grid = Some(Arc::new(sample));
                 room
             }
@@ -292,23 +289,19 @@ async fn connect(
                 instance = None;
                 report.status = "迷宫已刷新，重新核对中".into();
                 report.reread = true;
-                *code
+                None
             }
             Reply::Error { reason } => {
                 return match reason.as_str() {
-                    "room_not_found" => Failure::RoomGone,
+                    "storage_unavailable" => Failure::Retry,
                     "room_full" | "rooms_full" | "rate_limited" => Failure::Retry,
                     _ => Failure::Reject("服务拒绝同步，请检查联机设置"),
                 }
             }
         };
-        if (invitation.is_some() != (config.mode != ShareMode::Public))
-            || (code.is_some() && invitation != *code)
-        {
+        if invitation.is_some() {
             return INVALID;
         }
-        *code = invitation;
-        report.code = invitation;
         reports.send_replace(report);
     }
 }

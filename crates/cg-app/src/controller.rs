@@ -2047,6 +2047,10 @@ impl AppController {
     fn refresh_live_map(&mut self, path: &str, client: ClientKind, fresh: bool) {
         self.maze_sample = None;
         let line = self.sharing_line();
+        if fresh && self.online.enabled() {
+            self.online
+                .set_character(&self.tracker.identity().character_name);
+        }
         let reread = fresh && self.online.prepare(path, client, &line);
         let attempted = if self
             .loaded
@@ -4754,7 +4758,7 @@ mod tests {
     #[test]
     #[ignore = "set HEIMOWAN_SYNC_TEST_URL to an isolated loopback test server"]
     fn online_two_clients() {
-        use cg_ui::view_model::{ShareConfig, ShareMode};
+        use cg_ui::view_model::ShareConfig;
         const MAP: &str = r"map\1\3\2855.dat";
         fn write_grid(dir: &TempDir, rows: &[usize], refreshed: bool) {
             let layout = [
@@ -4802,7 +4806,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         for client in [ClientKind::BlueCg, ClientKind::MainlandClassic3000] {
-            let start = |dir: &TempDir, realm: &str, mode, invitation| {
+            let start = |dir: &TempDir, realm: &str, character: &str| {
                 let mut c = controller_with_map(dir);
                 c.windows[0].client = client;
                 c.settings.set_client_dir(client, dir.path().to_path_buf());
@@ -4812,7 +4816,7 @@ mod tests {
                 c.tracker.observe(PollInput {
                     process_id: 42,
                     title: &format!(
-                        "{} [{realm} {line}] Map:测试 Name:角色 Hp:100",
+                        "{} [{realm} {line}] Map:测试 Name:{character} Hp:100",
                         client.short_name()
                     ),
                     memory_identity: Some(&MemoryIdentity::default()),
@@ -4820,8 +4824,6 @@ mod tests {
                 });
                 c.apply(UiAction::SetSharing(Some(ShareConfig {
                     endpoint: endpoint.clone(),
-                    mode,
-                    invitation,
                     ..Default::default()
                 })));
                 c.refresh_live_map(MAP, client, true);
@@ -4829,32 +4831,13 @@ mod tests {
             };
             let down = Cell::new(6, 7);
             let jump = Cell::new(1, 7);
-            for private in [false, true] {
+            {
                 let (first, second) = (TempDir::new().unwrap(), TempDir::new().unwrap());
                 write_grid(&first, &[0, 1, 2, 3, 4, 5, 7], false);
                 write_grid(&second, &[0, 1, 2, 3, 4, 5, 6], false);
-                let mut a = start(
-                    &first,
-                    "獅子座",
-                    if private {
-                        ShareMode::Create
-                    } else {
-                        ShareMode::Public
-                    },
-                    String::new(),
-                );
-                let initial = wait(&mut a, |v| v.sharing.connected);
-                assert_eq!(initial.sharing.invitation.is_some(), private);
-                let mut b = start(
-                    &second,
-                    "狮子",
-                    if private {
-                        ShareMode::Join
-                    } else {
-                        ShareMode::Public
-                    },
-                    initial.sharing.invitation.unwrap_or_default(),
-                );
+                let mut a = start(&first, "獅子座", "甲");
+                wait(&mut a, |v| v.sharing.connected);
+                let mut b = start(&second, "狮子", "乙");
                 let from_a = wait(&mut b, |v| v.sharing.stairs.contains(&down));
                 let from_b = wait(&mut a, |v| v.sharing.status.contains("共享 8 格"));
                 let theme = cg_ui::theme::Theme::for_dark_mode(b.settings.dark_mode);
@@ -4881,10 +4864,8 @@ mod tests {
                     .iter()
                     .any(|s| s.cell == down));
                 assert!(!from_a.sharing.stairs.contains(&Cell::new(2, 3)));
-                eprintln!(
-                    "{client:?} private={private}: both directions, shared stair and jump OK"
-                );
-                if !private {
+                eprintln!("{client:?} both directions, shared stair and jump OK");
+                {
                     // Keep the same map file and position while changing only the channel.
                     for (realm, number, shared) in [
                         ("露比", line, false),
@@ -4894,7 +4875,7 @@ mod tests {
                         b.tracker.observe(PollInput {
                             process_id: 42,
                             title: &format!(
-                                "{} [{realm} {number}] Map:测试 Name:角色",
+                                "{} [{realm} {number}] Map:测试 Name:乙",
                                 client.short_name()
                             ),
                             memory_identity: None,
@@ -4930,13 +4911,11 @@ mod tests {
                     b.loaded.as_ref().unwrap().pixels.pixel(6, 7)
                 );
                 assert_ne!(scene.pixels.pixel(6, 7), theme.shared_road().to_array());
-                if private {
-                    let invitation = a.view_model().sharing.invitation;
+                {
                     a.online.pause("等待读取当前地图");
                     assert!(!a.view_model().sharing.connected);
                     a.refresh_live_map(MAP, client, true);
-                    let rejoined = wait(&mut a, |v| v.sharing.connected);
-                    assert_eq!(rejoined.sharing.invitation, invitation);
+                    wait(&mut a, |v| v.sharing.connected);
                     write_grid(&first, &[0, 1, 2, 3, 4, 5, 6], true);
                     a.refresh_live_map(MAP, client, true);
                     wait(&mut a, |v| v.sharing.status.contains("复核"));

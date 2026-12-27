@@ -19,13 +19,10 @@ fn sharing_requires_consent_and_a_valid_endpoint_and_channel() {
         endpoint("ws://127.0.0.1:8080").unwrap(),
         "ws://127.0.0.1:8080/v1/maze/sync"
     );
-    let mut config = ShareConfig {
+    let config = ShareConfig {
         endpoint: "wss://map.example.org".into(),
-        mode: ShareMode::Join,
         ..Default::default()
     };
-    assert!(online.configure(Some(config.clone())).is_none());
-    config.invitation = Uuid::nil().to_string();
     assert_eq!(
         online.configure(Some(config)).unwrap(),
         "wss://map.example.org/v1/maze/sync"
@@ -34,6 +31,10 @@ fn sharing_requires_consent_and_a_valid_endpoint_and_channel() {
     assert!(!online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "露比"));
     assert!(!online.prepare("map/0/3.dat", ClientKind::BlueCg, "露比 I"));
     assert!(online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "露比 I"));
+    online.set_character("甲");
+    assert_eq!(online.character, "甲");
+    online.set_character("污染\n名字");
+    assert!(online.character.is_empty());
     online.configure(None);
     assert!(!online.enabled());
 }
@@ -45,7 +46,6 @@ fn manual_line_only_fills_missing_data_for_the_current_realm() {
         .configure(Some(ShareConfig {
             endpoint: "ws://localhost:8080".into(),
             fallback_line: "雙子座 II".into(),
-            ..Default::default()
         }))
         .unwrap();
     assert_eq!(online.channel(""), Channel::parse("双子 II"));

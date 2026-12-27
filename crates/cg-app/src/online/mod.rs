@@ -10,7 +10,7 @@ use cg_core::{Cell, ClientKind};
 use cg_map::MapPixels;
 use cg_ui::{
     theme::Theme,
-    view_model::{ShareConfig, ShareMode, ShareView, StairPoint},
+    view_model::{ShareConfig, ShareView, StairPoint},
 };
 use channel::Channel;
 use std::{
@@ -20,7 +20,6 @@ use std::{
 };
 use transport::{Report, Worker};
 use url::{Host, Url};
-use uuid::Uuid;
 
 fn endpoint(address: &str) -> Option<String> {
     let mut url = Url::parse(address.trim()).ok()?;
@@ -169,6 +168,7 @@ impl Composition {
 #[derive(Default)]
 pub(crate) struct Online {
     config: Option<ShareConfig>,
+    character: String,
     fallback: Option<Channel>,
     worker: Option<Worker>,
     report: Report,
@@ -183,19 +183,10 @@ impl Online {
     pub fn configure(&mut self, config: Option<ShareConfig>) -> Option<String> {
         *self = Self::default();
         let mut config = config?;
-        config.invitation = config.invitation.trim().to_owned();
         let Some(url) = endpoint(&config.endpoint) else {
             self.pause("请填写 wss:// 服务地址，本机可用 ws://127.0.0.1:8080");
             return None;
         };
-        if config.mode == ShareMode::Join {
-            if Uuid::parse_str(&config.invitation).is_err() {
-                self.pause("请粘贴完整的房间邀请码");
-                return None;
-            }
-        } else {
-            config.invitation.clear();
-        }
         if !config.fallback_line.trim().is_empty() {
             let fallback = Channel::parse(&config.fallback_line);
             if !fallback.complete() {
@@ -241,6 +232,20 @@ impl Online {
             status: status.into(),
             ..Default::default()
         };
+    }
+
+    pub fn set_character(&mut self, name: &str) {
+        let name = name.trim();
+        let name = if name.len() <= 96 && !name.chars().any(char::is_control) && !name.contains('�')
+        {
+            name
+        } else {
+            ""
+        };
+        if name != self.character {
+            self.pause("正在切换角色");
+            self.character = name.to_owned();
+        }
     }
 
     pub fn prepare(&mut self, path: &str, profile: ClientKind, detected: &str) -> bool {
@@ -300,7 +305,13 @@ impl Online {
             status: "正在连接".into(),
             ..Default::default()
         };
-        self.worker = Worker::start(config.clone(), channel, Arc::new(sample)).ok();
+        self.worker = Worker::start(
+            config.clone(),
+            channel,
+            self.character.clone(),
+            Arc::new(sample),
+        )
+        .ok();
         if self.worker.is_none() {
             self.pause("无法启动联机线程")
         }
@@ -323,13 +334,6 @@ impl Online {
         let changed = latest.is_some();
         if let Some(report) = latest {
             self.report = report;
-            // After a brief loss of live map identity, rejoin teammates still in
-            // the room. An expired or out-of-scope room is recreated by the worker.
-            if let (Some(config), Some(code)) = (&mut self.config, self.report.code) {
-                if config.mode == ShareMode::Create {
-                    config.invitation = code.to_string();
-                }
-            }
             self.reread = self
                 .report
                 .reread
@@ -374,13 +378,8 @@ impl Online {
 
     pub fn view(&self, endpoint: &str, detected: &str) -> ShareView {
         let channel = self.channel(detected);
-        let label = match self.config.as_ref().map(|c| c.mode) {
-            Some(ShareMode::Public) => "公共",
-            Some(_) => "私人房间",
-            None => "",
-        };
         let status = if let Some(layer) = &self.layer {
-            format!("{label} · {} · 共享 {} 格", self.report.status, layer.count)
+            format!("{} · 共享 {} 格", self.report.status, layer.count)
         } else if self.pending.is_some() {
             "正在绘制共享地图".into()
         } else if self.report.grid.is_some() {
@@ -397,7 +396,6 @@ impl Online {
             enabled: self.enabled(),
             connected: self.layer.is_some(),
             status,
-            invitation: self.report.code.map(|id| id.to_string()),
             stairs: self
                 .layer
                 .as_ref()
