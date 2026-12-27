@@ -17,7 +17,8 @@ pub struct TerrainMap {
 }
 
 impl TerrainMap {
-    pub(crate) fn from_kinds(width: i32, height: i32, kinds: Vec<CellKind>) -> Self {
+    /// Construct a terrain grid from row-major kinds. Panics on invalid dimensions.
+    pub fn from_kinds(width: i32, height: i32, kinds: Vec<CellKind>) -> Self {
         assert!(
             width > 0 && height > 0 && width as usize * height as usize == kinds.len(),
             "terrain dimensions must match its cell kinds"

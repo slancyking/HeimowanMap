@@ -195,10 +195,7 @@ fn main() -> eframe::Result {
         .iter()
         .position(|argument| argument == "--apply-update")
     {
-        let _sync_log = runtime_log::init().and_then(online::diagnostics::start);
-        if _sync_log.is_none() {
-            log::warn!("maze-sync.log unavailable");
-        }
+        let _ = runtime_log::init();
         let Some(path) = arguments.get(index + 1) else {
             std::process::exit(2);
         };
@@ -219,7 +216,10 @@ fn main() -> eframe::Result {
                 arguments.get(index + 2)?.clone(),
             ))
         });
-    let _ = runtime_log::init();
+    let sync_log = runtime_log::init().and_then(online::diagnostics::start);
+    if sync_log.is_none() {
+        log::warn!("maze-sync.log unavailable");
+    }
     log::info!(target: "heimowan_map::startup", "[启动] 进入 main");
     log::info!(
         target: "heimowan_map::startup",

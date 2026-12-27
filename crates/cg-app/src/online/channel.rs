@@ -71,6 +71,12 @@ impl Channel {
         }
     }
 
+    pub fn ready_for(&self, profile: cg_core::ClientKind) -> bool {
+        self.complete()
+            || (profile == cg_core::ClientKind::BlueCg
+                && !self.server.is_empty()
+                && self.line.is_empty())
+    }
     pub fn complete(&self) -> bool {
         !self.server.is_empty()
             && !self.line.is_empty()

@@ -43,9 +43,19 @@ impl OnlinePanel {
                 ui.small(t(name));
             }
         });
-        let can_fill = state.line.is_empty() && matches!(view.connection, ConnectionStatus::Online);
+        let blue = view.active_client == cg_core::ClientKind::BlueCg;
+        let can_fill = state.line.is_empty()
+            && (!blue || state.server.is_empty())
+            && matches!(view.connection, ConnectionStatus::Online);
         if !state.line.is_empty() {
-            ui.label(t(&format!("区服 {} · 线路 {}", state.server, state.line)));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t(&format!("区服 {} · 线路 {}", state.server, state.line)));
+                if blue {
+                    ui.small(t("全线共享"));
+                }
+            });
+        } else if blue && !state.server.is_empty() {
+            ui.label(t(&format!("区服 {} · 全线共享", state.server)));
         } else if !state.server.is_empty() {
             ui.label(t(&format!("区服 {} · 正在识别线路", state.server)));
         } else {
@@ -73,7 +83,12 @@ impl OnlinePanel {
                 draft.fallback_line.clear();
             }
         });
-        ui.small(t("开启后，与同区服、同线路、同一轮迷宫的玩家共享已探索的地形、楼梯和跳转点。仅本次运行有效。"));
+        ui.small(t(if blue {
+            "同区服的不同线路共用迷宫。通过同图校验后，共享道路、楼梯和跳转点可用于路线规划。"
+        } else {
+            "同区服、同线路的玩家通过同图校验后，共享道路、楼梯和跳转点可用于路线规划。"
+        }));
+        ui.small(t("共享仅本次运行有效。关闭后根据本机地图重新规划。"));
         ui.small(t("服务端接收区服、线路和地图标识，地图缓存 8 小时。角色名和首次共享的格数会长期保留，用于贡献排行。"));
         ui.horizontal_wrapped(|ui| {
             if state.enabled {

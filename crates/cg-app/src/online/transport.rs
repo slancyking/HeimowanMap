@@ -206,7 +206,11 @@ async fn run(
 
 fn hello(channel: &Channel, character: Option<&str>, sample: &MazeSample) -> String {
     // Keep the full line label expected by earlier sync clients.
-    let line = format!("{} {}", channel.server, channel.line);
+    let line = if channel.line.is_empty() {
+        channel.server.clone()
+    } else {
+        format!("{} {}", channel.server, channel.line)
+    };
     let mut message = json!({"mode":"public","server":channel.server,"line":line,"sample":sample});
     if let Some(name) = character {
         message["character"] = json!(name);

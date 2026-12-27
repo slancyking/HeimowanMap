@@ -4486,7 +4486,12 @@ mod tests {
         ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
         let mut mapper = MapperUi::default();
         let mut view = marker_test_view(vec![]);
-        for (server, line) in [("露比", "I"), ("狮子", "II")] {
+        for (client, server, line) in [
+            (cg_core::ClientKind::BlueCg, "露比", "I"),
+            (cg_core::ClientKind::BlueCg, "狮子", "II"),
+            (cg_core::ClientKind::MainlandClassic3000, "露比", "I"),
+        ] {
+            view.active_client = client;
             view.sharing.server = server.into();
             view.sharing.line = line.into();
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -4499,6 +4504,10 @@ mod tests {
             assert!(
                 text.contains(&format!("区服 {server} · 线路 {line}")),
                 "{text:?}"
+            );
+            assert_eq!(
+                text.iter().any(|s| s == "全线共享"),
+                client == cg_core::ClientKind::BlueCg
             );
             assert!(text.iter().any(|s| s.contains("开启共享")));
             assert!(!text

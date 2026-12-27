@@ -28,7 +28,8 @@ fn sharing_requires_consent_and_a_valid_endpoint_and_channel() {
         "wss://map.example.org/v1/maze/sync"
     );
     assert!(!online.prepare("map/1/2/3.dat", ClientKind::BlueCg, ""));
-    assert!(!online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "露比"));
+    assert!(online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "露比"));
+    assert!(!online.prepare("map/1/2/3.dat", ClientKind::MainlandClassic3000, "露比"));
     assert!(!online.prepare("map/0/3.dat", ClientKind::BlueCg, "露比 I"));
     assert!(online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "露比 I"));
     online.set_character("甲");
@@ -54,6 +55,21 @@ fn manual_line_only_fills_missing_data_for_the_current_realm() {
     assert!(online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "露比 I"));
     assert_eq!(online.channel("露比 I"), Channel::parse("露比 I"));
     assert!(!online.channel("").complete());
+}
+
+fn terrain() -> Arc<TerrainMap> {
+    Arc::new(TerrainMap::from_kinds(
+        3,
+        2,
+        vec![
+            CellKind::Walkable,
+            CellKind::Wall,
+            CellKind::Unexplored,
+            CellKind::Unexplored,
+            CellKind::Unexplored,
+            CellKind::Unexplored,
+        ],
+    ))
 }
 
 fn sample() -> MazeSample {
@@ -97,7 +113,7 @@ fn stalled_handshake_does_not_block_refresh_or_cancel() {
         });
         let mut revision = 1;
         for _ in 0..100 {
-            online.refresh(&pixels, 1, false, &mut revision);
+            online.refresh(&pixels, &terrain(), 1, false, &mut revision);
             assert!(online.layer.is_none());
             assert!(!online.composing());
         }
@@ -156,7 +172,7 @@ fn refresh_queues_composition_and_discards_obsolete_results() {
         rgba: vec![7; 24],
     });
     let mut revision = 1;
-    online.refresh(&pixels, 1, false, &mut revision);
+    online.refresh(&pixels, &terrain(), 1, false, &mut revision);
     assert!(online.composing());
     assert!(
         online.layer.is_none(),
@@ -169,7 +185,7 @@ fn refresh_queues_composition_and_discards_obsolete_results() {
     online.sample("露比 I", newer);
     let started = Instant::now();
     loop {
-        online.refresh(&pixels, 2, true, &mut revision);
+        online.refresh(&pixels, &terrain(), 2, true, &mut revision);
         if let Some(layer) = &online.layer {
             assert!(!online.composing());
             assert_eq!(layer.pixels.pixel(2, 1), [7; 4]);
@@ -184,7 +200,7 @@ fn refresh_queues_composition_and_discards_obsolete_results() {
         std::thread::sleep(Duration::from_millis(5));
     }
     online.configure(None);
-    online.refresh(&pixels, 2, true, &mut revision);
+    online.refresh(&pixels, &terrain(), 2, true, &mut revision);
     assert!(online.layer.is_none());
 }
 
@@ -200,8 +216,12 @@ fn only_unexplored_cells_are_tinted_and_local_evidence_is_unchanged() {
     };
     for dark in [false, true] {
         let theme = Theme::for_dark_mode(dark);
-        let layer = Layer::build(&local, &remote, &pixels, dark, 3).unwrap();
+        let layer = Layer::build(&local, &remote, &pixels, &terrain(), dark, 3).unwrap();
         assert_eq!(layer.count, 4);
+        assert_eq!(layer.terrain.kind_at(1, 0), CellKind::Wall);
+        assert_eq!(layer.terrain.kind_at(2, 0), CellKind::Walkable);
+        assert_eq!(layer.terrain.kind_at(0, 1), CellKind::Wall);
+        assert_eq!(layer.terrain.kind_at(2, 1), CellKind::Teleport);
         assert_eq!(layer.pixels.pixel(0, 0), [7; 4]);
         assert_eq!(layer.pixels.pixel(1, 0), [7; 4]);
         assert_eq!(layer.pixels.pixel(2, 0), theme.shared_road().to_array());
@@ -229,18 +249,18 @@ fn shared_jump_is_undirected_and_yields_to_local_exploration() {
         rgba: vec![7; 24],
     };
     let pos = Cell::new(1, 1);
-    let shared = Layer::build(&local, &remote, &pixels, false, 1).unwrap();
+    let shared = Layer::build(&local, &remote, &pixels, &terrain(), false, 1).unwrap();
     assert_eq!(shared.stairs.len(), 1);
     assert_eq!(shared.stairs[0].kind, MarkerKind::StairJump);
     assert_eq!(shared.stairs[0].cell, pos);
     assert!(shared.shared_stairs.contains(&pos));
     local.cells = remote.cells.clone();
     local.explored[4] = true;
-    let own = Layer::build(&local, &remote, &pixels, false, 2).unwrap();
+    let own = Layer::build(&local, &remote, &pixels, &terrain(), false, 2).unwrap();
     assert!(own.stairs.is_empty());
     assert_eq!(*own.pixels, pixels);
     remote.cells = ".???U?".into();
-    assert!(Layer::build(&local, &remote, &pixels, false, 3).is_none());
+    assert!(Layer::build(&local, &remote, &pixels, &terrain(), false, 3).is_none());
 }
 
 #[test]
@@ -254,11 +274,11 @@ fn stale_or_invalid_snapshots_are_never_drawn() {
     let mut remote = sample();
     for cells in ["#?????", ".????", ".????!", ".??????"] {
         remote.cells = cells.into();
-        assert!(Layer::build(&local, &remote, &pixels, false, 1).is_none());
+        assert!(Layer::build(&local, &remote, &pixels, &terrain(), false, 1).is_none());
     }
     remote.cells = ".????D".into();
     remote.map = "1/2/4".into();
-    assert!(Layer::build(&local, &remote, &pixels, false, 1).is_none());
+    assert!(Layer::build(&local, &remote, &pixels, &terrain(), false, 1).is_none());
 }
 
 #[test]

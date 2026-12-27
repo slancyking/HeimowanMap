@@ -1,5 +1,5 @@
 //! Only the original client sample goes to the socket. Shared pixels and stairs
-//! are a disposable presentation layer, separate from local files and pathfinding.
+//! form a temporary layer with routing terrain, separate from local evidence.
 macro_rules! sync_log {
     ($($arg:tt)*) => { $crate::online::diagnostics::emit(format_args!($($arg)*)) };
 }
@@ -10,8 +10,8 @@ mod tests;
 mod transport;
 
 use crate::maze::{candidate_key, exit_kind, MazeSample};
-use cg_core::{Cell, ClientKind};
-use cg_map::MapPixels;
+use cg_core::{Cell, CellKind, ClientKind};
+use cg_map::{MapPixels, TerrainMap};
 use cg_ui::{
     theme::Theme,
     view_model::{ShareConfig, ShareView, StairPoint},
@@ -69,6 +69,7 @@ fn valid_grid(native: &MazeSample, remote: &MazeSample) -> bool {
 
 pub(crate) struct Layer {
     pub pixels: Arc<MapPixels>,
+    pub terrain: Arc<TerrainMap>,
     pub stairs: Vec<StairPoint>,
     pub revision: u64,
     pub count: usize,
@@ -89,10 +90,13 @@ impl Layer {
         local: &MazeSample,
         remote: &MazeSample,
         base: &MapPixels,
+        terrain: &TerrainMap,
         dark: bool,
         revision: u64,
     ) -> Option<Self> {
         if !valid_grid(local, remote)
+            || terrain.width() != local.width
+            || terrain.height() != local.height
             || local.width as usize != base.width
             || local.height as usize != base.height
             || local.explored.len() != base.width * base.height
@@ -111,6 +115,7 @@ impl Layer {
         }
         let theme = Theme::for_dark_mode(dark);
         let mut pixels = base.clone();
+        let mut kinds = terrain.kinds().to_vec();
         let mut mask = vec![false; local.cells.len()];
         let mut stairs = Vec::new();
         let mut shared_stairs = HashSet::new();
@@ -119,6 +124,14 @@ impl Layer {
             if local.explored[i] || c == b'?' {
                 continue;
             }
+            // The local exploration mask takes priority, even for local-only
+            // special tiles omitted from the wire sample. Never mutate loaded terrain.
+            kinds[i] = match c {
+                b'.' => CellKind::Walkable,
+                b'#' => CellKind::Wall,
+                b'U' | b'D' | b'J' => CellKind::Teleport,
+                _ => return None,
+            };
             mask[i] = true;
             count += 1;
             let color = if c == b'#' {
@@ -135,6 +148,7 @@ impl Layer {
         }
         Some(Self {
             pixels: Arc::new(pixels),
+            terrain: Arc::new(TerrainMap::from_kinds(local.width, local.height, kinds)),
             stairs,
             revision,
             count,
@@ -151,6 +165,7 @@ struct Composition {
     local: Arc<MazeSample>,
     remote: Arc<MazeSample>,
     pixels: Arc<MapPixels>,
+    terrain: Arc<TerrainMap>,
     dark: bool,
     revision: u64,
     reply: mpsc::SyncSender<Option<Layer>>,
@@ -162,6 +177,7 @@ impl Composition {
             &self.local,
             &self.remote,
             &self.pixels,
+            &self.terrain,
             self.dark,
             self.revision,
         );
@@ -276,8 +292,12 @@ impl Online {
             self.pause("等待进入迷宫");
             return false;
         };
-        if !channel.complete() {
-            self.pause("等待识别区服和线路，若一直未识别可关闭共享后补填");
+        if !channel.ready_for(profile) {
+            self.pause(if profile == ClientKind::BlueCg {
+                "等待识别区服"
+            } else {
+                "等待识别区服和线路，若一直未识别可关闭共享后补填"
+            });
             return false;
         }
         if self.worker.as_ref().is_some_and(|w| {
@@ -292,7 +312,7 @@ impl Online {
     pub fn sample(&mut self, detected: &str, sample: MazeSample) {
         let Some(config) = &self.config else { return };
         let channel = self.channel(detected);
-        if !channel.complete() {
+        if !channel.ready_for(sample.profile) {
             return;
         }
         let force = self.reread.take().is_some();
@@ -345,6 +365,7 @@ impl Online {
     pub fn refresh(
         &mut self,
         pixels: &Arc<MapPixels>,
+        terrain: &Arc<TerrainMap>,
         revision: u64,
         dark: bool,
         scene_revision: &mut u64,
@@ -411,6 +432,7 @@ impl Online {
             local: Arc::clone(&worker.input.borrow()),
             remote: Arc::clone(remote),
             pixels: Arc::clone(pixels),
+            terrain: Arc::clone(terrain),
             dark,
             revision: *scene_revision,
             reply,

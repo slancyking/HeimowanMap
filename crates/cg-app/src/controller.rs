@@ -334,10 +334,13 @@ impl AppController {
         if let Some(loaded) = &self.loaded {
             self.online.refresh(
                 &loaded.pixels,
+                &loaded.terrain,
                 loaded.revision,
                 self.settings.dark_mode,
                 &mut self.scene_revision,
             );
+            // An asynchronous snapshot can change the route with no player movement.
+            self.rebuild_route();
         }
     }
 
@@ -381,6 +384,7 @@ impl AppController {
                     self.settings.sync_endpoint = endpoint;
                     self.save_settings();
                 }
+                self.rebuild_route();
                 self.last_poll = None;
             }
             UiAction::RefreshWindows => {
@@ -1578,7 +1582,7 @@ impl AppController {
                 revision: layer.map_or(loaded.revision, |l| l.revision),
                 key: loaded.key.clone(),
                 pixels: Arc::clone(layer.map_or(&loaded.pixels, |l| &l.pixels)),
-                terrain: Arc::clone(&loaded.terrain),
+                terrain: Arc::clone(layer.map_or(&loaded.terrain, |l| &l.terrain)),
                 stairs,
                 teleports: loaded.teleports.clone(),
                 npcs,
@@ -2592,12 +2596,18 @@ impl AppController {
             self.route_key = None;
             return;
         };
-        let key = (player, target, loaded.revision);
+        let layer = self.online.layer.as_ref();
+        let key = (
+            player,
+            target,
+            layer.map_or(loaded.revision, |l| l.revision),
+        );
         if self.route_key == Some(key) {
             return;
         }
         self.route_key = Some(key);
-        self.route = RoutePlanner::find_path(&loaded.terrain, player, target).map(Arc::new);
+        let terrain = layer.map_or(&loaded.terrain, |l| &l.terrain);
+        self.route = RoutePlanner::find_path(terrain, player, target).map(Arc::new);
     }
 
     fn trigger_automatic_clue_target(&mut self, path: &str, clues: &[cg_clues::CoordinateClue]) {
@@ -4843,6 +4853,21 @@ mod tests {
                 let theme = cg_ui::theme::Theme::for_dark_mode(b.settings.dark_mode);
                 let scene = from_a.scene.unwrap();
                 assert!(from_a.sharing.stairs.contains(&jump));
+                assert_eq!(scene.terrain.kind_at(6, 7), CellKind::Teleport);
+                assert_eq!(scene.terrain.kind_at(1, 7), CellKind::Teleport);
+                assert_eq!(scene.terrain.kind_at(3, 7), CellKind::Wall);
+                assert_eq!(scene.terrain.kind_at(5, 7), CellKind::Walkable);
+                assert_eq!(
+                    b.loaded.as_ref().unwrap().terrain.kind_at(6, 7),
+                    CellKind::Unexplored
+                );
+                for target in [down, jump, Cell::new(5, 7)] {
+                    b.apply(UiAction::Navigate(target));
+                    let plan = b.route.as_ref().unwrap();
+                    assert!(!plan.uses_unknown && !plan.approximate, "{plan:?}");
+                    assert_eq!(plan.path.last(), Some(&target));
+                    assert!(!plan.path.contains(&Cell::new(3, 7)));
+                }
                 assert!(scene
                     .stairs
                     .iter()
@@ -4864,12 +4889,25 @@ mod tests {
                     .iter()
                     .any(|s| s.cell == down));
                 assert!(!from_a.sharing.stairs.contains(&Cell::new(2, 3)));
-                eprintln!("{client:?} both directions, shared stair and jump OK");
+                b.apply(UiAction::SetSharing(None));
+                assert!(b.route.as_ref().unwrap().uses_unknown);
+                assert_eq!(
+                    b.view_model().scene.unwrap().terrain.kind_at(6, 7),
+                    CellKind::Unexplored
+                );
+                b.apply(UiAction::SetSharing(Some(ShareConfig {
+                    endpoint: endpoint.clone(),
+                    ..Default::default()
+                })));
+                b.refresh_live_map(MAP, client, true);
+                let restored = wait(&mut b, |v| v.sharing.stairs.contains(&down));
+                assert!(!restored.route.unwrap().uses_unknown);
+                eprintln!("{client:?} shared paths and stationary replanning on disable/rejoin OK");
                 {
                     // Keep the same map file and position while changing only the channel.
                     for (realm, number, shared) in [
                         ("露比", line, false),
-                        ("狮子座", line + 1, false),
+                        ("狮子座", line + 1, client == ClientKind::BlueCg),
                         ("狮子", line, true),
                     ] {
                         b.tracker.observe(PollInput {
@@ -4887,7 +4925,7 @@ mod tests {
                         assert_eq!(view.sharing.stairs.contains(&down), shared);
                         assert_eq!(view.sharing.stairs.contains(&jump), shared);
                     }
-                    eprintln!("realm and line switches isolate shared tiles and stairs");
+                    eprintln!("BlueCG realm and classic line rules OK");
                 }
                 write_grid(&second, &[0, 1, 2, 3, 4, 5, 6, 7], false);
                 b.refresh_live_map(MAP, client, true);
