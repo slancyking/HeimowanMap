@@ -3354,17 +3354,6 @@ impl MapperUi {
             );
         }
         ui.label(view.update_status.as_str());
-        if let Some(progress) = view.update_progress {
-            // No explicit width: ProgressBar already fills available space. Passing
-            // `f32::INFINITY` here poisons sibling hit-test rects inside this ScrollArea.
-            let bar = egui::ProgressBar::new(progress);
-            let bar = if let Some(text) = &view.update_progress_text {
-                bar.text(text.clone())
-            } else {
-                bar
-            };
-            ui.add(bar);
-        }
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(!view.update_busy, egui::Button::new(self.t("检查更新")))
@@ -4485,12 +4474,13 @@ mod tests {
     }
 
     #[test]
-    fn settings_download_progress_keeps_hit_testing_stable() {
+    fn download_shows_one_progress_bar_with_settings_open() {
         // Regression for the updater crash: an infinite-width progress bar inside
         // this ScrollArea corrupted egui 0.35 hit-test rects after the pointer moved.
         let ctx = egui::Context::default();
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(934.0, 729.0))),
+            // Show the full settings panel, including the update section behind the overlay.
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(934.0, 1600.0))),
             events: vec![egui::Event::PointerMoved(pos2(260.0, 60.0))],
             ..Default::default()
         };
@@ -4511,6 +4501,21 @@ mod tests {
                 let _ = mapper.show(ui, &view);
             });
         }
+        // Render without scroll clipping so a duplicate below the fold is counted too.
+        let output = ctx.run_ui(input, |ui| {
+            mapper.settings_modal(ui, &view, &mut Vec::new());
+            mapper.update_overlay(ui.ctx(), &view);
+        });
+        let mut text = Vec::new();
+        for clipped in &output.shapes {
+            collect_shape_text(&clipped.shape, &mut text);
+        }
+        assert!(text.iter().any(|s| s == "检查更新"), "{text:?}");
+        assert!(text.iter().any(|s| s.contains("请保持窗口打开")));
+        assert_eq!(
+            text.iter().filter(|s| s.contains("4 MiB / 8 MiB")).count(),
+            1
+        );
     }
 
     #[test]
