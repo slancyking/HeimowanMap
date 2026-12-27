@@ -1,6 +1,6 @@
 //! The UI holds the only result receiver. Dropping it cancels DNS, connects,
 //! reads, writes and backoff without waiting for the network on the UI thread.
-use super::{Channel, Composition};
+use super::{diagnostics, Channel, Composition};
 use crate::maze::MazeSample;
 use cg_ui::view_model::ShareConfig;
 use futures_util::{SinkExt, StreamExt};
@@ -79,6 +79,8 @@ fn wire_sample(samples: &mut watch::Receiver<Arc<MazeSample>>, jumps: bool) -> A
 
 #[derive(Default, Clone)]
 pub(super) struct Report {
+    pub cid: Uuid,
+    pub revision: u64,
     pub status: String,
     pub grid: Option<Arc<MazeSample>>,
     pub reread: bool,
@@ -123,6 +125,7 @@ impl Worker {
                     .enable_all()
                     .build()
                 else {
+                    sync_log!("worker_failed reason=runtime");
                     reports.send_replace(Report {
                         status: "无法初始化联机服务，请关闭共享后重试".into(),
                         ..Default::default()
@@ -181,6 +184,7 @@ async fn run(
 ) {
     let mut delay = 1;
     loop {
+        sync_log!("connect tls={}", config.endpoint.starts_with("wss://"));
         let failure = connect(config, channel, character, &mut samples, reports).await;
         let status = match failure {
             Failure::Reject(message) => message,
@@ -191,8 +195,10 @@ async fn run(
             ..Default::default()
         });
         if matches!(failure, Failure::Reject(_)) {
+            sync_log!("stopped reason={status:?}");
             return;
         }
+        sync_log!("retry delay_s={delay}");
         sleep(Duration::from_secs(delay)).await;
         delay = (delay * 2).min(15);
     }
@@ -206,6 +212,13 @@ fn hello(channel: &Channel, character: Option<&str>, sample: &MazeSample) -> Str
         message["character"] = json!(name);
     }
     message.to_string()
+}
+
+struct Connection(Uuid);
+impl Drop for Connection {
+    fn drop(&mut self) {
+        sync_log!("ws_close cid={}", self.0);
+    }
 }
 
 async fn connect(
@@ -231,14 +244,32 @@ async fn connect(
         Ok(value) => value,
         Err(error) => return error,
     };
-    let Ok(Ok((mut socket, response))) = timeout(
+    let started = Instant::now();
+    sync_log!("handshake identity={}", connector.is_some());
+    let (mut socket, response) = match timeout(
         Duration::from_secs(8),
         connect_async_tls_with_config(request, Some(limits), false, connector),
     )
     .await
-    else {
-        return Failure::Retry;
+    {
+        Err(_) => {
+            sync_log!("connect_failed reason=timeout");
+            return Failure::Retry;
+        }
+        Ok(Err(e)) => {
+            sync_log!("connect_failed reason={}", diagnostics::transport_error(&e));
+            return Failure::Retry;
+        }
+        Ok(Ok(connected)) => connected,
     };
+    // Older servers omit the correlation header. Keep compatibility without logging raw headers.
+    let cid = response
+        .headers()
+        .get("x-heimowan-connection")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .unwrap_or_default();
+    let _connection = Connection(cid);
     let jumps = response
         .headers()
         .get(JUMP_HEADER)
@@ -248,6 +279,11 @@ async fn connect(
         .get(CREDIT_HEADER)
         .is_some_and(|v| v == "1");
     let name = (credit && !character.is_empty()).then_some(character);
+    sync_log!(
+        "ws_open cid={cid} elapsed_ms={} jumps={jumps} credit={credit} named={}",
+        started.elapsed().as_millis(),
+        name.is_some()
+    );
     let mut native = wire_sample(samples, jumps);
     let mut instance = None;
     let mut revision = 0;
@@ -258,15 +294,31 @@ async fn connect(
     let mut ready = false;
     loop {
         if let Some(message) = outgoing.take() {
-            if !matches!(
-                timeout(Duration::from_secs(5), socket.send(message)).await,
-                Ok(Ok(()))
-            ) {
-                return Failure::Retry;
+            let data = message.is_text();
+            match timeout(Duration::from_secs(5), socket.send(message)).await {
+                Ok(Ok(())) if data => sync_log!(
+                    "upload cid={cid} seq={seq} map={} size={}x{} {}",
+                    native.map,
+                    native.width,
+                    native.height,
+                    diagnostics::cell_counts(&native.cells)
+                ),
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    sync_log!(
+                        "send_failed cid={cid} seq={seq} reason={}",
+                        diagnostics::transport_error(&e)
+                    );
+                    return Failure::Retry;
+                }
+                Err(_) => {
+                    sync_log!("send_timeout cid={cid} seq={seq}");
+                    return Failure::Retry;
+                }
             }
         }
         let packet = tokio::select! {
-            _ = tokio::time::sleep_until(deadline) => return Failure::Retry,
+            _ = tokio::time::sleep_until(deadline) => {sync_log!("receive_timeout cid={cid} ready={ready}");return Failure::Retry;},
             _ = tokio::time::sleep_until(ping) => {
                 ping = Instant::now() + Duration::from_secs(25);
                 outgoing = Some(Message::Ping(Default::default()));
@@ -274,6 +326,7 @@ async fn connect(
             }
             changed = samples.changed(), if ready => {
                 if changed.is_err() {
+                    sync_log!("input_closed cid={cid}");
                     return Failure::Retry;
                 }
                 native = wire_sample(samples, jumps);
@@ -287,18 +340,40 @@ async fn connect(
         let text = match packet {
             Some(Ok(Message::Text(text))) => text,
             Some(Ok(Message::Pong(_) | Message::Ping(_))) if ready => {
+                sync_log!("heartbeat cid={cid} revision={revision}");
                 deadline = Instant::now() + Duration::from_secs(60);
                 continue;
             }
-            _ => return Failure::Retry,
+            Some(Err(e)) => {
+                sync_log!(
+                    "receive_failed cid={cid} reason={}",
+                    diagnostics::transport_error(&e)
+                );
+                return Failure::Retry;
+            }
+            Some(Ok(Message::Close(frame))) => {
+                sync_log!(
+                    "peer_closed cid={cid} code={:?}",
+                    frame.map(|f| u16::from(f.code))
+                );
+                return Failure::Retry;
+            }
+            _ => {
+                sync_log!("disconnected cid={cid}");
+                return Failure::Retry;
+            }
         };
         const INVALID: Failure = Failure::Reject("服务返回无效地图，已停止同步");
         let Ok(reply) = serde_json::from_str::<Reply>(&text) else {
+            sync_log!("invalid_reply cid={cid} bytes={}", text.len());
             return INVALID;
         };
         ready = true;
         deadline = Instant::now() + Duration::from_secs(60);
-        let mut report = Report::default();
+        let mut report = Report {
+            cid,
+            ..Default::default()
+        };
         let invitation = match reply {
             Reply::Snapshot {
                 code: room,
@@ -308,11 +383,18 @@ async fn connect(
                 sample,
             } => {
                 if rev == 0 || generation == 0 || !super::valid_grid(&native, &sample) {
+                    sync_log!("invalid_snapshot cid={cid} instance={id} generation={generation} revision={rev} size={}x{}",sample.width,sample.height);
                     return INVALID;
                 }
                 if instance == Some(id) && rev < revision {
+                    sync_log!("stale_snapshot cid={cid} revision={rev} current={revision}");
                     continue;
                 }
+                sync_log!(
+                    "snapshot cid={cid} instance={id} generation={generation} revision={rev} {}",
+                    diagnostics::cell_counts(&sample.cells)
+                );
+                report.revision = rev;
                 instance = Some(id);
                 revision = rev;
                 report.status = format!("已同步 · 第 {generation} 版");
@@ -328,6 +410,11 @@ async fn connect(
             Reply::Pending { code: room, reason } => {
                 instance = None;
                 report.reread = matches!(reason.as_str(), "terrain" | "dimensions" | "stairs");
+                sync_log!(
+                    "pending cid={cid} reason={} reread={}",
+                    diagnostics::reason(&reason),
+                    report.reread
+                );
                 report.status = match reason.as_str() {
                     "historical" | "ambiguous_history" => "旧地图，等待本机更新",
                     "terrain" | "dimensions" | "stairs" => "地图可能刷新，正在复核",
@@ -337,20 +424,26 @@ async fn connect(
                 room
             }
             Reply::Reset => {
+                sync_log!("reset cid={cid} reread=true");
                 instance = None;
                 report.status = "迷宫已刷新，重新核对中".into();
                 report.reread = true;
                 None
             }
             Reply::Error { reason } => {
+                sync_log!(
+                    "server_error cid={cid} reason={}",
+                    diagnostics::reason(&reason)
+                );
                 return match reason.as_str() {
                     "storage_unavailable" => Failure::Retry,
                     "room_full" | "rooms_full" | "rate_limited" => Failure::Retry,
                     _ => Failure::Reject("服务拒绝同步，请检查联机设置"),
-                }
+                };
             }
         };
         if invitation.is_some() {
+            sync_log!("invalid_reply cid={cid} reason=unexpected_invitation");
             return INVALID;
         }
         reports.send_replace(report);

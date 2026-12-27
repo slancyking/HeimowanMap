@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const LOG_FILE_NAME: &str = "heimowan-map.log";
-const LOG_ROTATE_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const LOG_ROTATE_BYTES: u64 = 8 * 1024 * 1024;
 const LOG_PATH_ENV: &str = "HEIMOWAN_LOG_PATH";
 
 struct RuntimeLogger {
@@ -201,7 +201,7 @@ fn candidate_log_paths(override_path: Option<PathBuf>) -> Vec<(PathBuf, bool)> {
     unique
 }
 
-fn open_log_file(path: &Path) -> io::Result<File> {
+pub(crate) fn open_log_file(path: &Path) -> io::Result<File> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -249,7 +249,7 @@ fn level_name(level: Level) -> &'static str {
     }
 }
 
-fn format_utc_millis(unix_millis: u128) -> String {
+pub(crate) fn format_utc_millis(unix_millis: u128) -> String {
     let seconds = unix_millis / 1_000;
     let millis = unix_millis % 1_000;
     let days = seconds / 86_400;

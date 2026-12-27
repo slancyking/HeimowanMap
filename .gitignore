@@ -1,5 +1,7 @@
 /target/
 /dist/
+**/maze-test/
+maze-sync*.log
 **/*.rs.bk
 *.pdb
 .idea/

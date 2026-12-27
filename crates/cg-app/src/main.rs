@@ -195,7 +195,10 @@ fn main() -> eframe::Result {
         .iter()
         .position(|argument| argument == "--apply-update")
     {
-        let _ = runtime_log::init();
+        let _sync_log = runtime_log::init().and_then(online::diagnostics::start);
+        if _sync_log.is_none() {
+            log::warn!("maze-sync.log unavailable");
+        }
         let Some(path) = arguments.get(index + 1) else {
             std::process::exit(2);
         };

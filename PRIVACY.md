@@ -45,6 +45,7 @@
 - `task_library\`：按任务名保存的 `task.json` 和 `share.md`。
 - `task_progress.json`、`task_workspace.json`：任务完成进度、固定任务和待处理目标。
 - `heimowan-map.log`：本地运行日志。
+- `maze-sync.log` 和轮换备份 `maze-sync.old.log` 用于本地联机排错。记录 UTC 时间、连接编号、区服线路、地图编号、尺寸、格数、楼梯和跳转点数量、同步状态及显示结果，不写入角色名、地图原文或密钥。单份约 8 MiB，保留一份备份，程序不会自动上传日志。
 - `.heimowan-update\`：更新下载、校验和解压的临时文件。
 
 删除对应数据文件可以重置该部分数据。备份或向他人发送整个程序目录前，请先关闭程序并检查其中是否包含个人标记、任务进度或日志。

@@ -1,6 +1,10 @@
 //! Only the original client sample goes to the socket. Shared pixels and stairs
 //! are a disposable presentation layer, separate from local files and pathfinding.
+macro_rules! sync_log {
+    ($($arg:tt)*) => { $crate::online::diagnostics::emit(format_args!($($arg)*)) };
+}
 mod channel;
+pub(crate) mod diagnostics;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -181,6 +185,7 @@ pub(crate) struct Online {
 
 impl Online {
     pub fn configure(&mut self, config: Option<ShareConfig>) -> Option<String> {
+        sync_log!("sharing enabled={}", config.is_some());
         *self = Self::default();
         let mut config = config?;
         let Some(url) = endpoint(&config.endpoint) else {
@@ -196,6 +201,11 @@ impl Online {
             self.fallback = Some(fallback);
             config.fallback_line.clear();
         }
+        sync_log!(
+            "configured tls={} manual_line={}",
+            url.starts_with("wss://"),
+            self.fallback.is_some()
+        );
         config.endpoint = url.clone();
         self.config = Some(config);
         self.pause("等待开始读取并进入迷宫");
@@ -222,7 +232,10 @@ impl Online {
         self.pending.is_some()
     }
 
-    pub fn pause(&mut self, status: &str) {
+    pub fn pause(&mut self, status: &'static str) {
+        if self.report.status != status || self.worker.is_some() {
+            sync_log!("pause cid={} reason={status:?}", self.report.cid);
+        }
         self.worker = None;
         self.pending = None;
         self.layer = None;
@@ -243,6 +256,7 @@ impl Online {
             ""
         };
         if name != self.character {
+            sync_log!("character_change named={}", !name.is_empty());
             self.pause("正在切换角色");
             self.character = name.to_owned();
         }
@@ -305,6 +319,17 @@ impl Online {
             status: "正在连接".into(),
             ..Default::default()
         };
+        sync_log!(
+            "scope profile={:?} realm={:?} line={:?} map={} mode={} size={}x{} named={}",
+            sample.profile,
+            channel.server,
+            channel.line,
+            sample.map,
+            sample.mode,
+            sample.width,
+            sample.height,
+            !self.character.is_empty()
+        );
         self.worker = Worker::start(
             config.clone(),
             channel,
@@ -333,6 +358,8 @@ impl Online {
         };
         let changed = latest.is_some();
         if let Some(report) = latest {
+            // A queued layer belongs to the previous snapshot and connection.
+            self.pending = None;
             self.report = report;
             self.reread = self
                 .report
@@ -346,11 +373,25 @@ impl Online {
         } else if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(layer) => {
+                    let cid = self.report.cid;
+                    let rev = self.report.revision;
+                    if let Some(l) = &layer {
+                        sync_log!(
+                            "layer_applied cid={cid} revision={rev} shared={} exits={}",
+                            l.count,
+                            l.stairs.len()
+                        );
+                    } else {
+                        sync_log!(
+                            "layer_skipped cid={cid} revision={rev} reason=grid_or_local_conflict"
+                        );
+                    }
                     self.layer = layer;
                     self.pending = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    sync_log!("layer_cancelled cid={}", self.report.cid);
                     self.pending = None;
                     self.layer = None;
                 }

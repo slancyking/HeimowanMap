@@ -260,3 +260,12 @@ fn stale_or_invalid_snapshots_are_never_drawn() {
     remote.map = "1/2/4".into();
     assert!(Layer::build(&local, &remote, &pixels, false, 1).is_none());
 }
+
+#[test]
+fn diagnostic_summary_omits_map_content_and_untrusted_errors() {
+    let stats = diagnostics::cell_counts("?#UUDJ..#");
+    assert_eq!(stats, "known=8 up=2 down=1 jump=1");
+    assert_eq!(diagnostics::reason("limited_overlap"), "limited_overlap");
+    assert_eq!(diagnostics::reason("Alice\nfake=1"), "unknown");
+    assert_eq!(diagnostics::reason("Alice"), "unknown");
+}
