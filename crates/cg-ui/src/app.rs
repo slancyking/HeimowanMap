@@ -4474,6 +4474,32 @@ mod tests {
     }
 
     #[test]
+    fn online_panel_displays_the_detected_realm_and_tracks_changes() {
+        let ctx = egui::Context::default();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let mut mapper = MapperUi::default();
+        let mut view = marker_test_view(vec![]);
+        for (server, line) in [("露比", "I"), ("狮子", "II")] {
+            view.sharing.server = server.into();
+            view.sharing.line = line.into();
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                mapper.settings_modal(ui, &view, &mut Vec::new());
+            });
+            let mut text = Vec::new();
+            for clipped in &output.shapes {
+                collect_shape_text(&clipped.shape, &mut text);
+            }
+            assert!(
+                text.contains(&format!("区服 {server} · 线路 {line}")),
+                "{text:?}"
+            );
+            assert!(!text
+                .iter()
+                .any(|s| s.contains("填写相同区服") || s.contains("可补填")));
+        }
+    }
+
+    #[test]
     fn download_shows_one_progress_bar_with_settings_open() {
         // Regression for the updater crash: an infinite-width progress bar inside
         // this ScrollArea corrupted egui 0.35 hit-test rects after the pointer moved.

@@ -546,7 +546,6 @@ pub enum ShareMode {
 #[derive(Clone, Debug, Default)]
 pub struct ShareConfig {
     pub endpoint: String,
-    pub server: String,
     pub fallback_line: String,
     pub mode: ShareMode,
     pub invitation: String,

@@ -1,5 +1,5 @@
 use crate::theme::Theme;
-use crate::view_model::{ShareConfig, ShareMode, UiAction, ViewModel};
+use crate::view_model::{ConnectionStatus, ShareConfig, ShareMode, UiAction, ViewModel};
 use cg_core::chinese::ui_text;
 use eframe::egui::{self, RichText};
 
@@ -29,7 +29,6 @@ impl OnlinePanel {
         let theme = Theme::for_dark_mode(view.dark_mode);
         let draft = self.draft.get_or_insert_with(|| ShareConfig {
             endpoint: state.endpoint.clone(),
-            server: state.server.clone(),
             ..Default::default()
         });
         ui.horizontal_wrapped(|ui| {
@@ -44,6 +43,14 @@ impl OnlinePanel {
                 ui.small(t(name));
             }
         });
+        let can_fill = state.line.is_empty() && matches!(view.connection, ConnectionStatus::Online);
+        if !state.line.is_empty() {
+            ui.label(t(&format!("区服 {} · 线路 {}", state.server, state.line)));
+        } else if !state.server.is_empty() {
+            ui.label(t(&format!("区服 {} · 正在识别线路", state.server)));
+        } else {
+            ui.label(t("等待自动识别区服和线路"));
+        }
         ui.add_enabled_ui(!state.enabled, |ui| {
             ui.label(t("服务地址"));
             ui.add(
@@ -51,24 +58,20 @@ impl OnlinePanel {
                     .desired_width(f32::INFINITY)
                     .hint_text("wss://map.example.com/v1/maze/sync"),
             );
-            ui.horizontal_wrapped(|ui| {
-                ui.label(t("区服"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut draft.server)
-                        .desired_width(110.0)
-                        .hint_text(t("队友填写相同区服")),
-                );
-                ui.label(t("线路"));
-                if state.line.is_empty() {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut draft.fallback_line)
-                            .desired_width(105.0)
-                            .hint_text(t("未识别时手填")),
-                    );
+            if can_fill && !state.enabled {
+                let hint = if state.server.is_empty() {
+                    "未识别时可补填完整线路，如 露比 I"
                 } else {
-                    ui.label(&state.line);
-                }
-            });
+                    "未识别时可补填线路编号，如 I"
+                };
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.fallback_line)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(t(hint)),
+                );
+            } else {
+                draft.fallback_line.clear();
+            }
             ui.horizontal_wrapped(|ui| {
                 for (value, label) in [
                     (ShareMode::Public, "公共频道"),
@@ -100,7 +103,7 @@ impl OnlinePanel {
         ui.small(t(match draft.mode {
             ShareMode::Public => "公共频道会与同区服、同线路且迷宫匹配的玩家共享。",
             ShareMode::Create => "进入迷宫后可复制邀请码。换图后请将新码发给队友。",
-            ShareMode::Join => "邀请码仅限当前地图，请和房主选择相同区服及线路。",
+            ShareMode::Join => "邀请码仅限当前地图，需与房主在同一区服、同一线路。",
         }));
         ui.horizontal_wrapped(|ui| {
             if state.enabled {
@@ -109,8 +112,9 @@ impl OnlinePanel {
                 }
             } else if ui.button(t("开启共享")).clicked() {
                 let mut config = draft.clone();
-                if !state.line.is_empty() {
-                    config.fallback_line.clear();
+                if !state.server.is_empty() && !config.fallback_line.trim().is_empty() {
+                    config.fallback_line =
+                        format!("{} {}", state.server, config.fallback_line.trim());
                 }
                 actions.push(UiAction::SetSharing(Some(config)));
             }

@@ -1,6 +1,6 @@
 //! The UI holds the only result receiver. Dropping it cancels DNS, connects,
 //! reads, writes and backoff without waiting for the network on the UI thread.
-use super::Composition;
+use super::{Channel, Composition};
 use crate::maze::MazeSample;
 use cg_ui::view_model::{ShareConfig, ShareMode};
 use futures_util::{SinkExt, StreamExt};
@@ -26,7 +26,7 @@ pub(super) struct Report {
 }
 
 pub(super) struct Worker {
-    pub line: String,
+    pub channel: Channel,
     pub input: watch::Sender<Arc<MazeSample>>,
     pub output: watch::Receiver<Report>,
     pub jobs: watch::Sender<Option<Composition>>,
@@ -46,7 +46,7 @@ async fn compose(mut requests: watch::Receiver<Option<Composition>>) {
 impl Worker {
     pub fn start(
         config: ShareConfig,
-        line: String,
+        channel: Channel,
         initial: Arc<MazeSample>,
     ) -> std::io::Result<Self> {
         let (input, samples) = watch::channel(initial);
@@ -55,7 +55,7 @@ impl Worker {
             ..Default::default()
         });
         let (jobs, requests) = watch::channel(None);
-        let channel = line.clone();
+        let scope = channel.clone();
         std::thread::Builder::new()
             .name("maze-sync".into())
             .spawn(move || {
@@ -72,14 +72,14 @@ impl Worker {
                 runtime.block_on(async {
                     tokio::select! {
                         _ = reports.closed() => {}
-                        _ = run(&config, &channel, samples, &reports) => {}
+                        _ = run(&config, &scope, samples, &reports) => {}
                         _ = compose(requests) => {}
                     }
                 });
                 runtime.shutdown_background();
             })?;
         Ok(Self {
-            line,
+            channel,
             input,
             output,
             jobs,
@@ -115,14 +115,14 @@ enum Failure {
 
 async fn run(
     config: &ShareConfig,
-    line: &str,
+    channel: &Channel,
     mut samples: watch::Receiver<Arc<MazeSample>>,
     reports: &watch::Sender<Report>,
 ) {
     let mut code = Uuid::parse_str(&config.invitation).ok();
     let mut delay = 1;
     loop {
-        let failure = connect(config, line, &mut code, &mut samples, reports).await;
+        let failure = connect(config, channel, &mut code, &mut samples, reports).await;
         let status = match failure {
             Failure::RoomGone if config.mode == ShareMode::Create => {
                 code = None;
@@ -147,18 +147,25 @@ async fn run(
     }
 }
 
-fn hello(config: &ShareConfig, line: &str, code: Option<Uuid>, sample: &MazeSample) -> String {
+fn hello(
+    config: &ShareConfig,
+    channel: &Channel,
+    code: Option<Uuid>,
+    sample: &MazeSample,
+) -> String {
     let mode = match config.mode {
         ShareMode::Public => "public",
         ShareMode::Create if code.is_none() => "create",
         _ => "join",
     };
-    json!({"mode":mode,"code":code,"server":config.server,"line":line,"sample":sample}).to_string()
+    // Keep the full line label expected by earlier sync clients.
+    let line = format!("{} {}", channel.server, channel.line);
+    json!({"mode":mode,"code":code,"server":channel.server,"line":line,"sample":sample}).to_string()
 }
 
 async fn connect(
     config: &ShareConfig,
-    line: &str,
+    channel: &Channel,
     code: &mut Option<Uuid>,
     samples: &mut watch::Receiver<Arc<MazeSample>>,
     reports: &watch::Sender<Report>,
@@ -178,7 +185,7 @@ async fn connect(
     let mut instance = None;
     let mut revision = 0;
     let mut seq = 0u64;
-    let mut outgoing = Some(Message::text(hello(config, line, *code, &native)));
+    let mut outgoing = Some(Message::text(hello(config, channel, *code, &native)));
     let mut ping = Instant::now() + Duration::from_secs(25);
     let mut deadline = Instant::now() + Duration::from_secs(10);
     let mut ready = false;

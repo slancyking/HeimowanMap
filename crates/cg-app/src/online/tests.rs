@@ -4,7 +4,7 @@ use super::*;
 fn sharing_requires_consent_and_a_valid_endpoint_and_channel() {
     let mut online = Online::default();
     assert!(!online.enabled());
-    assert!(!online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "一线"));
+    assert!(!online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "露比 I"));
     for url in [
         "http://localhost",
         "ws://map.example.org",
@@ -24,18 +24,35 @@ fn sharing_requires_consent_and_a_valid_endpoint_and_channel() {
         ..Default::default()
     };
     assert!(online.configure(Some(config.clone())).is_none());
-    config.server = " 一区 ".into();
-    assert!(online.configure(Some(config.clone())).is_none());
     config.invitation = Uuid::nil().to_string();
     assert_eq!(
         online.configure(Some(config)).unwrap(),
-        ("wss://map.example.org/v1/maze/sync".into(), "一区".into())
+        "wss://map.example.org/v1/maze/sync"
     );
     assert!(!online.prepare("map/1/2/3.dat", ClientKind::BlueCg, ""));
-    assert!(!online.prepare("map/0/3.dat", ClientKind::BlueCg, "一线"));
-    assert!(online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "一线"));
+    assert!(!online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "露比"));
+    assert!(!online.prepare("map/0/3.dat", ClientKind::BlueCg, "露比 I"));
+    assert!(online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "露比 I"));
     online.configure(None);
     assert!(!online.enabled());
+}
+
+#[test]
+fn manual_line_only_fills_missing_data_for_the_current_realm() {
+    let mut online = Online::default();
+    online
+        .configure(Some(ShareConfig {
+            endpoint: "ws://localhost:8080".into(),
+            fallback_line: "雙子座 II".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+    assert_eq!(online.channel(""), Channel::parse("双子 II"));
+    assert_eq!(online.channel("双子"), Channel::parse("双子 II"));
+    assert!(!online.channel("狮子座").complete());
+    assert!(online.prepare("map/1/2/3.dat", ClientKind::BlueCg, "露比 I"));
+    assert_eq!(online.channel("露比 I"), Channel::parse("露比 I"));
+    assert!(!online.channel("").complete());
 }
 
 fn sample() -> MazeSample {
@@ -66,11 +83,10 @@ fn stalled_handshake_does_not_block_refresh_or_cancel() {
         online
             .configure(Some(ShareConfig {
                 endpoint,
-                server: "测试".into(),
                 ..Default::default()
             }))
             .unwrap();
-        online.sample("一线", sample());
+        online.sample("露比 I", sample());
         progress.send(()).unwrap();
         start_frames.recv_timeout(Duration::from_secs(5)).unwrap();
         let pixels = Arc::new(MapPixels {
@@ -126,11 +142,10 @@ fn refresh_queues_composition_and_discards_obsolete_results() {
     online
         .configure(Some(ShareConfig {
             endpoint: format!("ws://{}", listener.local_addr().unwrap()),
-            server: "测试".into(),
             ..Default::default()
         }))
         .unwrap();
-    online.sample("一线", sample());
+    online.sample("露比 I", sample());
     let mut remote = sample();
     remote.cells = ".D.#UD".into();
     online.report.grid = Some(Arc::new(remote));
@@ -150,7 +165,7 @@ fn refresh_queues_composition_and_discards_obsolete_results() {
     let mut newer = sample();
     newer.explored[5] = true;
     newer.cells = ".????D".into();
-    online.sample("一线", newer);
+    online.sample("露比 I", newer);
     let started = Instant::now();
     loop {
         online.refresh(&pixels, 2, true, &mut revision);

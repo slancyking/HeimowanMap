@@ -52,7 +52,6 @@ pub struct Settings {
     pub follow_player: bool,
     pub stair_guidance: bool,
     pub sync_endpoint: String,
-    pub sync_server: String,
     pub gathering_visible: bool,
     pub gathering_mining_visible: bool,
     pub gathering_hunting_visible: bool,
@@ -84,7 +83,6 @@ impl Default for Settings {
             follow_player: true,
             stair_guidance: true,
             sync_endpoint: "ws://127.0.0.1:8080/v1/maze/sync".into(),
-            sync_server: String::new(),
             gathering_visible: false,
             gathering_mining_visible: true,
             gathering_hunting_visible: true,
@@ -280,6 +278,18 @@ fn save_to(path: &Path, settings: &Settings) -> Result<(), SettingsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_sync_server_does_not_override_the_game_or_persist() {
+        let legacy =
+            decode_settings(r#"{"sync_server":"旧区服","sync_endpoint":"wss://example.org"}"#)
+                .unwrap();
+        assert_eq!(legacy.sync_endpoint, "wss://example.org");
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("sync_server")
+            .is_none());
+    }
 
     #[test]
     fn npc_finder_sound_defaults_on_for_existing_settings() {

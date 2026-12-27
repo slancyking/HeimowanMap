@@ -1,5 +1,6 @@
 //! Only the original client sample goes to the socket. Shared pixels and stairs
 //! are a disposable presentation layer, separate from local files and pathfinding.
+mod channel;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -11,6 +12,7 @@ use cg_ui::{
     theme::Theme,
     view_model::{ShareConfig, ShareMode, ShareView, StairPoint},
 };
+use channel::Channel;
 use std::{
     collections::HashSet,
     sync::{mpsc, Arc},
@@ -40,10 +42,6 @@ fn endpoint(address: &str) -> Option<String> {
         url.set_path("/v1/maze/sync")
     }
     (url.path() == "/v1/maze/sync").then(|| url.into())
-}
-
-fn valid_label(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 96 && !s.chars().any(char::is_control)
 }
 
 fn valid_grid(native: &MazeSample, remote: &MazeSample) -> bool {
@@ -178,6 +176,7 @@ impl Composition {
 #[derive(Default)]
 pub(crate) struct Online {
     config: Option<ShareConfig>,
+    fallback: Option<Channel>,
     worker: Option<Worker>,
     report: Report,
     reread: Option<Instant>,
@@ -188,22 +187,14 @@ pub(crate) struct Online {
 }
 
 impl Online {
-    pub fn configure(&mut self, config: Option<ShareConfig>) -> Option<(String, String)> {
+    pub fn configure(&mut self, config: Option<ShareConfig>) -> Option<String> {
         *self = Self::default();
         let mut config = config?;
-        config.server = config.server.trim().to_owned();
-        config.fallback_line = config.fallback_line.trim().to_owned();
         config.invitation = config.invitation.trim().to_owned();
         let Some(url) = endpoint(&config.endpoint) else {
             self.pause("请填写 wss:// 服务地址，本机可用 ws://127.0.0.1:8080");
             return None;
         };
-        if !valid_label(&config.server)
-            || (!config.fallback_line.is_empty() && !valid_label(&config.fallback_line))
-        {
-            self.pause("请填写有效区服和线路，每项最多 96 字节");
-            return None;
-        }
         if config.mode == ShareMode::Join {
             if Uuid::parse_str(&config.invitation).is_err() {
                 self.pause("请粘贴完整的房间邀请码");
@@ -212,11 +203,31 @@ impl Online {
         } else {
             config.invitation.clear();
         }
-        config.endpoint = url;
-        let saved = (config.endpoint.clone(), config.server.clone());
+        if !config.fallback_line.trim().is_empty() {
+            let fallback = Channel::parse(&config.fallback_line);
+            if !fallback.complete() {
+                self.pause("未能识别区服和线路，请检查线路编号");
+                return None;
+            }
+            self.fallback = Some(fallback);
+            config.fallback_line.clear();
+        }
+        config.endpoint = url.clone();
         self.config = Some(config);
         self.pause("等待开始读取并进入迷宫");
-        Some(saved)
+        Some(url)
+    }
+
+    fn channel(&self, detected: &str) -> Channel {
+        let current = Channel::parse(detected);
+        if let Some(manual) = &self.fallback {
+            if current.line.is_empty()
+                && (current.server.is_empty() || current.server == manual.server)
+            {
+                return manual.clone();
+            }
+        }
+        current
     }
 
     pub fn enabled(&self) -> bool {
@@ -241,39 +252,35 @@ impl Online {
 
     pub fn prepare(&mut self, path: &str, profile: ClientKind, detected: &str) -> bool {
         self.seen = true;
-        let Some(config) = &self.config else {
+        if !self.enabled() {
             return false;
-        };
+        }
+        let channel = self.channel(detected);
+        if self.fallback.is_some() && (!channel.complete() || Channel::parse(detected).complete()) {
+            // Never fall back to a previous session's manual channel after a switch.
+            self.fallback = None;
+        }
         let Some(key) = candidate_key(path) else {
             self.pause("等待进入迷宫");
             return false;
         };
-        let line = if detected.is_empty() {
-            &config.fallback_line
-        } else {
-            detected
-        };
-        if !valid_label(line) {
-            self.pause("未识别线路，请关闭共享后手动填写");
+        if !channel.complete() {
+            self.pause("等待识别区服和线路，若一直未识别可关闭共享后补填");
             return false;
         }
         if self.worker.as_ref().is_some_and(|w| {
             let current = w.input.borrow();
-            current.profile != profile || current.map != key || w.line != line
+            current.profile != profile || current.map != key || w.channel != channel
         }) {
-            self.pause("正在切换地图或线路");
+            self.pause("正在切换地图、区服或线路");
         }
         self.worker.is_none() || self.reread.is_some_and(|when| Instant::now() >= when)
     }
 
     pub fn sample(&mut self, detected: &str, sample: MazeSample) {
         let Some(config) = &self.config else { return };
-        let line = if detected.is_empty() {
-            &config.fallback_line
-        } else {
-            detected
-        };
-        if !valid_label(line) {
+        let channel = self.channel(detected);
+        if !channel.complete() {
             return;
         }
         let force = self.reread.take().is_some();
@@ -283,7 +290,7 @@ impl Online {
                 old.mode == sample.mode
                     && old.profile == sample.profile
                     && old.map == sample.map
-                    && w.line == line
+                    && w.channel == channel
             };
             if compatible {
                 if force || *w.input.borrow().as_ref() != sample {
@@ -300,7 +307,7 @@ impl Online {
             status: "正在连接".into(),
             ..Default::default()
         };
-        self.worker = Worker::start(config.clone(), line.to_owned(), Arc::new(sample)).ok();
+        self.worker = Worker::start(config.clone(), channel, Arc::new(sample)).ok();
         if self.worker.is_none() {
             self.pause("无法启动联机线程")
         }
@@ -372,7 +379,8 @@ impl Online {
         }));
     }
 
-    pub fn view(&self, endpoint: &str, server: &str, line: &str) -> ShareView {
+    pub fn view(&self, endpoint: &str, detected: &str) -> ShareView {
+        let channel = self.channel(detected);
         let label = match self.config.as_ref().map(|c| c.mode) {
             Some(ShareMode::Public) => "公共",
             Some(_) => "私人房间",
@@ -391,8 +399,8 @@ impl Online {
         };
         ShareView {
             endpoint: endpoint.into(),
-            server: server.into(),
-            line: line.into(),
+            server: channel.server,
+            line: channel.line,
             enabled: self.enabled(),
             connected: self.layer.is_some(),
             status,

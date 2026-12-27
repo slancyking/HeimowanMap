@@ -377,9 +377,8 @@ impl AppController {
     pub fn apply(&mut self, action: UiAction) {
         match action {
             UiAction::SetSharing(config) => {
-                if let Some((endpoint, server)) = self.online.configure(config) {
+                if let Some(endpoint) = self.online.configure(config) {
                     self.settings.sync_endpoint = endpoint;
-                    self.settings.sync_server = server;
                     self.save_settings();
                 }
                 self.last_poll = None;
@@ -1711,11 +1710,9 @@ impl AppController {
             route_save_revision: self.guide.route_save_revision(),
         };
         ViewModel {
-            sharing: self.online.view(
-                &self.settings.sync_endpoint,
-                &self.settings.sync_server,
-                &self.tracker.identity().line_name,
-            ),
+            sharing: self
+                .online
+                .view(&self.settings.sync_endpoint, &self.sharing_line()),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             product_name: self.ui_text(self.active_client().product_name()),
             windows,
@@ -1774,6 +1771,18 @@ impl AppController {
             update_source: self.settings.update_source,
             update_route_text: self.ui_text(&self.update.route_summary()),
         }
+    }
+
+    fn sharing_line(&self) -> String {
+        if self.tracker.connection() == ConnectionState::Online {
+            return self.tracker.identity().line_name.clone();
+        }
+        // Preview the selected window before reading starts, without opening a process.
+        self.windows
+            .iter()
+            .find(|w| Some(w.process_id) == self.selected_process_id)
+            .map(|w| extract_line_name(&w.title, ""))
+            .unwrap_or_default()
     }
 
     fn window_title_for_log(&self, process_id: u32) -> &str {
@@ -2037,7 +2046,7 @@ impl AppController {
 
     fn refresh_live_map(&mut self, path: &str, client: ClientKind, fresh: bool) {
         self.maze_sample = None;
-        let line = self.tracker.identity().line_name.clone();
+        let line = self.sharing_line();
         let reread = fresh && self.online.prepare(path, client, &line);
         let attempted = if self
             .loaded
@@ -4709,6 +4718,40 @@ mod tests {
     }
 
     #[test]
+    fn sharing_follows_server_and_line_without_manually_configuring_a_realm() {
+        use cg_ui::view_model::ShareConfig;
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.apply(UiAction::SetSharing(Some(ShareConfig {
+            endpoint: "ws://127.0.0.1:8080".into(),
+            ..Default::default()
+        })));
+        for (label, server, line) in [
+            ("露比 I", "露比", "I"),
+            ("露比 II", "露比", "II"),
+            ("櫻之舞 I", "樱之舞", "I"),
+            ("卡蓮　Ⅱ", "卡莲", "II"),
+            ("狮子座 I", "狮子", "I"),
+            ("獅子 I", "狮子", "I"),
+            ("歌姬 I", "歌姬", "I"),
+            ("雙子座 I", "双子", "I"),
+            ("双子 I", "双子", "I"),
+            ("露比", "露比", ""),
+        ] {
+            controller.tracker.observe(PollInput {
+                process_id: 42,
+                title: &format!("BlueCG [{label}] Map:测试 Name:角色 Hp:100"),
+                memory_identity: None,
+                map_path: Some(r"map\1\3\2855.dat"),
+            });
+            let sharing = controller.view_model().sharing;
+            assert_eq!(sharing.server, server, "{label}");
+            assert_eq!(sharing.line, line, "{label}");
+            assert!(sharing.enabled);
+        }
+    }
+
+    #[test]
     #[ignore = "set HEIMOWAN_SYNC_TEST_URL to an isolated loopback test server"]
     fn online_two_clients() {
         use cg_ui::view_model::{ShareConfig, ShareMode};
@@ -4753,15 +4796,12 @@ mod tests {
         }
         let endpoint = std::env::var("HEIMOWAN_SYNC_TEST_URL").unwrap();
         assert!(endpoint.starts_with("ws://127.0.0.1:"));
-        let server = format!(
-            "测试-{:?}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
+        let line = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         for client in [ClientKind::BlueCg, ClientKind::MainlandClassic3000] {
-            let start = |dir: &TempDir, mode, invitation| {
+            let start = |dir: &TempDir, realm: &str, mode, invitation| {
                 let mut c = controller_with_map(dir);
                 c.windows[0].client = client;
                 c.settings.set_client_dir(client, dir.path().to_path_buf());
@@ -4770,20 +4810,18 @@ mod tests {
                 c.snapshot.collision_mode = Some(CollisionMode::Flags);
                 c.tracker.observe(PollInput {
                     process_id: 42,
-                    title: if client == ClientKind::BlueCg {
-                        "BlueCG [露比 I] Map:测试 Name:角色 Hp:100"
-                    } else {
-                        "怀旧服 Map:测试 Name:角色 Hp:100"
-                    },
+                    title: &format!(
+                        "{} [{realm} {line}] Map:测试 Name:角色 Hp:100",
+                        client.short_name()
+                    ),
                     memory_identity: Some(&MemoryIdentity::default()),
                     map_path: Some(MAP),
                 });
                 c.apply(UiAction::SetSharing(Some(ShareConfig {
                     endpoint: endpoint.clone(),
-                    server: server.clone(),
                     mode,
                     invitation,
-                    fallback_line: "一线".into(),
+                    ..Default::default()
                 })));
                 c.refresh_live_map(MAP, client, true);
                 c
@@ -4795,6 +4833,7 @@ mod tests {
                 write_grid(&second, &[0, 1, 2, 3, 4, 5, 6], false);
                 let mut a = start(
                     &first,
+                    "獅子座",
                     if private {
                         ShareMode::Create
                     } else {
@@ -4806,6 +4845,7 @@ mod tests {
                 assert_eq!(initial.sharing.invitation.is_some(), private);
                 let mut b = start(
                     &second,
+                    "狮子",
                     if private {
                         ShareMode::Join
                     } else {
@@ -4835,6 +4875,29 @@ mod tests {
                     .any(|s| s.cell == down));
                 assert!(!from_a.sharing.stairs.contains(&Cell::new(2, 3)));
                 eprintln!("{client:?} private={private}: both directions and shared stair OK");
+                if !private {
+                    // Keep the same map file and position while changing only the channel.
+                    for (realm, number, shared) in [
+                        ("露比", line, false),
+                        ("狮子座", line + 1, false),
+                        ("狮子", line, true),
+                    ] {
+                        b.tracker.observe(PollInput {
+                            process_id: 42,
+                            title: &format!(
+                                "{} [{realm} {number}] Map:测试 Name:角色",
+                                client.short_name()
+                            ),
+                            memory_identity: None,
+                            map_path: Some(MAP),
+                        });
+                        b.refresh_live_map(MAP, client, true);
+                        assert!(!b.view_model().sharing.connected);
+                        let view = wait(&mut b, |v| v.sharing.connected);
+                        assert_eq!(view.sharing.stairs.contains(&down), shared);
+                    }
+                    eprintln!("realm and line switches isolate shared tiles and stairs");
+                }
                 write_grid(&second, &[0, 1, 2, 3, 4, 5, 6, 7], false);
                 b.refresh_live_map(MAP, client, true);
                 let local = wait(&mut b, |v| {
