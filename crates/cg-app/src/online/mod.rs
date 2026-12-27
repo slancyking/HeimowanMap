@@ -47,13 +47,17 @@ fn endpoint(address: &str) -> Option<String> {
     (url.path() == "/v1/maze/sync").then(|| url.into())
 }
 
-fn valid_grid(native: &MazeSample, remote: &MazeSample) -> bool {
+fn same_layout(native: &MazeSample, remote: &MazeSample) -> bool {
     native.profile == remote.profile
         && native.mode == remote.mode
         && native.map == remote.map
         && native.width == remote.width
         && native.height == remote.height
         && native.cells.len() == remote.cells.len()
+}
+
+fn valid_grid(native: &MazeSample, remote: &MazeSample) -> bool {
+    same_layout(native, remote)
         && remote
             .cells
             .bytes()
@@ -194,6 +198,7 @@ pub(crate) struct Online {
     report: Report,
     reread: Option<Instant>,
     base: Option<u64>,
+    last_layer_log: Option<Instant>,
     pending: Option<mpsc::Receiver<Option<Layer>>>,
     pub layer: Option<Layer>,
     pub seen: bool,
@@ -329,13 +334,9 @@ impl Online {
         }
         let force = self.reread.take().is_some();
         if let Some(w) = &self.worker {
-            let compatible = {
-                let old = w.input.borrow();
-                old.mode == sample.mode
-                    && old.profile == sample.profile
-                    && old.map == sample.map
-                    && w.channel == channel
-            };
+            // A late snapshot on the old socket must never be validated against
+            // a newly refreshed floor with the same map key but different size.
+            let compatible = w.channel == channel && same_layout(&w.input.borrow(), &sample);
             if compatible {
                 if force || *w.input.borrow().as_ref() != sample {
                     w.input.send_replace(Arc::new(sample));
@@ -393,6 +394,11 @@ impl Online {
         if let Some(report) = latest {
             // A queued layer belongs to the previous snapshot and connection.
             self.pending = None;
+            // Watch can coalesce the empty report with a fast reconnect or reset.
+            if !Arc::ptr_eq(&report.stream, &self.report.stream) {
+                self.layer = None;
+                self.last_layer_log = None;
+            }
             self.report = report;
             self.reread = self
                 .report
@@ -409,11 +415,17 @@ impl Online {
                     let cid = self.report.cid;
                     let rev = self.report.revision;
                     if let Some(l) = &layer {
-                        sync_log!(
-                            "layer_applied cid={cid} revision={rev} shared={} exits={}",
-                            l.count,
-                            l.stairs.len()
-                        );
+                        if self
+                            .last_layer_log
+                            .is_none_or(|last| last.elapsed() >= Duration::from_secs(30))
+                        {
+                            self.last_layer_log = Some(Instant::now());
+                            sync_log!(
+                                "layer_applied cid={cid} revision={rev} shared={} exits={}",
+                                l.count,
+                                l.stairs.len()
+                            );
+                        }
                     } else {
                         sync_log!(
                             "layer_skipped cid={cid} revision={rev} reason=grid_or_local_conflict"

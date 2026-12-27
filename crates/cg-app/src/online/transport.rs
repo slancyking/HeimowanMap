@@ -18,8 +18,11 @@ use tokio_tungstenite::{
 };
 use uuid::Uuid;
 
+mod delta;
+
 const CREDIT_HEADER: &str = "x-heimowan-contributions";
 const JUMP_HEADER: &str = "x-heimowan-jumps";
+const DELTA_HEADER: &str = "x-heimowan-deltas";
 
 // Only the private test build reads an application-local client identity.
 // A different endpoint must never receive this identity or trust its CA.
@@ -80,6 +83,9 @@ fn wire_sample(samples: &mut watch::Receiver<Arc<MazeSample>>, jumps: bool) -> A
 #[derive(Default, Clone)]
 pub(super) struct Report {
     pub cid: Uuid,
+    pub stream: Arc<()>,
+    pub instance: Option<Uuid>,
+    pub generation: u64,
     pub revision: u64,
     pub status: String,
     pub grid: Option<Arc<MazeSample>>,
@@ -160,6 +166,7 @@ enum Reply {
         revision: u64,
         sample: MazeSample,
     },
+    Delta(delta::Delta),
     Pending {
         code: Option<Uuid>,
         reason: String,
@@ -172,6 +179,7 @@ enum Reply {
 
 enum Failure {
     Retry,
+    Resync,
     Reject(&'static str),
 }
 
@@ -183,12 +191,14 @@ async fn run(
     reports: &watch::Sender<Report>,
 ) {
     let mut delay = 1;
+    let mut last_resync: Option<Instant> = None;
     loop {
         sync_log!("connect tls={}", config.endpoint.starts_with("wss://"));
         let failure = connect(config, channel, character, &mut samples, reports).await;
         let status = match failure {
             Failure::Reject(message) => message,
             Failure::Retry => "连接中断，正在重试",
+            Failure::Resync => "地图版本不一致，正在重新同步",
         };
         reports.send_replace(Report {
             status: status.into(),
@@ -197,6 +207,16 @@ async fn run(
         if matches!(failure, Failure::Reject(_)) {
             sync_log!("stopped reason={status:?}");
             return;
+        }
+        if matches!(failure, Failure::Resync)
+            && last_resync
+                .replace(Instant::now())
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(30))
+        {
+            // Restart from native data immediately, independent of earlier TCP
+            // failures. Repeated resync loops still use the ordinary backoff.
+            delay = 1;
+            continue;
         }
         sync_log!("retry delay_s={delay}");
         sleep(Duration::from_secs(delay)).await;
@@ -218,10 +238,22 @@ fn hello(channel: &Channel, character: Option<&str>, sample: &MazeSample) -> Str
     message.to_string()
 }
 
-struct Connection(Uuid);
+#[derive(Default)]
+struct Connection {
+    cid: Uuid,
+    uploads: u64,
+    patches: u64,
+    snapshots: u64,
+    deltas: u64,
+    sent: u64,
+    received: u64,
+}
 impl Drop for Connection {
     fn drop(&mut self) {
-        sync_log!("ws_close cid={}", self.0);
+        sync_log!(
+            "ws_close cid={} uploads={} upload_deltas={} snapshots={} deltas={} sent_bytes={} received_bytes={}",
+            self.cid, self.uploads, self.patches, self.snapshots, self.deltas, self.sent, self.received
+        );
     }
 }
 
@@ -238,12 +270,9 @@ async fn connect(
     let Ok(mut request) = config.endpoint.as_str().into_client_request() else {
         return Failure::Reject("请检查联机服务地址");
     };
-    request
-        .headers_mut()
-        .insert(JUMP_HEADER, "1".parse().unwrap());
-    request
-        .headers_mut()
-        .insert(CREDIT_HEADER, "1".parse().unwrap());
+    for header in [JUMP_HEADER, CREDIT_HEADER, DELTA_HEADER] {
+        request.headers_mut().insert(header, "1".parse().unwrap());
+    }
     let connector = match connector_for(&config.endpoint) {
         Ok(value) => value,
         Err(error) => return error,
@@ -273,7 +302,10 @@ async fn connect(
         .and_then(|h| h.to_str().ok())
         .and_then(|s| Uuid::parse_str(s).ok())
         .unwrap_or_default();
-    let _connection = Connection(cid);
+    let mut connection = Connection {
+        cid,
+        ..Default::default()
+    };
     let jumps = response
         .headers()
         .get(JUMP_HEADER)
@@ -282,16 +314,24 @@ async fn connect(
         .headers()
         .get(CREDIT_HEADER)
         .is_some_and(|v| v == "1");
+    let deltas = jumps
+        && response
+            .headers()
+            .get(DELTA_HEADER)
+            .is_some_and(|v| v == "1");
     let name = (credit && !character.is_empty()).then_some(character);
     sync_log!(
-        "ws_open cid={cid} elapsed_ms={} jumps={jumps} credit={credit} named={}",
+        "ws_open cid={cid} elapsed_ms={} jumps={jumps} deltas={deltas} credit={credit} named={}",
         started.elapsed().as_millis(),
         name.is_some()
     );
     let mut native = wire_sample(samples, jumps);
-    let mut instance = None;
-    let mut revision = 0;
+    let mut report = Report {
+        cid,
+        ..Default::default()
+    };
     let mut seq = 0u64;
+    let mut additions = 0;
     let mut outgoing = Some(Message::text(hello(channel, name, &native)));
     let mut ping = Instant::now() + Duration::from_secs(25);
     let mut deadline = Instant::now() + Duration::from_secs(10);
@@ -299,14 +339,22 @@ async fn connect(
     loop {
         if let Some(message) = outgoing.take() {
             let data = message.is_text();
+            let bytes = message.len();
             match timeout(Duration::from_secs(5), socket.send(message)).await {
-                Ok(Ok(())) if data => sync_log!(
-                    "upload cid={cid} seq={seq} map={} size={}x{} {}",
-                    native.map,
-                    native.width,
-                    native.height,
-                    diagnostics::cell_counts(&native.cells)
-                ),
+                Ok(Ok(())) if data => {
+                    connection.uploads += 1;
+                    connection.sent += bytes as u64;
+                    connection.patches += u64::from(additions != 0);
+                    if seq == 0
+                        || seq.is_multiple_of(64)
+                        || (additions != 0 && connection.patches == 1)
+                    {
+                        sync_log!(
+                            "upload cid={cid} seq={seq} map={} size={}x{} bytes={bytes} changes={additions} {}",
+                            native.map, native.width, native.height, diagnostics::cell_counts(&native.cells)
+                        );
+                    }
+                }
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => {
                     sync_log!(
@@ -333,10 +381,12 @@ async fn connect(
                     sync_log!("input_closed cid={cid}");
                     return Failure::Retry;
                 }
-                native = wire_sample(samples, jumps);
+                let next = wire_sample(samples, jumps);
                 seq += 1;
-                let update = json!({"seq": seq, "instance": instance, "sample": &*native});
-                outgoing = Some(Message::text(update.to_string()));
+                let (update, count) = delta::update(deltas, report.instance, seq, &native, &next);
+                native = next;
+                additions = count;
+                outgoing = Some(Message::text(update));
                 continue;
             }
             incoming = socket.next() => incoming,
@@ -344,7 +394,12 @@ async fn connect(
         let text = match packet {
             Some(Ok(Message::Text(text))) => text,
             Some(Ok(Message::Pong(_) | Message::Ping(_))) if ready => {
-                sync_log!("heartbeat cid={cid} revision={revision}");
+                sync_log!(
+                    "heartbeat cid={cid} seq={seq} revision={} sent_bytes={} received_bytes={}",
+                    report.revision,
+                    connection.sent,
+                    connection.received
+                );
                 deadline = Instant::now() + Duration::from_secs(60);
                 continue;
             }
@@ -368,16 +423,18 @@ async fn connect(
             }
         };
         const INVALID: Failure = Failure::Reject("服务返回无效地图，已停止同步");
+        connection.received += text.len() as u64;
         let Ok(reply) = serde_json::from_str::<Reply>(&text) else {
             sync_log!("invalid_reply cid={cid} bytes={}", text.len());
+            if serde_json::from_str::<serde_json::Value>(&text)
+                .is_ok_and(|value| value["type"] == "delta")
+            {
+                return Failure::Resync;
+            }
             return INVALID;
         };
         ready = true;
         deadline = Instant::now() + Duration::from_secs(60);
-        let mut report = Report {
-            cid,
-            ..Default::default()
-        };
         let invitation = match reply {
             Reply::Snapshot {
                 code: room,
@@ -386,21 +443,40 @@ async fn connect(
                 revision: rev,
                 sample,
             } => {
-                if rev == 0 || generation == 0 || !super::valid_grid(&native, &sample) {
+                if id.is_nil()
+                    || rev == 0
+                    || generation == 0
+                    || !super::valid_grid(&native, &sample)
+                {
                     sync_log!("invalid_snapshot cid={cid} instance={id} generation={generation} revision={rev} size={}x{}",sample.width,sample.height);
                     return INVALID;
                 }
-                if instance == Some(id) && rev < revision {
-                    sync_log!("stale_snapshot cid={cid} revision={rev} current={revision}");
+                let same = report.instance == Some(id);
+                if same && report.generation != generation {
+                    sync_log!("delta_resync cid={cid} reason=wrong_generation");
+                    return Failure::Resync;
+                }
+                if same && rev < report.revision {
+                    sync_log!(
+                        "stale_snapshot cid={cid} revision={rev} current={}",
+                        report.revision
+                    );
                     continue;
                 }
-                sync_log!(
-                    "snapshot cid={cid} instance={id} generation={generation} revision={rev} {}",
-                    diagnostics::cell_counts(&sample.cells)
-                );
+                connection.snapshots += 1;
+                if !same || connection.snapshots.is_multiple_of(64) {
+                    sync_log!(
+                        "snapshot cid={cid} instance={id} generation={generation} revision={rev} {}",
+                        diagnostics::cell_counts(&sample.cells)
+                    );
+                }
+                if !same {
+                    report.stream = Arc::new(());
+                }
                 report.revision = rev;
-                instance = Some(id);
-                revision = rev;
+                report.instance = Some(id);
+                report.generation = generation;
+                report.reread = false;
                 report.status = format!("已同步 · 第 {generation} 版");
                 if !jumps {
                     report.status.push_str(" · 服务端未启用跳转点同步");
@@ -411,8 +487,36 @@ async fn connect(
                 report.grid = Some(Arc::new(sample));
                 room
             }
+            Reply::Delta(patch) => {
+                if !deltas {
+                    sync_log!("delta_resync cid={cid} reason=not_negotiated");
+                    return Failure::Resync;
+                }
+                let count = match patch.apply(&mut report, &native) {
+                    Ok(count) => count,
+                    Err(reason) => {
+                        sync_log!(
+                            "delta_resync cid={cid} revision={} reason={reason}",
+                            report.revision
+                        );
+                        return Failure::Resync;
+                    }
+                };
+                connection.deltas += 1;
+                if connection.deltas == 1 || connection.deltas.is_multiple_of(64) {
+                    sync_log!(
+                        "delta cid={cid} revision={} changes={count} bytes={}",
+                        report.revision,
+                        text.len()
+                    );
+                }
+                None
+            }
             Reply::Pending { code: room, reason } => {
-                instance = None;
+                report = Report {
+                    cid,
+                    ..Default::default()
+                };
                 report.reread = matches!(reason.as_str(), "terrain" | "dimensions" | "stairs");
                 sync_log!(
                     "pending cid={cid} reason={} reread={}",
@@ -429,7 +533,10 @@ async fn connect(
             }
             Reply::Reset => {
                 sync_log!("reset cid={cid} reread=true");
-                instance = None;
+                report = Report {
+                    cid,
+                    ..Default::default()
+                };
                 report.status = "迷宫已刷新，重新核对中".into();
                 report.reread = true;
                 None
@@ -440,6 +547,7 @@ async fn connect(
                     diagnostics::reason(&reason)
                 );
                 return match reason.as_str() {
+                    "delta_resync" => Failure::Resync,
                     "storage_unavailable" => Failure::Retry,
                     "room_full" | "rooms_full" | "rate_limited" => Failure::Retry,
                     _ => Failure::Reject("服务拒绝同步，请检查联机设置"),
@@ -450,7 +558,7 @@ async fn connect(
             sync_log!("invalid_reply cid={cid} reason=unexpected_invitation");
             return INVALID;
         }
-        reports.send_replace(report);
+        reports.send_replace(report.clone());
     }
 }
 

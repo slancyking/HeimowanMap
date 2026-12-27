@@ -122,6 +122,7 @@ pub(super) fn reason(code: &str) -> &str {
         | "invalid_character"
         | "invalid_sample"
         | "invalid_update"
+        | "delta_resync"
         | "invalid_sequence"
         | "room_not_found"
         | "room_full"

@@ -1,6 +1,8 @@
 use super::*;
 use cg_map::MarkerKind;
 
+mod delta;
+
 #[test]
 fn sharing_requires_consent_and_a_valid_endpoint_and_channel() {
     let mut online = Online::default();
