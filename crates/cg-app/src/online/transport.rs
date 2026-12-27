@@ -561,6 +561,7 @@ async fn connect(
                 report.status = match reason.as_str() {
                     "historical" | "ambiguous_history" => "旧地图，等待本机更新",
                     "terrain" | "dimensions" | "stairs" => "地图可能刷新，正在复核",
+                    "isolated_conflict" => "局部地形或出口不一致，暂缓合并",
                     _ => "等待更多共同探索区域",
                 }
                 .into();

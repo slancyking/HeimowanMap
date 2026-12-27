@@ -5107,7 +5107,7 @@ mod tests {
                 wait(&mut a, |v| v.sharing.connected);
                 let mut b = start(&second, "狮子", "乙");
                 let from_a = wait(&mut b, |v| v.sharing.stairs.contains(&down));
-                let from_b = wait(&mut a, |v| v.sharing.status.contains("共享 8 格"));
+                let from_b = wait(&mut a, |v| v.sharing.status.contains("共享补全 8 格"));
                 let theme = cg_ui::theme::Theme::for_dark_mode(b.settings.dark_mode);
                 let scene = from_a.scene.unwrap();
                 assert!(from_a.sharing.stairs.contains(&jump));

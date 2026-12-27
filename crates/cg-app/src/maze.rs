@@ -42,6 +42,19 @@ pub(crate) fn candidate_key(path: &str) -> Option<String> {
     (floor > 0 && id > 0 && parts.next().is_none()).then(|| format!("{floor}/{sub}/{id}"))
 }
 
+// A BlueCG 2x3 blocking graphic extends east and north from its anchor.
+// A road beside an unseen anchor can become a wall on the next read. Defer
+// just that tentative road on the wire, without changing local exploration.
+fn unseen_anchor(map: &MapData, i: usize) -> bool {
+    let w = map.width as usize;
+    let x = i % w;
+    let y = i / w;
+    (y..(y + 3).min(map.height as usize)).any(|row| {
+        let p = row * w + x;
+        map.flags[p] >> 8 == 0 || (x > 0 && map.flags[p - 1] >> 8 == 0)
+    })
+}
+
 impl MazeSample {
     pub(crate) fn capture(
         client: ClientKind,
@@ -84,6 +97,15 @@ impl MazeSample {
         if cells[player_index] != b'.' && exit_kind(cells[player_index]).is_none() {
             return None;
         }
+        // Validate the player and special tiles before deferring any terrain.
+        let defer_edges = client == ClientKind::BlueCg && mode == CollisionMode::GraphicInfo;
+        let mut explored = Vec::with_capacity(cells.len());
+        for (i, tile) in cells.iter_mut().enumerate() {
+            explored.push(native.flags[i] >> 8 != 0);
+            if defer_edges && *tile == b'.' && unseen_anchor(native, i) {
+                *tile = b'?';
+            }
+        }
         Some(Self {
             profile: client,
             map,
@@ -94,7 +116,7 @@ impl MazeSample {
                 CollisionMode::GraphicInfo => "graphic_info",
             }
             .into(),
-            explored: native.flags.iter().map(|v| v >> 8 != 0).collect(),
+            explored,
             cells: String::from_utf8(cells).expect("ASCII terrain"),
         })
     }
@@ -103,6 +125,67 @@ impl MazeSample {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graphic_info_defers_roads_until_their_possible_obstacle_anchors_are_visible() {
+        let mut catalog = GraphicCatalog::new();
+        catalog.insert_legacy(12220, 0, 2, 3);
+        let mut map = MapData {
+            width: 5,
+            height: 4,
+            ground: vec![1; 20],
+            objects: vec![0; 20],
+            flags: vec![0xc000; 20],
+        };
+        let capture = |map: &MapData, mode| {
+            MazeSample::capture(
+                ClientKind::BlueCg,
+                "map/1/5/2857.dat",
+                map,
+                Cell::new(3, 1),
+                Some(mode),
+                Some(&catalog),
+            )
+            .unwrap()
+        };
+        // West column unseen. The object at (1,2) blocks both columns up to row 0.
+        for i in [1, 6, 11] {
+            map.flags[i] = 0;
+        }
+        let before = capture(&map, CollisionMode::GraphicInfo);
+        let flags = capture(&map, CollisionMode::Flags);
+        for i in [2, 7, 12] {
+            assert!(before.explored[i]);
+            assert_eq!(before.cells.as_bytes()[i], b'?');
+            assert_eq!(flags.cells.as_bytes()[i], b'.');
+        }
+        assert_eq!(before.cells.as_bytes()[3], b'.');
+        for i in [1, 6, 11] {
+            map.flags[i] = 0xc000;
+        }
+        map.objects[11] = 12220;
+        let after = capture(&map, CollisionMode::GraphicInfo);
+        assert!(before
+            .cells
+            .bytes()
+            .zip(after.cells.bytes())
+            .all(|(a, b)| a == b'?' || a == b));
+        for i in [1, 2, 6, 7, 11, 12] {
+            assert_eq!(after.cells.as_bytes()[i], b'#');
+        }
+        map.objects[11] = 0;
+        assert_eq!(
+            capture(&map, CollisionMode::GraphicInfo).cells,
+            ".".repeat(20)
+        );
+        map.flags[11] = 0;
+        map.flags[12] = 0;
+        map.flags[1] = 0xc003;
+        let south = capture(&map, CollisionMode::GraphicInfo);
+        assert_eq!(south.cells.as_bytes()[1], b'J');
+        assert_eq!(south.cells.as_bytes()[2], b'?');
+        assert_eq!(south.cells.as_bytes()[15], b'.');
+    }
 
     #[test]
     fn maze_candidate_needs_complete_numeric_dynamic_path() {
@@ -180,6 +263,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(sample.cells, ".#DJJ???");
+        assert!(MazeSample::capture(
+            ClientKind::BlueCg,
+            "map/1/2/42.dat",
+            &map,
+            Cell::new(5, 0),
+            Some(CollisionMode::GraphicInfo),
+            Some(&GraphicCatalog::new()),
+        )
+        .is_none());
         assert_eq!(
             serde_json::to_value(sample).unwrap(),
             serde_json::json!({

@@ -77,6 +77,7 @@ pub(crate) struct Layer {
     pub stairs: Vec<StairPoint>,
     pub revision: u64,
     pub count: usize,
+    local_count: usize,
     mask: Vec<bool>,
     shared_stairs: Arc<HashSet<Cell>>,
 }
@@ -124,8 +125,13 @@ impl Layer {
         let mut stairs = Vec::new();
         let mut shared_stairs = HashSet::new();
         let mut count = 0;
+        let mut local_count = 0;
         for (i, c) in remote.cells.bytes().enumerate() {
-            if local.explored[i] || c == b'?' {
+            if local.explored[i] {
+                local_count += 1;
+                continue;
+            }
+            if c == b'?' {
                 continue;
             }
             // The local exploration mask takes priority, even for local-only
@@ -156,6 +162,7 @@ impl Layer {
             stairs,
             revision,
             count,
+            local_count,
             mask,
             shared_stairs: Arc::new(shared_stairs),
         })
@@ -443,8 +450,8 @@ impl Online {
                         {
                             self.last_layer_log = Some(Instant::now());
                             sync_log!(
-                                "layer_applied cid={cid} revision={rev} shared={} exits={}",
-                                l.count,
+                                "layer_applied cid={cid} revision={rev} local={} shared={} combined={} exits={}",
+                                l.local_count, l.count, l.local_count + l.count,
                                 l.stairs.len()
                             );
                         }
@@ -488,7 +495,13 @@ impl Online {
     pub fn view(&self, detected: &str) -> ShareView {
         let channel = self.channel(detected);
         let status = if let Some(layer) = &self.layer {
-            format!("{} · 共享 {} 格", self.report.status, layer.count)
+            format!(
+                "{} · 本机 {} 格 · 共享补全 {} 格 · 合计 {} 格",
+                self.report.status,
+                layer.local_count,
+                layer.count,
+                layer.local_count + layer.count
+            )
         } else if self.pending.is_some() {
             "正在绘制共享地图".into()
         } else if self.report.grid.is_some() {

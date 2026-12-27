@@ -229,6 +229,16 @@ fn only_unexplored_cells_are_tinted_and_local_evidence_is_unchanged() {
         let theme = Theme::for_dark_mode(dark);
         let layer = Layer::build(&local, &remote, &pixels, &terrain(), dark, 3).unwrap();
         assert_eq!(layer.count, 4);
+        let online = Online {
+            layer: Some(layer),
+            ..Default::default()
+        };
+        let status = online.view("露比 I").status;
+        assert!(
+            status.contains("本机 2 格 · 共享补全 4 格 · 合计 6 格"),
+            "{status}"
+        );
+        let layer = online.layer.unwrap();
         assert_eq!(layer.terrain.kind_at(1, 0), CellKind::Wall);
         assert_eq!(layer.terrain.kind_at(2, 0), CellKind::Walkable);
         assert_eq!(layer.terrain.kind_at(0, 1), CellKind::Wall);
