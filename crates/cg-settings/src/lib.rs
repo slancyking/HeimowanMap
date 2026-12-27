@@ -51,6 +51,7 @@ pub struct Settings {
     pub npc_finder_sound: bool,
     pub follow_player: bool,
     pub stair_guidance: bool,
+    pub sync_enabled: bool,
     pub sync_endpoint: String,
     pub gathering_visible: bool,
     pub gathering_mining_visible: bool,
@@ -82,6 +83,7 @@ impl Default for Settings {
             npc_finder_sound: true,
             follow_player: true,
             stair_guidance: true,
+            sync_enabled: true,
             sync_endpoint: "ws://127.0.0.1:60001/v1/maze/sync".into(),
             gathering_visible: false,
             gathering_mining_visible: true,
@@ -278,6 +280,24 @@ fn save_to(path: &Path, settings: &Settings) -> Result<(), SettingsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maze_sharing_defaults_on_and_keeps_explicit_opt_out() {
+        for initial in [
+            Settings::default(),
+            decode_settings(r#"{"sync_endpoint":"wss://example.org"}"#).unwrap(),
+        ] {
+            assert_eq!(serde_json::to_value(initial).unwrap()["sync_enabled"], true);
+        }
+        let off = decode_settings(r#"{"sync_enabled":false,"sync_endpoint":"wss://example.org"}"#)
+            .unwrap();
+        let restored = decode_settings(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert_eq!(restored.sync_endpoint, "wss://example.org");
+        assert_eq!(
+            serde_json::to_value(restored).unwrap()["sync_enabled"],
+            false
+        );
+    }
 
     #[test]
     fn maze_endpoint_defaults_to_60001_but_keeps_explicit_ports() {

@@ -200,6 +200,18 @@ pub(crate) struct Online {
 }
 
 impl Online {
+    /// Restore the preference only. A worker is created when a local maze is read.
+    pub fn from_settings(settings: &cg_settings::Settings) -> Self {
+        let mut online = Self::default();
+        if settings.sync_enabled {
+            online.configure(Some(ShareConfig {
+                endpoint: settings.sync_endpoint.clone(),
+                ..Default::default()
+            }));
+        }
+        online
+    }
+
     pub fn configure(&mut self, config: Option<ShareConfig>) -> Option<String> {
         sync_log!("sharing enabled={}", config.is_some());
         *self = Self::default();
@@ -448,7 +460,7 @@ impl Online {
         } else if self.report.grid.is_some() {
             "等待本机地图与共享地图一致".into()
         } else if self.report.status.is_empty() {
-            "默认关闭".into()
+            "已关闭".into()
         } else {
             self.report.status.clone()
         };

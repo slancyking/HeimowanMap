@@ -1046,7 +1046,7 @@ impl MapperUi {
                     "{} · {}\n{}",
                     view.status_text(),
                     self.t(&view.sharing.status),
-                    self.t("设置 → 联机探索")
+                    self.t("设置 → 联机迷宫探索")
                 ));
         } else {
             ui.label(view.status_text());
@@ -2881,9 +2881,18 @@ impl MapperUi {
             Modal::Settings => "设置",
         });
         let content_rect = ctx.content_rect();
-        let preferred_width: f32 = if modal == Modal::Guide { 560.0 } else { 430.0 };
+        let preferred_width: f32 = if matches!(modal, Modal::Guide | Modal::Settings) {
+            560.0
+        } else {
+            430.0
+        };
         let modal_width = preferred_width.min((content_rect.width() - 40.0).max(280.0));
         let scroll_height = (content_rect.height() - 104.0).max(140.0);
+        let title = if modal == Modal::Settings {
+            RichText::new(title).size(22.0).strong()
+        } else {
+            RichText::new(title)
+        };
         egui::Window::new(title)
             .id(Id::new("heimowan-modal"))
             .collapsible(false)
@@ -3109,7 +3118,7 @@ impl MapperUi {
         ui.label(self.t("许可证：MIT"));
         ui.label(
             self.t(
-                "联机探索默认关闭。开启后共享迷宫地形、楼梯、跳转点和匹配信息，并发送角色名统计探索贡献。",
+                "联机迷宫探索默认开启。读取迷宫时共享地形、楼梯和跳转点，并发送角色名统计贡献。可在设置中关闭。",
             ),
         );
         ui.label(self.t("只读声明：不写进程内存、不注入 DLL、不创建远程线程、不自动操作。"));
@@ -3157,10 +3166,33 @@ impl MapperUi {
     }
 
     fn settings_modal(&mut self, ui: &mut egui::Ui, view: &ViewModel, actions: &mut Vec<UiAction>) {
+        ui.scope(|ui| {
+            // Keep the denser map and other dialogs at their original sizes.
+            let style = ui.style_mut();
+            for (kind, font) in &mut style.text_styles {
+                let minimum = match kind {
+                    egui::TextStyle::Small => 16.0,
+                    egui::TextStyle::Heading => 21.0,
+                    _ => 18.0,
+                };
+                font.size = font.size.max(minimum);
+            }
+            style.spacing.interact_size.y = style.spacing.interact_size.y.max(30.0);
+            style.spacing.item_spacing.y = 6.0;
+            self.settings_contents(ui, view, actions);
+        });
+    }
+
+    fn settings_contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &ViewModel,
+        actions: &mut Vec<UiAction>,
+    ) {
         self.online.show(ui, view, actions);
         let client = view.active_client;
         let directory_label = format!("{} 游戏目录", client.display_name());
-        ui.label(RichText::new(self.t(&directory_label)).strong());
+        ui.label(RichText::new(self.t(&directory_label)).size(20.0).strong());
         let directory_hint = format!(
             "请点击右侧按钮选择包含 {} 的文件夹",
             client.directory_executable()
@@ -3168,9 +3200,9 @@ impl MapperUi {
         let directory_hint = self.t(&directory_hint);
         let mut selected_directory = None;
         ui.horizontal(|ui| {
-            let button_width = 128.0;
+            let button_width = 136.0;
             let edit_width =
-                (ui.available_width() - button_width - ui.spacing().item_spacing.x).max(180.0);
+                (ui.available_width() - button_width - ui.spacing().item_spacing.x).max(72.0);
             let directory_response = ui.add(
                 egui::TextEdit::singleline(&mut self.settings_dir)
                     .hint_text(directory_hint)
@@ -3216,7 +3248,7 @@ impl MapperUi {
             ui.label(
                 RichText::new(self.t("尚未设置游戏目录。"))
                     .small()
-                    .color(ui.visuals().weak_text_color()),
+                    .color(ui.visuals().text_color()),
             );
         } else if is_valid_game_directory(self.settings_dir.trim(), client) {
             ui.label(
@@ -3306,7 +3338,11 @@ impl MapperUi {
         }
         ui.add_space(8.0);
         ui.separator();
-        ui.label(RichText::new(self.t("主地图显示玩家标注")).strong());
+        ui.label(
+            RichText::new(self.t("主地图显示玩家标注"))
+                .size(20.0)
+                .strong(),
+        );
         for (kind, label) in [
             (AnnotationKind::Npc, "NPC 标注"),
             (AnnotationKind::Gathering, "采集标注"),
@@ -3329,7 +3365,7 @@ impl MapperUi {
         );
         ui.add_space(8.0);
         ui.separator();
-        ui.label(RichText::new(self.t("软件更新")).strong());
+        ui.label(RichText::new(self.t("软件更新")).size(20.0).strong());
         ui.add_enabled_ui(!view.update_busy, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(self.t("更新源"));
@@ -3352,11 +3388,11 @@ impl MapperUi {
             ui.label(
                 RichText::new(view.update_route_text.as_str())
                     .small()
-                    .color(ui.visuals().weak_text_color()),
+                    .color(ui.visuals().text_color()),
             );
         }
         ui.label(view.update_status.as_str());
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(!view.update_busy, egui::Button::new(self.t("检查更新")))
                 .clicked()
@@ -3376,9 +3412,9 @@ impl MapperUi {
         ui.add_space(4.0);
         ui.separator();
         ui.label(
-            RichText::new(self.t("常规设置自动保存。联机探索每次启动都需要手动开启。"))
+            RichText::new(self.t("设置自动保存，重新启动后会沿用当前选择。"))
                 .small()
-                .color(ui.visuals().weak_text_color()),
+                .color(ui.visuals().text_color()),
         );
     }
 }
@@ -4477,7 +4513,91 @@ mod tests {
         };
         assert!(rendered_text_with_mapper(&view, &mut mapper)
             .iter()
-            .any(|s| s.contains("联机探索")));
+            .any(|s| s.contains("联机迷宫探索")));
+    }
+
+    #[test]
+    fn settings_text_is_readable_and_local_to_the_panel() {
+        fn inspect(shape: &Shape, observed: &mut Vec<(String, f32)>) {
+            match shape {
+                Shape::Text(text) => {
+                    for section in &text.galley.job.sections {
+                        observed.push((text.galley.text().to_owned(), section.format.font_id.size));
+                    }
+                }
+                Shape::Vec(shapes) => {
+                    for child in shapes {
+                        inspect(child, observed);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        ctx.memory_mut(|m| m.set_everything_is_visible(true));
+        let mut view = marker_test_view(vec![]);
+        view.sharing.enabled = true;
+        view.sharing.endpoint = "wss://example.org/v1/maze/sync".into();
+        let mut mapper = MapperUi::default();
+        for (width, script, enabled) in [
+            (280., ChineseScript::Simplified, false),
+            (310., ChineseScript::Simplified, true),
+            (560., ChineseScript::Traditional, true),
+            (560., ChineseScript::Simplified, false),
+        ] {
+            mapper.script = script;
+            view.chinese_script = script;
+            view.sharing.enabled = enabled;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 4200.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let original = ui.style().text_styles.clone();
+                    mapper.settings_modal(ui, &view, &mut Vec::new());
+                    assert_eq!(ui.style().text_styles, original);
+                    assert!(
+                        ui.min_rect().width() <= width + 1.0,
+                        "width {width} actual {:?}",
+                        ui.min_rect()
+                    );
+                },
+            );
+            let mut observed = vec![];
+            for clipped in &output.shapes {
+                inspect(&clipped.shape, &mut observed);
+            }
+            for (label, min) in [
+                ("联机迷宫探索", 19.),
+                (
+                    if enabled {
+                        "关闭共享"
+                    } else {
+                        "开启共享"
+                    },
+                    18.,
+                ),
+                ("检查更新", 18.),
+                ("找到 NPC 时播放提示音", 18.),
+                ("更新只替换程序", 16.),
+            ] {
+                assert!(
+                    observed
+                        .iter()
+                        .any(|(text, size)| text.contains(&ui_text(label, script)) && *size >= min),
+                    "missing or small {label}"
+                );
+            }
+            assert!(
+                observed.iter().all(|(_, size)| *size >= 16.),
+                "tiny settings text: {:?}",
+                observed
+                    .iter()
+                    .filter(|(_, s)| *s < 16.)
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

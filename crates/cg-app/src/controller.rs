@@ -242,6 +242,7 @@ impl AppController {
         log::info!(target: "heimowan_map::startup", "[控制器] 启动后台更新检查");
         update.check_async();
         log::info!(target: "heimowan_map::startup", "[控制器] 初始化完成");
+        let online = Online::from_settings(&settings);
         let mut controller = Self {
             settings_store,
             settings,
@@ -252,7 +253,7 @@ impl AppController {
             catalog_cache: GraphicCatalogCache::default(),
             loaded: None,
             maze_sample: None,
-            online: Online::default(),
+            online,
             overlay_cache: OverlayCache::default(),
             snapshot: GameSnapshot::default(),
             npc_finder: NpcFinder::default(),
@@ -380,10 +381,22 @@ impl AppController {
     pub fn apply(&mut self, action: UiAction) {
         match action {
             UiAction::SetSharing(config) => {
+                // Remove a destination known only from the shared layer before dropping it.
+                let shared_target = self.tracker.target().is_some_and(|cell| {
+                    self.online
+                        .layer
+                        .as_ref()
+                        .is_some_and(|layer| layer.shared(cell))
+                });
+                if shared_target {
+                    self.apply(UiAction::CancelNavigation);
+                }
+                self.maze_sample = None;
                 if let Some(endpoint) = self.online.configure(config) {
                     self.settings.sync_endpoint = endpoint;
-                    self.save_settings();
                 }
+                self.settings.sync_enabled = self.online.enabled();
+                self.save_settings();
                 self.rebuild_route();
                 self.last_poll = None;
             }
@@ -461,7 +474,8 @@ impl AppController {
                     self.selected_process_id
                 );
                 self.tracker.stop();
-                self.online.configure(None);
+                // Stop the session, including the transient fallback line, without opting out.
+                self.online = Online::from_settings(&self.settings);
                 self.npc_finder.reset_session();
                 self.selected_npc = None;
                 self.reader = None;
@@ -4732,6 +4746,31 @@ mod tests {
     }
 
     #[test]
+    fn maze_sharing_survives_stops_and_persists_the_players_choice() {
+        let temp = TempDir::new().unwrap();
+        let mut c = controller_with_map(&temp);
+        c.online = Online::from_settings(&c.settings);
+        assert!(c.view_model().sharing.enabled);
+        c.apply(UiAction::Stop);
+        assert!(c.view_model().sharing.enabled);
+        assert!(!c.view_model().sharing.connected);
+        c.apply(UiAction::SetSharing(None));
+        assert!(!c.settings_store.load().sync_enabled);
+        c.apply(UiAction::Stop);
+        assert!(!c.view_model().sharing.enabled);
+        let mut restored = Online::from_settings(&c.settings_store.load());
+        assert!(!restored.prepare("map/1/2/3.dat", ClientKind::BlueCg, "樱之舞 I"));
+        assert!(!restored.enabled());
+        c.apply(UiAction::SetSharing(Some(cg_ui::view_model::ShareConfig {
+            endpoint: "ws://127.0.0.1:60001".into(),
+            ..Default::default()
+        })));
+        let saved = c.settings_store.load();
+        assert!(saved.sync_enabled);
+        assert!(Online::from_settings(&saved).enabled());
+    }
+
+    #[test]
     fn sharing_follows_server_and_line_without_manually_configuring_a_realm() {
         use cg_ui::view_model::ShareConfig;
         let temp = TempDir::new().unwrap();
@@ -4832,10 +4871,9 @@ mod tests {
                     memory_identity: Some(&MemoryIdentity::default()),
                     map_path: Some(MAP),
                 });
-                c.apply(UiAction::SetSharing(Some(ShareConfig {
-                    endpoint: endpoint.clone(),
-                    ..Default::default()
-                })));
+                c.settings.sync_endpoint = endpoint.clone();
+                c.online = Online::from_settings(&c.settings);
+                assert!(c.online.enabled());
                 c.refresh_live_map(MAP, client, true);
                 c
             };
@@ -4890,6 +4928,23 @@ mod tests {
                     .any(|s| s.cell == down));
                 assert!(!from_a.sharing.stairs.contains(&Cell::new(2, 3)));
                 b.apply(UiAction::SetSharing(None));
+                assert!(b.route.is_none() && b.tracker.target().is_none());
+                let hidden = b.view_model();
+                assert!(
+                    !hidden.sharing.enabled
+                        && !hidden.sharing.connected
+                        && hidden.sharing.stairs.is_empty()
+                );
+                assert!(!hidden
+                    .scene
+                    .unwrap()
+                    .stairs
+                    .iter()
+                    .any(|s| s.cell == jump || s.cell == down));
+                b.refresh_live_map(MAP, client, true);
+                b.refresh_shared_layer();
+                assert!(!b.view_model().sharing.enabled && b.online.layer.is_none());
+                b.apply(UiAction::Navigate(down));
                 assert!(b.route.as_ref().unwrap().uses_unknown);
                 assert_eq!(
                     b.view_model().scene.unwrap().terrain.kind_at(6, 7),
