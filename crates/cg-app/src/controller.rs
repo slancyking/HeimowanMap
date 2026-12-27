@@ -5,6 +5,7 @@ use crate::map_source::{
     enrich_teleports_for_map, file_stamp, merge_live_updates_into_imported,
     select_static_overlay_source, FileStamp, OverlayCache, OverlayCacheKey,
 };
+use crate::maze::MazeSample;
 use crate::npc_finder::{FoundNpc, NpcFinder};
 use crate::tasks::{ResolvedTaskMap, TaskState};
 use crate::update::UpdateManager;
@@ -80,6 +81,7 @@ pub struct AppController {
     reader: Option<(u32, GameReader)>,
     catalog_cache: GraphicCatalogCache,
     loaded: Option<LoadedMap>,
+    maze_sample: Option<MazeSample>,
     overlay_cache: OverlayCache,
     snapshot: GameSnapshot,
     npc_finder: NpcFinder,
@@ -247,6 +249,7 @@ impl AppController {
             reader: None,
             catalog_cache: GraphicCatalogCache::default(),
             loaded: None,
+            maze_sample: None,
             overlay_cache: OverlayCache::default(),
             snapshot: GameSnapshot::default(),
             npc_finder: NpcFinder::default(),
@@ -389,6 +392,7 @@ impl AppController {
                 self.tracker.start(process_id);
                 self.reader = None;
                 self.snapshot = GameSnapshot::default();
+                self.maze_sample = None;
                 self.loaded = None;
                 self.route = None;
                 self.route_key = None;
@@ -419,6 +423,7 @@ impl AppController {
                 self.selected_npc = None;
                 self.reader = None;
                 self.snapshot = GameSnapshot::default();
+                self.maze_sample = None;
                 self.route = None;
                 self.route_key = None;
                 self.selected_cell = None;
@@ -655,6 +660,7 @@ impl AppController {
                     );
                     self.settings.set_client_dir(client, path);
                     self.catalog_cache = GraphicCatalogCache::default();
+                    self.maze_sample = None;
                     self.loaded = None;
                     self.arrival_map_path = None;
                     self.arrival_cell = None;
@@ -1762,6 +1768,8 @@ impl AppController {
     }
 
     fn poll(&mut self) {
+        // A sample belongs to this read, never replay it as a second observation.
+        self.maze_sample = None;
         self.refresh_windows();
         if !self.tracker.is_running() {
             return;
@@ -1972,6 +1980,10 @@ impl AppController {
             } else {
                 self.refresh_loaded_map_if_changed(&path);
             }
+            if raw_map_path.is_none() {
+                // A retained scene during battle or loading has no fresh map identity.
+                self.maze_sample = None;
+            }
             self.advance_npc_finder();
             if active_client == ClientKind::BlueCg {
                 self.poll_chat_clues(&path);
@@ -2058,6 +2070,7 @@ impl AppController {
     }
 
     fn reload_map(&mut self, relative_path: &str, preserve_navigation: bool) {
+        self.maze_sample = None;
         let client = if preserve_navigation {
             self.loaded
                 .as_ref()
@@ -2307,32 +2320,53 @@ impl AppController {
                 true,
             )
         } else {
-            let map = local.expect("non-static maps were validated above");
-            let (map, imported_baseline) = match imported {
-                Some(imported) => match merge_live_updates_into_imported(&map, &imported) {
-                    Some(merged) => (merged, true),
-                    None => {
-                        log::warn!(
-                            target: "heimowan_map::runtime",
-                            "[地图] 忽略尺寸不匹配的导入探索地图：map={relative_path}，本机={}×{}，导入={}×{}",
-                            map.width,
-                            map.height,
-                            imported.width,
-                            imported.height
-                        );
-                        (map, false)
-                    }
-                },
-                None => (map, false),
+            let native = local.expect("non-static maps were validated above");
+            // Hold on to the native data even if the player sees an imported baseline.
+            // Reuse the graphic rules from rendering, never its merged terrain.
+            let capture = |catalog: Option<&GraphicCatalog>| {
+                stamp_after?;
+                if !self
+                    .snapshot
+                    .map_path
+                    .as_deref()?
+                    .eq_ignore_ascii_case(relative_path)
+                {
+                    return None;
+                }
+                MazeSample::capture(
+                    client,
+                    relative_path,
+                    &native,
+                    self.snapshot.player?,
+                    self.snapshot.collision_mode,
+                    catalog,
+                )
             };
-            let tile_fingerprint = tile_fingerprint(&map);
-            let flags_fingerprint = flags_fingerprint(&map);
+            let merged = imported.and_then(|imported| {
+                let merged = merge_live_updates_into_imported(&native, &imported);
+                if merged.is_none() {
+                    log::warn!(
+                        target: "heimowan_map::runtime",
+                        "[地图] 忽略尺寸不匹配的导入探索地图：map={relative_path}，本机={}×{}，导入={}×{}",
+                        native.width,
+                        native.height,
+                        imported.width,
+                        imported.height
+                    );
+                }
+                merged
+            });
+            let imported_baseline = merged.is_some();
+            let map = merged.as_ref().unwrap_or(&native);
+            let tile_fingerprint = tile_fingerprint(map);
+            let flags_fingerprint = flags_fingerprint(map);
             if preserve_navigation {
                 if let Some(loaded) = self.loaded.as_mut() {
                     if loaded.key.eq_ignore_ascii_case(relative_path)
                         && loaded.tile_fingerprint == tile_fingerprint
                         && loaded.flags_fingerprint == flags_fingerprint
                     {
+                        self.maze_sample = capture(loaded.catalog.as_deref());
                         loaded.source_stamp = stamp_after;
                         loaded.shared_stamp = shared_stamp_after;
                         self.status_error = None;
@@ -2344,7 +2378,7 @@ impl AppController {
             let collision_mode = self
                 .snapshot
                 .collision_mode
-                .unwrap_or_else(|| infer_collision_mode(&map));
+                .unwrap_or_else(|| infer_collision_mode(map));
             let reusable_catalog = if preserve_navigation {
                 self.loaded.as_ref().and_then(|loaded| {
                     if loaded.key.eq_ignore_ascii_case(relative_path)
@@ -2365,7 +2399,7 @@ impl AppController {
                         "[地图] 载入 GraphicInfo 通行资料：开始，map={relative_path}"
                     );
                     let catalog = Arc::new(if let Some(resources) = resource_profile(client) {
-                        self.catalog_cache.load_for_map(&game_dir, &map, &resources)
+                        self.catalog_cache.load_for_map(&game_dir, map, &resources)
                     } else {
                         GraphicCatalog::new()
                     });
@@ -2375,16 +2409,16 @@ impl AppController {
                     );
                     catalog
                 });
-                let terrain =
-                    TerrainMap::classify_with_mode(&map, catalog.as_ref(), collision_mode);
+                let terrain = TerrainMap::classify_with_mode(map, catalog.as_ref(), collision_mode);
                 (Arc::new(terrain), Some(catalog))
             } else {
                 let terrain =
-                    TerrainMap::classify_with_mode(&map, &GraphicCatalog::new(), collision_mode);
+                    TerrainMap::classify_with_mode(map, &GraphicCatalog::new(), collision_mode);
                 (Arc::new(terrain), None)
             };
+            self.maze_sample = capture(catalog.as_deref());
             (
-                map,
+                merged.unwrap_or(native),
                 terrain,
                 catalog,
                 collision_mode,
@@ -2749,6 +2783,7 @@ mod tests {
             reader: None,
             catalog_cache: GraphicCatalogCache::default(),
             loaded: None,
+            maze_sample: None,
             overlay_cache: OverlayCache::default(),
             snapshot: GameSnapshot {
                 player: Some(Cell::new(0, 0)),
@@ -4339,6 +4374,52 @@ mod tests {
             controller.loaded.as_ref().unwrap().revision
         );
         assert_ne!(old_stamp, controller.loaded.as_ref().unwrap().source_stamp);
+    }
+
+    #[test]
+    fn maze_sample_ignores_imported_stairs_and_preserves_rendering() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        let relative = r"map\1\3\2855.dat";
+        let local = temp.path().join(relative);
+        controller.settings.cg_dir = Some(temp.path().to_path_buf());
+        controller.snapshot.player = Some(Cell::new(0, 0));
+        controller.snapshot.map_path = Some(relative.to_owned());
+        controller.snapshot.collision_mode = Some(CollisionMode::Flags);
+        write_test_map_layers(
+            &local,
+            4,
+            1,
+            &[1; 4],
+            &[12000, 0, 0, 0],
+            &[0xc003, 0xc100, 0, 0xc000],
+        );
+        let shared = shared_map_path(controller.guide.data_dir(), relative);
+        write_test_map_layers(
+            &shared,
+            4,
+            1,
+            &[1; 4],
+            &[0, 0, 12002, 0],
+            &[0xc000, 0xc000, 0xc003, 0xc000],
+        );
+        controller.load_map(relative);
+        let sample = controller.maze_sample.as_ref().unwrap();
+        let encoded = serde_json::to_value(sample).unwrap();
+        assert_eq!(encoded["cells"], "U#?.");
+        assert_eq!(encoded["map"], "1/3/2855");
+        assert!(controller
+            .loaded
+            .as_ref()
+            .unwrap()
+            .stairs
+            .iter()
+            .any(|p| p.cell == Cell::new(2, 0)));
+        controller.snapshot.player = Some(Cell::new(2, 0));
+        controller.load_map(relative);
+        assert!(controller.maze_sample.is_none());
+        controller.load_map(r"map\0\1.dat");
+        assert!(controller.maze_sample.is_none());
     }
 
     #[test]
