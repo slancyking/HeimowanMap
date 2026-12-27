@@ -82,7 +82,7 @@ impl Default for Settings {
             npc_finder_sound: true,
             follow_player: true,
             stair_guidance: true,
-            sync_endpoint: "ws://127.0.0.1:8080/v1/maze/sync".into(),
+            sync_endpoint: "ws://127.0.0.1:60001/v1/maze/sync".into(),
             gathering_visible: false,
             gathering_mining_visible: true,
             gathering_hunting_visible: true,
@@ -278,6 +278,17 @@ fn save_to(path: &Path, settings: &Settings) -> Result<(), SettingsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maze_endpoint_defaults_to_60001_but_keeps_explicit_ports() {
+        assert_eq!(
+            Settings::default().sync_endpoint,
+            "ws://127.0.0.1:60001/v1/maze/sync"
+        );
+        let saved =
+            decode_settings(r#"{"sync_endpoint":"ws://127.0.0.1:8080/v1/maze/sync"}"#).unwrap();
+        assert_eq!(saved.sync_endpoint, "ws://127.0.0.1:8080/v1/maze/sync");
+    }
 
     #[test]
     fn legacy_sync_server_does_not_override_the_game_or_persist() {

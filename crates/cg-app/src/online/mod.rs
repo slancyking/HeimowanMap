@@ -184,7 +184,7 @@ impl Online {
         *self = Self::default();
         let mut config = config?;
         let Some(url) = endpoint(&config.endpoint) else {
-            self.pause("请填写 wss:// 服务地址，本机可用 ws://127.0.0.1:8080");
+            self.pause("请填写 wss:// 服务地址，本机可用 ws://127.0.0.1:60001");
             return None;
         };
         if !config.fallback_line.trim().is_empty() {

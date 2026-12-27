@@ -16,8 +16,10 @@ client-bluecg = [
 ]
 client-classic-3000 = ["cg-game/client-classic-3000", "cg-guide/bundled-mainland-classic-guides"]
 client-all = ["client-bluecg", "client-classic-3000"]
+private-sync = ["dep:rustls", "tokio-tungstenite/rustls-tls-webpki-roots"]
 
 [dependencies]
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 cg-core = { path = "../cg-core" }
 cg-adapter-api = { path = "../cg-adapter-api" }
 cg-map = { path = "../cg-map" }

@@ -12,13 +12,60 @@ use tokio::{
     time::{sleep, timeout, Instant},
 };
 use tokio_tungstenite::{
-    connect_async_with_config,
+    connect_async_tls_with_config,
     tungstenite::{client::IntoClientRequest, protocol::WebSocketConfig, Message},
+    Connector,
 };
 use uuid::Uuid;
 
 const CREDIT_HEADER: &str = "x-heimowan-contributions";
 const JUMP_HEADER: &str = "x-heimowan-jumps";
+
+// Only the private test build reads an application-local client identity.
+// A different endpoint must never receive this identity or trust its CA.
+#[cfg(feature = "private-sync")]
+fn private_connector(
+    endpoint: &str,
+    dir: &std::path::Path,
+) -> Result<Option<Connector>, Box<dyn std::error::Error>> {
+    use rustls::{
+        pki_types::{CertificateDer, PrivatePkcs8KeyDer},
+        ClientConfig, RootCertStore,
+    };
+    use std::fs;
+    if !endpoint.starts_with("wss://") || !dir.try_exists()? {
+        return Ok(None);
+    }
+    let expected = fs::read_to_string(dir.join("endpoint.txt"))?;
+    if endpoint != expected.trim() {
+        return Ok(None);
+    }
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(fs::read(dir.join("ca.der"))?))?;
+    let cert = CertificateDer::from(fs::read(dir.join("client.der"))?);
+    let key = PrivatePkcs8KeyDer::from(fs::read(dir.join("client.key"))?);
+    #[allow(
+        deprecated,
+        reason = "Only the temporary private-sync build uses ring; official builds use Windows TLS"
+    )]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_client_auth_cert(vec![cert], key.into())?;
+    Ok(Some(Connector::Rustls(Arc::new(config))))
+}
+
+fn connector_for(_endpoint: &str) -> Result<Option<Connector>, Failure> {
+    #[cfg(feature = "private-sync")]
+    {
+        let path = std::env::current_exe().map_err(|_| Failure::Reject("无法定位测试证书"))?;
+        private_connector(_endpoint, &path.with_file_name("maze-test"))
+            .map_err(|_| Failure::Reject("请检查助手目录中的 maze-test 测试证书"))
+    }
+    #[cfg(not(feature = "private-sync"))]
+    Ok(None)
+}
 
 fn wire_sample(samples: &mut watch::Receiver<Arc<MazeSample>>, jumps: bool) -> Arc<MazeSample> {
     let mut sample = Arc::clone(&samples.borrow_and_update());
@@ -180,9 +227,13 @@ async fn connect(
     request
         .headers_mut()
         .insert(CREDIT_HEADER, "1".parse().unwrap());
+    let connector = match connector_for(&config.endpoint) {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
     let Ok(Ok((mut socket, response))) = timeout(
         Duration::from_secs(8),
-        connect_async_with_config(request, Some(limits), false),
+        connect_async_tls_with_config(request, Some(limits), false, connector),
     )
     .await
     else {
@@ -303,5 +354,24 @@ async fn connect(
             return INVALID;
         }
         reports.send_replace(report);
+    }
+}
+
+#[cfg(all(test, feature = "private-sync"))]
+mod tests {
+    use super::private_connector;
+    #[test]
+    fn private_credentials_only_apply_to_the_exact_tls_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = "wss://example.org:60001/v1/maze/sync";
+        std::fs::write(dir.path().join("endpoint.txt"), url).unwrap();
+        for other in [
+            "ws://127.0.0.1:60001/v1/maze/sync",
+            "wss://example.org/v1/maze/sync",
+            "wss://other.org:60001/v1/maze/sync",
+        ] {
+            assert!(private_connector(other, dir.path()).unwrap().is_none());
+        }
+        assert!(private_connector(url, dir.path()).is_err());
     }
 }
