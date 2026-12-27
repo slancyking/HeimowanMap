@@ -318,7 +318,7 @@ impl Online {
             return false;
         }
         if self.worker.as_ref().is_some_and(|w| {
-            let current = w.input.borrow();
+            let current = w.current();
             current.profile != profile || current.map != key || w.channel != channel
         }) {
             self.pause("正在切换地图、区服或线路");
@@ -336,10 +336,11 @@ impl Online {
         if let Some(w) = &self.worker {
             // A late snapshot on the old socket must never be validated against
             // a newly refreshed floor with the same map key but different size.
-            let compatible = w.channel == channel && same_layout(&w.input.borrow(), &sample);
+            let current = w.current();
+            let compatible = w.channel == channel && same_layout(&current, &sample);
             if compatible {
-                if force || *w.input.borrow().as_ref() != sample {
-                    w.input.send_replace(Arc::new(sample));
+                if force || *current != sample {
+                    w.submit(Arc::new(sample), force);
                     self.base = None;
                 }
                 return;
@@ -453,7 +454,7 @@ impl Online {
         let (reply, pending) = mpsc::sync_channel(1);
         self.pending = Some(pending);
         worker.jobs.send_replace(Some(Composition {
-            local: Arc::clone(&worker.input.borrow()),
+            local: worker.current(),
             remote: Arc::clone(remote),
             pixels: Arc::clone(pixels),
             terrain: Arc::clone(terrain),

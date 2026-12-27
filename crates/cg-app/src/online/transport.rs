@@ -70,14 +70,23 @@ fn connector_for(_endpoint: &str) -> Result<Option<Connector>, Failure> {
     Ok(None)
 }
 
-fn wire_sample(samples: &mut watch::Receiver<Arc<MazeSample>>, jumps: bool) -> Arc<MazeSample> {
-    let mut sample = Arc::clone(&samples.borrow_and_update());
+#[derive(Clone)]
+struct Reading {
+    sample: Arc<MazeSample>,
+    // A newer sample may replace a forced read before the network worker runs.
+    // Keeping the counter on the watch value preserves that request.
+    recheck: u64,
+}
+
+fn wire_sample(samples: &mut watch::Receiver<Reading>, jumps: bool) -> Reading {
+    let mut reading = samples.borrow_and_update().clone();
+    let sample = &mut reading.sample;
     if !jumps && sample.cells.contains('J') {
         // Mask only the outbound copy. Local evidence and the map stay intact.
         let cells = sample.cells.replace('J', "?");
-        Arc::make_mut(&mut sample).cells = cells;
+        Arc::make_mut(sample).cells = cells;
     }
-    sample
+    reading
 }
 
 #[derive(Default, Clone)]
@@ -94,7 +103,7 @@ pub(super) struct Report {
 
 pub(super) struct Worker {
     pub channel: Channel,
-    pub input: watch::Sender<Arc<MazeSample>>,
+    input: watch::Sender<Reading>,
     pub output: watch::Receiver<Report>,
     pub jobs: watch::Sender<Option<Composition>>,
 }
@@ -111,13 +120,27 @@ async fn compose(mut requests: watch::Receiver<Option<Composition>>) {
 }
 
 impl Worker {
+    pub fn current(&self) -> Arc<MazeSample> {
+        Arc::clone(&self.input.borrow().sample)
+    }
+
+    pub fn submit(&self, sample: Arc<MazeSample>, force: bool) {
+        self.input.send_modify(|reading| {
+            reading.sample = sample;
+            reading.recheck += u64::from(force);
+        });
+    }
+
     pub fn start(
         config: ShareConfig,
         channel: Channel,
         character: String,
         initial: Arc<MazeSample>,
     ) -> std::io::Result<Self> {
-        let (input, samples) = watch::channel(initial);
+        let (input, samples) = watch::channel(Reading {
+            sample: initial,
+            recheck: 0,
+        });
         let (reports, output) = watch::channel(Report {
             status: "正在连接".into(),
             ..Default::default()
@@ -161,6 +184,7 @@ impl Worker {
 enum Reply {
     Snapshot {
         code: Option<Uuid>,
+        skip_known: Option<bool>,
         instance: Uuid,
         generation: u64,
         revision: u64,
@@ -187,7 +211,7 @@ async fn run(
     config: &ShareConfig,
     channel: &Channel,
     character: &str,
-    mut samples: watch::Receiver<Arc<MazeSample>>,
+    mut samples: watch::Receiver<Reading>,
     reports: &watch::Sender<Report>,
 ) {
     let mut delay = 1;
@@ -242,6 +266,7 @@ fn hello(channel: &Channel, character: Option<&str>, sample: &MazeSample) -> Str
 struct Connection {
     cid: Uuid,
     uploads: u64,
+    skipped: u64,
     patches: u64,
     snapshots: u64,
     deltas: u64,
@@ -251,8 +276,8 @@ struct Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         sync_log!(
-            "ws_close cid={} uploads={} upload_deltas={} snapshots={} deltas={} sent_bytes={} received_bytes={}",
-            self.cid, self.uploads, self.patches, self.snapshots, self.deltas, self.sent, self.received
+            "ws_close cid={} uploads={} upload_deltas={} snapshots={} deltas={} sent_bytes={} received_bytes={} skipped_known={}",
+            self.cid, self.uploads, self.patches, self.snapshots, self.deltas, self.sent, self.received, self.skipped
         );
     }
 }
@@ -261,7 +286,7 @@ async fn connect(
     config: &ShareConfig,
     channel: &Channel,
     character: &str,
-    samples: &mut watch::Receiver<Arc<MazeSample>>,
+    samples: &mut watch::Receiver<Reading>,
     reports: &watch::Sender<Report>,
 ) -> Failure {
     let limits = WebSocketConfig::default()
@@ -325,7 +350,9 @@ async fn connect(
         started.elapsed().as_millis(),
         name.is_some()
     );
-    let mut native = wire_sample(samples, jumps);
+    let mut observed = wire_sample(samples, jumps);
+    let mut native = Arc::clone(&observed.sample);
+    let mut skip_instance = None;
     let mut report = Report {
         cid,
         ..Default::default()
@@ -382,9 +409,26 @@ async fn connect(
                     return Failure::Retry;
                 }
                 let next = wire_sample(samples, jumps);
+                let mut recheck = next.recheck != observed.recheck;
+                let permitted = skip_instance.is_some() && skip_instance == report.instance;
+                let deferred = !Arc::ptr_eq(&observed.sample, &native);
+                if !recheck && (permitted || deferred) {
+                    if let Some(shared) = &report.grid {
+                        match delta::classify(&observed.sample, &next.sample, shared) {
+                            delta::Observation::Covered if permitted => {
+                                observed = next;
+                                connection.skipped += 1;
+                                continue;
+                            }
+                            delta::Observation::Recheck => recheck = true,
+                            _ => {}
+                        }
+                    }
+                }
+                observed = next;
                 seq += 1;
-                let (update, count) = delta::update(deltas, report.instance, seq, &native, &next);
-                native = next;
+                let (update, count) = delta::update(deltas && !recheck, report.instance, seq, &native, &observed.sample);
+                native = Arc::clone(&observed.sample);
                 additions = count;
                 outgoing = Some(Message::text(update));
                 continue;
@@ -395,10 +439,11 @@ async fn connect(
             Some(Ok(Message::Text(text))) => text,
             Some(Ok(Message::Pong(_) | Message::Ping(_))) if ready => {
                 sync_log!(
-                    "heartbeat cid={cid} seq={seq} revision={} sent_bytes={} received_bytes={}",
+                    "heartbeat cid={cid} seq={seq} revision={} sent_bytes={} received_bytes={} skipped_known={}",
                     report.revision,
                     connection.sent,
-                    connection.received
+                    connection.received,
+                    connection.skipped
                 );
                 deadline = Instant::now() + Duration::from_secs(60);
                 continue;
@@ -438,6 +483,7 @@ async fn connect(
         let invitation = match reply {
             Reply::Snapshot {
                 code: room,
+                skip_known,
                 instance: id,
                 generation,
                 revision: rev,
@@ -473,6 +519,9 @@ async fn connect(
                 if !same {
                     report.stream = Arc::new(());
                 }
+                skip_instance =
+                    (deltas && skip_known == Some(true) && (same || report.instance.is_none()))
+                        .then_some(id);
                 report.revision = rev;
                 report.instance = Some(id);
                 report.generation = generation;
@@ -513,6 +562,7 @@ async fn connect(
                 None
             }
             Reply::Pending { code: room, reason } => {
+                skip_instance = None;
                 report = Report {
                     cid,
                     ..Default::default()
@@ -532,6 +582,7 @@ async fn connect(
                 room
             }
             Reply::Reset => {
+                skip_instance = None;
                 sync_log!("reset cid={cid} reread=true");
                 report = Report {
                     cid,

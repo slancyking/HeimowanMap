@@ -13,6 +13,46 @@ fn known(cell: char) -> bool {
     matches!(cell, '.' | '#' | 'U' | 'D' | 'J')
 }
 
+pub(super) enum Observation {
+    Covered,
+    Upload,
+    Recheck,
+}
+
+/// The shared map is only a predicate. The next wire delta is still computed
+/// from the last upload, never from a shared or previously suppressed map.
+pub(super) fn classify(
+    observed: &MazeSample,
+    next: &MazeSample,
+    shared: &MazeSample,
+) -> Observation {
+    if !same_layout(observed, next) || !same_layout(next, shared) {
+        return Observation::Recheck;
+    }
+    let mut added = false;
+    let mut covered = true;
+    for (index, (old, new)) in observed.cells.bytes().zip(next.cells.bytes()).enumerate() {
+        if old != new {
+            if old != b'?' || !known(new as char) {
+                return Observation::Recheck;
+            }
+            added = true;
+        }
+        if new != b'?' && shared.cells.as_bytes()[index] != new {
+            covered = false;
+        }
+        // Some locally explored special cells are intentionally encoded as '?'.
+        if observed.explored.get(index) == Some(&true) && next.explored.get(index) != Some(&true) {
+            return Observation::Recheck;
+        }
+    }
+    if added && covered {
+        Observation::Covered
+    } else {
+        Observation::Upload
+    }
+}
+
 #[derive(Serialize)]
 struct Upload {
     seq: u64,
