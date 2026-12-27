@@ -47,13 +47,16 @@ fn endpoint(address: &str) -> Option<String> {
     (url.path() == "/v1/maze/sync").then(|| url.into())
 }
 
-fn same_layout(native: &MazeSample, remote: &MazeSample) -> bool {
+fn same_map(native: &MazeSample, remote: &MazeSample) -> bool {
     native.profile == remote.profile
         && native.mode == remote.mode
         && native.map == remote.map
         && native.width == remote.width
         && native.height == remote.height
-        && native.cells.len() == remote.cells.len()
+}
+
+fn same_layout(native: &MazeSample, remote: &MazeSample) -> bool {
+    same_map(native, remote) && native.cells.len() == remote.cells.len()
 }
 
 fn valid_grid(native: &MazeSample, remote: &MazeSample) -> bool {

@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
-const LIMIT: usize = 8192;
+pub(super) const LIMIT: usize = 8192;
 type Changes = Vec<(usize, char)>;
 
-fn known(cell: char) -> bool {
+pub(super) fn known(cell: char) -> bool {
     matches!(cell, '.' | '#' | 'U' | 'D' | 'J')
 }
 
@@ -115,11 +115,11 @@ pub(super) fn update(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Delta {
-    instance: Uuid,
-    generation: u64,
-    base: u64,
-    revision: u64,
-    changes: Changes,
+    pub(super) instance: Uuid,
+    pub(super) generation: u64,
+    pub(super) base: u64,
+    pub(super) revision: u64,
+    pub(super) changes: Changes,
 }
 
 impl Delta {

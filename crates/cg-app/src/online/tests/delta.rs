@@ -1,4 +1,5 @@
 use super::*;
+mod packed;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::{net::TcpListener, time::timeout};
@@ -42,8 +43,21 @@ async fn start() -> (TcpListener, Worker) {
 }
 
 async fn accept(listener: &TcpListener, jumps: bool, deltas: bool) -> Socket {
+    accept_wire(listener, jumps, deltas, false).await
+}
+
+async fn accept_wire(listener: &TcpListener, jumps: bool, deltas: bool, packed: bool) -> Socket {
     let (stream, _) = timeout(LIMIT, listener.accept()).await.unwrap().unwrap();
     let handshake = accept_hdr_async(stream, move |req: &Request, mut response: Response| {
+        if packed {
+            assert_eq!(
+                req.headers().get("x-heimowan-packed").map(|v| v.as_bytes()),
+                Some(b"1".as_slice())
+            );
+            response
+                .headers_mut()
+                .insert("x-heimowan-packed", "1".parse().unwrap());
+        }
         for (header, enabled) in [("x-heimowan-jumps", jumps), ("x-heimowan-deltas", deltas)] {
             assert_eq!(
                 req.headers().get(header).map(|v| v.as_bytes()),
@@ -65,14 +79,16 @@ async fn read(socket: &mut Socket) -> Value {
         .unwrap()
         .unwrap()
         .unwrap();
+    assert!(message.is_text());
     serde_json::from_str(message.to_text().unwrap()).unwrap()
 }
 
 async fn reply(socket: &mut Socket, worker: &mut Worker, packet: Value) -> Report {
-    socket
-        .send(Message::text(packet.to_string()))
-        .await
-        .unwrap();
+    send(socket, worker, Message::text(packet.to_string())).await
+}
+
+async fn send(socket: &mut Socket, worker: &mut Worker, packet: Message) -> Report {
+    socket.send(packet).await.unwrap();
     timeout(LIMIT, worker.output.changed())
         .await
         .unwrap()

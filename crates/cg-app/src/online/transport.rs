@@ -19,10 +19,12 @@ use tokio_tungstenite::{
 use uuid::Uuid;
 
 mod delta;
+mod packed;
 
 const CREDIT_HEADER: &str = "x-heimowan-contributions";
 const JUMP_HEADER: &str = "x-heimowan-jumps";
 const DELTA_HEADER: &str = "x-heimowan-deltas";
+const PACKED_HEADER: &str = "x-heimowan-packed";
 
 // Only the private test build reads an application-local client identity.
 // A different endpoint must never receive this identity or trust its CA.
@@ -270,14 +272,15 @@ struct Connection {
     patches: u64,
     snapshots: u64,
     deltas: u64,
+    packed: u64,
     sent: u64,
     received: u64,
 }
 impl Drop for Connection {
     fn drop(&mut self) {
         sync_log!(
-            "ws_close cid={} uploads={} upload_deltas={} snapshots={} deltas={} sent_bytes={} received_bytes={} skipped_known={}",
-            self.cid, self.uploads, self.patches, self.snapshots, self.deltas, self.sent, self.received, self.skipped
+            "ws_close cid={} uploads={} upload_deltas={} snapshots={} deltas={} sent_bytes={} received_bytes={} skipped_known={} packed_frames={}",
+            self.cid, self.uploads, self.patches, self.snapshots, self.deltas, self.sent, self.received, self.skipped, self.packed
         );
     }
 }
@@ -295,7 +298,7 @@ async fn connect(
     let Ok(mut request) = config.endpoint.as_str().into_client_request() else {
         return Failure::Reject("请检查联机服务地址");
     };
-    for header in [JUMP_HEADER, CREDIT_HEADER, DELTA_HEADER] {
+    for header in [JUMP_HEADER, CREDIT_HEADER, DELTA_HEADER, PACKED_HEADER] {
         request.headers_mut().insert(header, "1".parse().unwrap());
     }
     let connector = match connector_for(&config.endpoint) {
@@ -344,9 +347,14 @@ async fn connect(
             .headers()
             .get(DELTA_HEADER)
             .is_some_and(|v| v == "1");
+    let packed = deltas
+        && response
+            .headers()
+            .get(PACKED_HEADER)
+            .is_some_and(|v| v == "1");
     let name = (credit && !character.is_empty()).then_some(character);
     sync_log!(
-        "ws_open cid={cid} elapsed_ms={} jumps={jumps} deltas={deltas} credit={credit} named={}",
+        "ws_open cid={cid} elapsed_ms={} jumps={jumps} deltas={deltas} packed={packed} credit={credit} named={}",
         started.elapsed().as_millis(),
         name.is_some()
     );
@@ -435,15 +443,44 @@ async fn connect(
             }
             incoming = socket.next() => incoming,
         };
-        let text = match packet {
-            Some(Ok(Message::Text(text))) => text,
+        const INVALID: Failure = Failure::Reject("服务返回无效地图，已停止同步");
+        let (reply, bytes, binary) = match packet {
+            Some(Ok(Message::Text(text))) => {
+                let Ok(reply) = serde_json::from_str::<Reply>(&text) else {
+                    sync_log!("invalid_reply cid={cid} bytes={}", text.len());
+                    if serde_json::from_str::<serde_json::Value>(&text)
+                        .is_ok_and(|value| value["type"] == "delta")
+                    {
+                        return Failure::Resync;
+                    }
+                    return INVALID;
+                };
+                (reply, text.len(), false)
+            }
+            Some(Ok(Message::Binary(frame))) => {
+                if !packed {
+                    sync_log!("packed_resync cid={cid} reason=not_negotiated");
+                    return Failure::Resync;
+                }
+                match packed::decode(&frame, &native) {
+                    Ok(reply) => (reply, frame.len(), true),
+                    Err(reason) => {
+                        sync_log!(
+                            "packed_resync cid={cid} reason={reason} bytes={}",
+                            frame.len()
+                        );
+                        return Failure::Resync;
+                    }
+                }
+            }
             Some(Ok(Message::Pong(_) | Message::Ping(_))) if ready => {
                 sync_log!(
-                    "heartbeat cid={cid} seq={seq} revision={} sent_bytes={} received_bytes={} skipped_known={}",
+                    "heartbeat cid={cid} seq={seq} revision={} sent_bytes={} received_bytes={} skipped_known={} packed_frames={}",
                     report.revision,
                     connection.sent,
                     connection.received,
-                    connection.skipped
+                    connection.skipped,
+                    connection.packed
                 );
                 deadline = Instant::now() + Duration::from_secs(60);
                 continue;
@@ -467,17 +504,7 @@ async fn connect(
                 return Failure::Retry;
             }
         };
-        const INVALID: Failure = Failure::Reject("服务返回无效地图，已停止同步");
-        connection.received += text.len() as u64;
-        let Ok(reply) = serde_json::from_str::<Reply>(&text) else {
-            sync_log!("invalid_reply cid={cid} bytes={}", text.len());
-            if serde_json::from_str::<serde_json::Value>(&text)
-                .is_ok_and(|value| value["type"] == "delta")
-            {
-                return Failure::Resync;
-            }
-            return INVALID;
-        };
+        connection.received += bytes as u64;
         ready = true;
         deadline = Instant::now() + Duration::from_secs(60);
         let invitation = match reply {
@@ -495,7 +522,7 @@ async fn connect(
                     || !super::valid_grid(&native, &sample)
                 {
                     sync_log!("invalid_snapshot cid={cid} instance={id} generation={generation} revision={rev} size={}x{}",sample.width,sample.height);
-                    return INVALID;
+                    return if binary { Failure::Resync } else { INVALID };
                 }
                 let same = report.instance == Some(id);
                 if same && report.generation != generation {
@@ -556,7 +583,7 @@ async fn connect(
                     sync_log!(
                         "delta cid={cid} revision={} changes={count} bytes={}",
                         report.revision,
-                        text.len()
+                        bytes
                     );
                 }
                 None
@@ -609,6 +636,7 @@ async fn connect(
             sync_log!("invalid_reply cid={cid} reason=unexpected_invitation");
             return INVALID;
         }
+        connection.packed += u64::from(binary);
         reports.send_replace(report.clone());
     }
 }
