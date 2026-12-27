@@ -21,6 +21,26 @@ pub struct Theme {
 }
 
 impl Theme {
+    pub fn shared_road(&self) -> Color32 {
+        if self.dark {
+            Color32::from_rgb(73, 184, 175)
+        } else {
+            Color32::from_rgb(126, 222, 210)
+        }
+    }
+
+    pub fn shared_wall(&self) -> Color32 {
+        if self.dark {
+            Color32::from_rgb(17, 85, 91)
+        } else {
+            Color32::from_rgb(23, 105, 113)
+        }
+    }
+
+    pub fn shared_stair(&self) -> Color32 {
+        Color32::from_rgb(18, 245, 215)
+    }
+
     pub const fn light() -> Self {
         Self {
             walkable: Color32::from_rgb(232, 237, 242),

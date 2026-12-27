@@ -535,8 +535,38 @@ impl NpcFinderView {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShareMode {
+    #[default]
+    Public,
+    Create,
+    Join,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ShareConfig {
+    pub endpoint: String,
+    pub server: String,
+    pub fallback_line: String,
+    pub mode: ShareMode,
+    pub invitation: String,
+}
+
+#[derive(Clone, Default)]
+pub struct ShareView {
+    pub endpoint: String,
+    pub server: String,
+    pub line: String,
+    pub enabled: bool,
+    pub connected: bool,
+    pub status: String,
+    pub invitation: Option<String>,
+    pub stairs: Arc<std::collections::HashSet<Cell>>,
+}
+
 #[derive(Clone, Default)]
 pub struct ViewModel {
+    pub sharing: ShareView,
     pub version: String,
     pub product_name: String,
     pub windows: Vec<WindowChoice>,
@@ -600,6 +630,7 @@ impl ViewModel {
 
 #[derive(Clone, Debug)]
 pub enum UiAction {
+    SetSharing(Option<ShareConfig>),
     RefreshWindows,
     SelectWindow(u32),
     Start(u32),

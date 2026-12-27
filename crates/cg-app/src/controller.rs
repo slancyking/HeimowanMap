@@ -7,6 +7,7 @@ use crate::map_source::{
 };
 use crate::maze::MazeSample;
 use crate::npc_finder::{FoundNpc, NpcFinder};
+use crate::online::Online;
 use crate::tasks::{ResolvedTaskMap, TaskState};
 use crate::update::UpdateManager;
 use cg_clues::chat_log::ChatLogReader;
@@ -82,6 +83,7 @@ pub struct AppController {
     catalog_cache: GraphicCatalogCache,
     loaded: Option<LoadedMap>,
     maze_sample: Option<MazeSample>,
+    online: Online,
     overlay_cache: OverlayCache,
     snapshot: GameSnapshot,
     npc_finder: NpcFinder,
@@ -250,6 +252,7 @@ impl AppController {
             catalog_cache: GraphicCatalogCache::default(),
             loaded: None,
             maze_sample: None,
+            online: Online::default(),
             overlay_cache: OverlayCache::default(),
             snapshot: GameSnapshot::default(),
             npc_finder: NpcFinder::default(),
@@ -315,10 +318,26 @@ impl AppController {
         if full_due {
             self.last_poll = Some(now);
             self.last_player_poll = Some(now);
+            self.online.seen = false;
             self.poll();
+            if self.online.enabled() && !self.online.seen {
+                self.online.pause("等待读取当前地图");
+            }
         } else if interval_due(self.last_player_poll, now, PLAYER_POLL_INTERVAL) {
             self.last_player_poll = Some(now);
             self.poll_player();
+        }
+        self.refresh_shared_layer();
+    }
+
+    fn refresh_shared_layer(&mut self) {
+        if let Some(loaded) = &self.loaded {
+            self.online.refresh(
+                &loaded.pixels,
+                loaded.revision,
+                self.settings.dark_mode,
+                &mut self.scene_revision,
+            );
         }
     }
 
@@ -348,6 +367,14 @@ impl AppController {
 
     pub fn apply(&mut self, action: UiAction) {
         match action {
+            UiAction::SetSharing(config) => {
+                if let Some((endpoint, server)) = self.online.configure(config) {
+                    self.settings.sync_endpoint = endpoint;
+                    self.settings.sync_server = server;
+                    self.save_settings();
+                }
+                self.last_poll = None;
+            }
             UiAction::RefreshWindows => {
                 if !self.tracker.is_running() {
                     log::info!(
@@ -390,6 +417,9 @@ impl AppController {
                 self.npc_finder.reset_session();
                 self.selected_npc = None;
                 self.tracker.start(process_id);
+                if self.online.enabled() {
+                    self.online.pause("等待进入迷宫");
+                }
                 self.reader = None;
                 self.snapshot = GameSnapshot::default();
                 self.maze_sample = None;
@@ -419,6 +449,7 @@ impl AppController {
                     self.selected_process_id
                 );
                 self.tracker.stop();
+                self.online.configure(None);
                 self.npc_finder.reset_session();
                 self.selected_npc = None;
                 self.reader = None;
@@ -536,6 +567,7 @@ impl AppController {
                 self.settings.dark_mode = dark;
                 self.save_settings();
                 self.recolor_loaded_map();
+                self.refresh_shared_layer();
                 self.guide.recolor_offline(dark);
             }
             UiAction::SetTopMost(top_most) => {
@@ -660,6 +692,9 @@ impl AppController {
                     );
                     self.settings.set_client_dir(client, path);
                     self.catalog_cache = GraphicCatalogCache::default();
+                    if self.online.enabled() {
+                        self.online.pause("等待重新读取游戏目录");
+                    }
                     self.maze_sample = None;
                     self.loaded = None;
                     self.arrival_map_path = None;
@@ -1517,6 +1552,11 @@ impl AppController {
                 })
                 .cloned()
                 .collect();
+            let layer = self.online.layer.as_ref();
+            if let Some(layer) = layer {
+                stairs.retain(|p| !layer.shared(p.cell));
+                stairs.extend(layer.stairs.iter().cloned());
+            }
             for portal in &self.snapshot.portals {
                 let cell = Cell::new(portal.east, portal.south);
                 if !stairs.iter().any(|point| point.cell == cell) {
@@ -1527,9 +1567,9 @@ impl AppController {
                 }
             }
             Some(Arc::new(MapScene {
-                revision: loaded.revision,
+                revision: layer.map_or(loaded.revision, |l| l.revision),
                 key: loaded.key.clone(),
-                pixels: Arc::clone(&loaded.pixels),
+                pixels: Arc::clone(layer.map_or(&loaded.pixels, |l| &l.pixels)),
                 terrain: Arc::clone(&loaded.terrain),
                 stairs,
                 teleports: loaded.teleports.clone(),
@@ -1662,6 +1702,11 @@ impl AppController {
             route_save_revision: self.guide.route_save_revision(),
         };
         ViewModel {
+            sharing: self.online.view(
+                &self.settings.sync_endpoint,
+                &self.settings.sync_server,
+                &self.tracker.identity().line_name,
+            ),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             product_name: self.ui_text(self.active_client().product_name()),
             windows,
@@ -1971,24 +2016,44 @@ impl AppController {
                 );
             }
             self.record_map_arrival(&path, self.snapshot.player);
-            if self
-                .loaded
-                .as_ref()
-                .is_none_or(|loaded| !loaded.key.eq_ignore_ascii_case(&path))
-            {
-                self.load_map(&path);
-            } else {
-                self.refresh_loaded_map_if_changed(&path);
-            }
-            if raw_map_path.is_none() {
-                // A retained scene during battle or loading has no fresh map identity.
-                self.maze_sample = None;
-            }
+            let fresh = raw_map_path.is_some() && self.snapshot.player.is_some();
+            self.refresh_live_map(&path, active_client, fresh);
             self.advance_npc_finder();
             if active_client == ClientKind::BlueCg {
                 self.poll_chat_clues(&path);
             }
             self.rebuild_route();
+        }
+    }
+
+    fn refresh_live_map(&mut self, path: &str, client: ClientKind, fresh: bool) {
+        self.maze_sample = None;
+        let line = self.tracker.identity().line_name.clone();
+        let reread = fresh && self.online.prepare(path, client, &line);
+        let attempted = if self
+            .loaded
+            .as_ref()
+            .is_none_or(|m| !m.key.eq_ignore_ascii_case(path) || m.client != client)
+        {
+            self.load_map(path);
+            true
+        } else if reread {
+            // Confirmation must come from an independent read even when the stamp is unchanged.
+            self.reload_map(path, true);
+            true
+        } else {
+            self.refresh_loaded_map_if_changed(path)
+        };
+        if !fresh {
+            self.maze_sample = None;
+            return;
+        }
+        if self.online.enabled() {
+            if let Some(sample) = self.maze_sample.take() {
+                self.online.sample(&line, sample);
+            } else if attempted && crate::maze::candidate_key(path).is_some() {
+                self.online.pause("等待稳定的本机地图");
+            }
         }
     }
 
@@ -2046,13 +2111,13 @@ impl AppController {
         self.reload_map(relative_path, false);
     }
 
-    fn refresh_loaded_map_if_changed(&mut self, relative_path: &str) {
+    fn refresh_loaded_map_if_changed(&mut self, relative_path: &str) -> bool {
         let Some(loaded) = self.loaded.as_ref() else {
-            return;
+            return false;
         };
         let client = loaded.client;
         let Some(game_dir) = self.settings.client_dir(client) else {
-            return;
+            return false;
         };
         // Keep `None` as a real cache value. A map that was present and then
         // disappears must fall back to the static base, and a missing map that
@@ -2064,9 +2129,10 @@ impl AppController {
         if !loaded.key.eq_ignore_ascii_case(relative_path)
             || (loaded.source_stamp == stamp && loaded.shared_stamp == shared_stamp)
         {
-            return;
+            return false;
         }
         self.reload_map(relative_path, true);
+        true
     }
 
     fn reload_map(&mut self, relative_path: &str, preserve_navigation: bool) {
@@ -2784,6 +2850,7 @@ mod tests {
             catalog_cache: GraphicCatalogCache::default(),
             loaded: None,
             maze_sample: None,
+            online: Online::default(),
             overlay_cache: OverlayCache::default(),
             snapshot: GameSnapshot {
                 player: Some(Cell::new(0, 0)),
@@ -4630,6 +4697,173 @@ mod tests {
             started + Duration::from_millis(499),
             FULL_POLL_INTERVAL
         ));
+    }
+
+    #[test]
+    #[ignore = "set HEIMOWAN_SYNC_TEST_URL to an isolated loopback test server"]
+    fn online_two_clients() {
+        use cg_ui::view_model::{ShareConfig, ShareMode};
+        const MAP: &str = r"map\1\3\2855.dat";
+        fn write_grid(dir: &TempDir, rows: &[usize], refreshed: bool) {
+            let layout = [
+                "##..#...", ".##.#..#", "..#.##..", "..U...#.", "#.....#.", "#..#..#.", "##.##...",
+                "...#..D.", "..#.....", "......##",
+            ];
+            let mut flags = [0; 80];
+            let mut objects = [0; 80];
+            for (i, c) in layout.concat().bytes().enumerate() {
+                if !rows.contains(&(i / 8)) {
+                    continue;
+                }
+                flags[i] = match c {
+                    b'U' | b'D' => {
+                        objects[i] = if c == b'U' { 12000 } else { 12002 };
+                        0xc003
+                    }
+                    _ if (c == b'#') != refreshed => 0xc100,
+                    _ => 0xc000,
+                };
+            }
+            write_test_map_layers(&dir.path().join(MAP), 8, 10, &[1; 80], &objects, &flags);
+        }
+        fn wait(c: &mut AppController, done: impl Fn(&ViewModel) -> bool) -> ViewModel {
+            let start = Instant::now();
+            loop {
+                c.refresh_shared_layer();
+                let view = c.view_model();
+                if done(&view) {
+                    return view;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(6),
+                    "{}",
+                    view.sharing.status
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let endpoint = std::env::var("HEIMOWAN_SYNC_TEST_URL").unwrap();
+        assert!(endpoint.starts_with("ws://127.0.0.1:"));
+        let server = format!(
+            "测试-{:?}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        for client in [ClientKind::BlueCg, ClientKind::MainlandClassic3000] {
+            let start = |dir: &TempDir, mode, invitation| {
+                let mut c = controller_with_map(dir);
+                c.windows[0].client = client;
+                c.settings.set_client_dir(client, dir.path().to_path_buf());
+                c.snapshot.map_path = Some(MAP.into());
+                c.snapshot.player = Some(Cell::new(2, 3));
+                c.snapshot.collision_mode = Some(CollisionMode::Flags);
+                c.tracker.observe(PollInput {
+                    process_id: 42,
+                    title: if client == ClientKind::BlueCg {
+                        "BlueCG [露比 I] Map:测试 Name:角色 Hp:100"
+                    } else {
+                        "怀旧服 Map:测试 Name:角色 Hp:100"
+                    },
+                    memory_identity: Some(&MemoryIdentity::default()),
+                    map_path: Some(MAP),
+                });
+                c.apply(UiAction::SetSharing(Some(ShareConfig {
+                    endpoint: endpoint.clone(),
+                    server: server.clone(),
+                    mode,
+                    invitation,
+                    fallback_line: "一线".into(),
+                })));
+                c.refresh_live_map(MAP, client, true);
+                c
+            };
+            let down = Cell::new(6, 7);
+            for private in [false, true] {
+                let (first, second) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+                write_grid(&first, &[0, 1, 2, 3, 4, 5, 7], false);
+                write_grid(&second, &[0, 1, 2, 3, 4, 5, 6], false);
+                let mut a = start(
+                    &first,
+                    if private {
+                        ShareMode::Create
+                    } else {
+                        ShareMode::Public
+                    },
+                    String::new(),
+                );
+                let initial = wait(&mut a, |v| v.sharing.connected);
+                assert_eq!(initial.sharing.invitation.is_some(), private);
+                let mut b = start(
+                    &second,
+                    if private {
+                        ShareMode::Join
+                    } else {
+                        ShareMode::Public
+                    },
+                    initial.sharing.invitation.unwrap_or_default(),
+                );
+                let from_a = wait(&mut b, |v| v.sharing.stairs.contains(&down));
+                let from_b = wait(&mut a, |v| v.sharing.status.contains("共享 8 格"));
+                let theme = cg_ui::theme::Theme::for_dark_mode(b.settings.dark_mode);
+                let scene = from_a.scene.unwrap();
+                assert!(scene
+                    .stairs
+                    .iter()
+                    .any(|s| s.cell == down && s.kind == cg_map::MarkerKind::StairDown));
+                assert_eq!(scene.pixels.pixel(6, 7), theme.shared_road().to_array());
+                assert_eq!(
+                    from_b.scene.unwrap().pixels.pixel(0, 6),
+                    theme.shared_wall().to_array()
+                );
+                assert!(!b
+                    .loaded
+                    .as_ref()
+                    .unwrap()
+                    .stairs
+                    .iter()
+                    .any(|s| s.cell == down));
+                assert!(!from_a.sharing.stairs.contains(&Cell::new(2, 3)));
+                eprintln!("{client:?} private={private}: both directions and shared stair OK");
+                write_grid(&second, &[0, 1, 2, 3, 4, 5, 6, 7], false);
+                b.refresh_live_map(MAP, client, true);
+                let local = wait(&mut b, |v| {
+                    v.sharing.connected && !v.sharing.stairs.contains(&down)
+                });
+                let scene = local.scene.unwrap();
+                assert_eq!(scene.stairs.iter().filter(|s| s.cell == down).count(), 1);
+                assert_eq!(
+                    scene.pixels.pixel(6, 7),
+                    b.loaded.as_ref().unwrap().pixels.pixel(6, 7)
+                );
+                assert_ne!(scene.pixels.pixel(6, 7), theme.shared_road().to_array());
+                if private {
+                    let invitation = a.view_model().sharing.invitation;
+                    a.online.pause("等待读取当前地图");
+                    assert!(!a.view_model().sharing.connected);
+                    a.refresh_live_map(MAP, client, true);
+                    let rejoined = wait(&mut a, |v| v.sharing.connected);
+                    assert_eq!(rejoined.sharing.invitation, invitation);
+                    write_grid(&first, &[0, 1, 2, 3, 4, 5, 6], true);
+                    a.refresh_live_map(MAP, client, true);
+                    wait(&mut a, |v| v.sharing.status.contains("复核"));
+                    std::thread::sleep(Duration::from_millis(810));
+                    a.refresh_live_map(MAP, client, true);
+                    wait(&mut a, |v| v.sharing.status.contains("第 2 版"));
+                    wait(&mut b, |v| {
+                        !v.sharing.connected && v.sharing.status.contains("刷新")
+                    });
+                    eprintln!("confirmed refresh and invalidated previous instance");
+                }
+                a.apply(UiAction::SetSharing(None));
+                assert!(!a.view_model().sharing.enabled);
+                assert_eq!(
+                    a.view_model().scene.unwrap().pixels,
+                    a.loaded.as_ref().unwrap().pixels
+                );
+            }
+        }
     }
 
     fn write_test_map(path: &Path, width: i32, height: i32, flags: &[u16]) {

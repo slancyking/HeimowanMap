@@ -1,20 +1,24 @@
 //! Local, transient evidence. Never derive samples from imported or composite maps.
 use cg_core::{Cell, CellKind, ClientKind, CollisionMode};
 use cg_map::{find_stairs, infer_collision_mode, GraphicCatalog, MapData, MarkerKind, TerrainMap};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct MazeSample {
-    profile: ClientKind,
-    map: String,
-    mode: &'static str,
-    width: i32,
-    height: i32,
-    cells: String,
+    pub profile: ClientKind,
+    pub map: String,
+    pub mode: String,
+    pub width: i32,
+    pub height: i32,
+    pub cells: String,
+    // Excluded special tiles are still locally explored and must never be repainted.
+    #[serde(skip)]
+    pub explored: Vec<bool>,
 }
 
 // A nested runtime path is only a candidate. It may also be a permanent special map.
-fn candidate_key(path: &str) -> Option<String> {
+pub(crate) fn candidate_key(path: &str) -> Option<String> {
     let path = path.replace('\\', "/").to_ascii_lowercase();
     let mut parts = path.strip_prefix("map/")?.strip_suffix(".dat")?.split('/');
     let mut number = || {
@@ -78,7 +82,9 @@ impl MazeSample {
             mode: match mode {
                 CollisionMode::Flags => "flags",
                 CollisionMode::GraphicInfo => "graphic_info",
-            },
+            }
+            .into(),
+            explored: native.flags.iter().map(|v| v >> 8 != 0).collect(),
             cells: String::from_utf8(cells).expect("ASCII terrain"),
         })
     }

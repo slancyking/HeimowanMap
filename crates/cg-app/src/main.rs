@@ -9,6 +9,7 @@ mod map_package;
 mod map_source;
 mod maze;
 mod npc_finder;
+mod online;
 mod runtime_log;
 mod system_locale;
 mod tasks;

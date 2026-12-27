@@ -32,6 +32,10 @@ cg-ui = { path = "../cg-ui" }
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio = { version = "1", features = ["rt", "macros", "net", "time", "sync"] }
+tokio-tungstenite = { version = "0.29", features = ["native-tls"] }
+futures-util = { version = "0.3", features = ["sink"] }
+uuid = { version = "1", features = ["serde"] }
 url = "2"
 sha2 = "0.10.9"
 log = "0.4.35"

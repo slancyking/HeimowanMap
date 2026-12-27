@@ -292,6 +292,7 @@ impl NearbyGuidance<'_> {
 }
 
 pub struct MapperUi {
+    online: crate::online_panel::OnlinePanel,
     modal: Option<Modal>,
     right_tab: RightTab,
     right_filter: String,
@@ -326,6 +327,7 @@ pub struct MapperUi {
 impl Default for MapperUi {
     fn default() -> Self {
         Self {
+            online: Default::default(),
             modal: None,
             right_tab: RightTab::All,
             right_filter: String::new(),
@@ -798,7 +800,7 @@ impl MapperUi {
                         ConnectionStatus::Error(_) => ("!", theme.route_unknown),
                     };
                     ui.label(RichText::new(dot).color(color).strong());
-                    ui.label(view.status_text());
+                    self.connection_label(ui, view, theme);
                     if !view.gathering.available_skills.is_empty()
                         && ui
                             .selectable_label(view.gathering.open, self.t("采集"))
@@ -899,7 +901,7 @@ impl MapperUi {
                     ConnectionStatus::Error(_) => ("!", theme.route_unknown),
                 };
                 ui.label(RichText::new(dot).color(color).strong());
-                ui.label(view.status_text());
+                self.connection_label(ui, view, theme);
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("⚙").on_hover_text(self.t("设置")).clicked() {
@@ -1027,6 +1029,30 @@ impl MapperUi {
             })
     }
 
+    fn connection_label(&self, ui: &mut egui::Ui, view: &ViewModel, theme: &Theme) {
+        if view.sharing.enabled && matches!(view.connection, ConnectionStatus::Online) {
+            let state = if view.sharing.connected {
+                "已联机"
+            } else {
+                "待同步"
+            };
+            let color = if view.sharing.connected {
+                theme.clue
+            } else {
+                theme.selection
+            };
+            ui.colored_label(color, self.t(state))
+                .on_hover_text(format!(
+                    "{} · {}\n{}",
+                    view.status_text(),
+                    self.t(&view.sharing.status),
+                    self.t("设置 → 联机探索")
+                ));
+        } else {
+            ui.label(view.status_text());
+        }
+    }
+
     fn window_selector_text(&self, view: &ViewModel, selected_text: &str) -> String {
         if view.detection_running {
             format!(
@@ -1111,6 +1137,11 @@ impl MapperUi {
                 legend_row(ui, &self.t("不可通行"), theme.wall);
                 legend_row(ui, &self.t("墙体内部"), theme.wall_interior);
                 legend_row(ui, &self.t("未探索"), theme.unexplored);
+                if view.sharing.enabled {
+                    legend_row(ui, &self.t("共享道路"), theme.shared_road());
+                    legend_row(ui, &self.t("共享墙体"), theme.shared_wall());
+                    legend_row(ui, &self.t("共享楼梯"), theme.shared_stair());
+                }
                 legend_row(ui, &self.t("楼梯 / 出口"), theme.selection);
                 legend_row(ui, &self.t("传送点"), theme.teleport);
                 legend_row(ui, "NPC", theme.npc);
@@ -1272,7 +1303,7 @@ impl MapperUi {
             entries.push(RightEntry {
                 kind: RightKind::Stair,
                 key: stair_marker_key(point.cell),
-                label: point_label(view, point.cell, &self.t(marker_name(point.kind))),
+                label: point_label(view, point.cell, &stair_label(view, point)),
                 cell: point.cell,
                 note: String::new(),
             });
@@ -1814,7 +1845,7 @@ impl MapperUi {
                         .inner_margin(8.0)
                         .show(ui, |ui| {
                             ui.set_width(popup_width - 16.0);
-                            let entries = [
+                            let mut entries = vec![
                                 (self.t("可通行"), theme.walkable),
                                 (self.t("不可通行"), theme.wall),
                                 (self.t("墙体内部"), theme.wall_interior),
@@ -1824,6 +1855,13 @@ impl MapperUi {
                                 (self.t("NPC"), theme.npc),
                                 (self.t("道具坐标"), theme.clue),
                             ];
+                            if view.sharing.enabled {
+                                entries.extend([
+                                    (self.t("共享道路"), theme.shared_road()),
+                                    (self.t("共享墙体"), theme.shared_wall()),
+                                    (self.t("共享楼梯"), theme.shared_stair()),
+                                ]);
+                            }
                             ui.columns(3, |columns| {
                                 for (index, (label, color)) in entries.into_iter().enumerate() {
                                     compact_legend_row(&mut columns[index % 3], &label, color);
@@ -2053,6 +2091,11 @@ impl MapperUi {
                 } else {
                     nearby_guidance.map_or(0, |guidance| guidance.distance)
                 };
+                let guidance_color = if nearby_guidance.is_some_and(|g| view.sharing.stairs.contains(&g.cell)) {
+                    theme.shared_stair()
+                } else {
+                    theme.selection
+                };
                 let guidance_rect = nearby_guidance.map(|_| {
                     let width = guidance_banner_width(canvas.width());
                     let top = if compact {
@@ -2246,7 +2289,7 @@ impl MapperUi {
                         + view.live_annotations.len(),
                 );
                 for point in &scene.stairs {
-                    let name = self.t(marker_name(point.kind));
+                    let name = stair_label(view, point);
                     hover_markers.push(HoveredMapMarker {
                         key: stair_marker_key(point.cell),
                         cell: point.cell,
@@ -2417,7 +2460,12 @@ impl MapperUi {
                 }
                 for point in &scene.stairs {
                     let center = to_screen(point.cell);
-                    painter.circle_filled(center, 5.0, theme.selection);
+                    let color = if view.sharing.stairs.contains(&point.cell) {
+                        theme.shared_stair()
+                    } else {
+                        theme.selection
+                    };
+                    painter.circle_filled(center, 5.0, color);
                     painter.circle_stroke(center, 6.5, Stroke::new(1.5, Color32::BLACK));
                 }
                 for teleport in &scene.teleports {
@@ -2513,7 +2561,7 @@ impl MapperUi {
                         let length = delta.length().clamp(34.0, 72.0);
                         let end = from + direction * length;
                         let perpendicular = vec2(-direction.y, direction.x);
-                        for (width, color) in [(7.0, Color32::BLACK), (3.5, theme.selection)] {
+                        for (width, color) in [(7.0, Color32::BLACK), (3.5, guidance_color)] {
                             painter.line_segment([from, end], Stroke::new(width, color));
                             painter.line_segment(
                                 [end, end - direction * 11.0 + perpendicular * 6.0],
@@ -2528,9 +2576,9 @@ impl MapperUi {
                     let phase = (self.blink_epoch.elapsed().as_secs_f32() % 1.0).min(1.0);
                     let alpha = (210.0 * (1.0 - phase) + 55.0) as u8;
                     let color = Color32::from_rgba_unmultiplied(
-                        theme.selection.r(),
-                        theme.selection.g(),
-                        theme.selection.b(),
+                        guidance_color.r(),
+                        guidance_color.g(),
+                        guidance_color.b(),
                         alpha,
                     );
                     painter.circle_stroke(target, 12.0 + phase * 5.0, Stroke::new(2.5, color));
@@ -2624,7 +2672,7 @@ impl MapperUi {
                     painter.rect_stroke(
                         rect,
                         10.0,
-                        Stroke::new(1.5, theme.selection),
+                        Stroke::new(1.5, guidance_color),
                         egui::StrokeKind::Inside,
                     );
                     let symbol = if guidance.distance == 0 {
@@ -2637,7 +2685,7 @@ impl MapperUi {
                         Align2::CENTER_CENTER,
                         symbol,
                         egui::FontId::proportional(24.0),
-                        theme.selection,
+                        guidance_color,
                     );
                     let raw_name = guidance
                         .name
@@ -3059,7 +3107,9 @@ impl MapperUi {
             "提供只读实时地图、地图库与地图包、采集资料、任务攻略、标记方案与路线、离线寻路和明文分享。",
         ));
         ui.label(self.t("许可证：MIT"));
-        ui.label(self.t("隐私：不上传数据，不包含遥测，只读取用户选择的游戏进程与本地文件。"));
+        ui.label(
+            self.t("默认关闭联机探索。开启后仅共享迷宫地形、楼梯及匹配所需信息，不包含遥测。"),
+        );
         ui.label(self.t("只读声明：不写进程内存、不注入 DLL、不创建远程线程、不自动操作。"));
         ui.separator();
         self.contact_info(ui);
@@ -3105,6 +3155,7 @@ impl MapperUi {
     }
 
     fn settings_modal(&mut self, ui: &mut egui::Ui, view: &ViewModel, actions: &mut Vec<UiAction>) {
+        self.online.show(ui, view, actions);
         let client = view.active_client;
         let directory_label = format!("{} 游戏目录", client.display_name());
         ui.label(RichText::new(self.t(&directory_label)).strong());
@@ -3334,7 +3385,7 @@ impl MapperUi {
         ui.add_space(4.0);
         ui.separator();
         ui.label(
-            RichText::new(self.t("所有设置都会在修改时立即生效并自动保存，关闭此窗口即可。"))
+            RichText::new(self.t("常规设置自动保存。联机探索每次启动都需要手动开启。"))
                 .small()
                 .color(ui.visuals().weak_text_color()),
         );
@@ -3691,6 +3742,15 @@ fn item_button(
             key: entry.key.clone(),
             cell: entry.cell,
         });
+    }
+}
+
+fn stair_label(view: &ViewModel, point: &StairPoint) -> String {
+    let label = ui_text(marker_name(point.kind), view.chinese_script);
+    if view.sharing.stairs.contains(&point.cell) {
+        format!("{label} · {}", ui_text("共享", view.chinese_script))
+    } else {
+        label
     }
 }
 
@@ -4399,6 +4459,29 @@ mod tests {
         assert!(GATHERING_SOURCE_FORUM_URL.contains("bluecg.net/forum.php"));
         assert!(GATHERING_SOURCE_FORUM_URL.contains("tid=238653"));
         assert!(GATHERING_SOURCE_WIKI_URL.contains("wiki.biligame.com/bluecg/"));
+    }
+
+    #[test]
+    fn online_status_and_stair_origin_follow_the_live_view() {
+        let mut view = marker_test_view(vec![]);
+        let point = StairPoint {
+            cell: Cell::new(2, 3),
+            kind: MarkerKind::StairDown,
+        };
+        let local = stair_label(&view, &point);
+        assert!(!local.contains("共享"));
+        view.sharing.enabled = true;
+        view.sharing.connected = true;
+        Arc::make_mut(&mut view.sharing.stairs).insert(point.cell);
+        assert_eq!(stair_label(&view, &point), format!("{local} · 共享"));
+        assert!(rendered_text(&view).iter().any(|s| s == "已联机"));
+        let mut mapper = MapperUi {
+            modal: Some(Modal::Settings),
+            ..Default::default()
+        };
+        assert!(rendered_text_with_mapper(&view, &mut mapper)
+            .iter()
+            .any(|s| s.contains("联机探索")));
     }
 
     #[test]
