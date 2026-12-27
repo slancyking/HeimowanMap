@@ -51,6 +51,128 @@ fn sample() -> MazeSample {
 }
 
 #[test]
+fn stalled_handshake_does_not_block_refresh_or_cancel() {
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    // Accept TCP but never answer the WebSocket upgrade. A synchronous connect
+    // would wait for the eight-second deadline and miss the UI progress signal.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+    let (progress, events) = std::sync::mpsc::channel();
+    let (resume, start_frames) = std::sync::mpsc::channel();
+    let ui = std::thread::spawn(move || {
+        let mut online = Online::default();
+        online
+            .configure(Some(ShareConfig {
+                endpoint,
+                server: "测试".into(),
+                ..Default::default()
+            }))
+            .unwrap();
+        online.sample("一线", sample());
+        progress.send(()).unwrap();
+        start_frames.recv_timeout(Duration::from_secs(5)).unwrap();
+        let pixels = Arc::new(MapPixels {
+            width: 3,
+            height: 2,
+            rgba: vec![7; 24],
+        });
+        let mut revision = 1;
+        for _ in 0..100 {
+            online.refresh(&pixels, 1, false, &mut revision);
+            assert!(online.layer.is_none());
+            assert!(!online.composing());
+        }
+        online.configure(None);
+        progress.send(()).unwrap();
+    });
+    let limit = Duration::from_secs(2);
+    events.recv_timeout(limit).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let started = Instant::now();
+    let mut peer = loop {
+        match listener.accept() {
+            Ok((peer, _)) => break peer,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(started.elapsed() < limit);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    peer.set_nonblocking(false).unwrap();
+    peer.set_read_timeout(Some(limit)).unwrap();
+    let mut buf = [0; 4096];
+    assert!(peer.read(&mut buf).unwrap() > 0);
+    resume.send(()).unwrap();
+    events.recv_timeout(limit).unwrap();
+    ui.join().unwrap();
+    // Closing sharing also cancels the outstanding handshake.
+    loop {
+        match peer.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+#[test]
+fn refresh_queues_composition_and_discards_obsolete_results() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut online = Online::default();
+    online
+        .configure(Some(ShareConfig {
+            endpoint: format!("ws://{}", listener.local_addr().unwrap()),
+            server: "测试".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+    online.sample("一线", sample());
+    let mut remote = sample();
+    remote.cells = ".D.#UD".into();
+    online.report.grid = Some(Arc::new(remote));
+    let pixels = Arc::new(MapPixels {
+        width: 3,
+        height: 2,
+        rgba: vec![7; 24],
+    });
+    let mut revision = 1;
+    online.refresh(&pixels, 1, false, &mut revision);
+    assert!(online.composing());
+    assert!(
+        online.layer.is_none(),
+        "UI frame must only submit the composition"
+    );
+    // A new local tile and theme supersede the in-flight light layer.
+    let mut newer = sample();
+    newer.explored[5] = true;
+    newer.cells = ".????D".into();
+    online.sample("一线", newer);
+    let started = Instant::now();
+    loop {
+        online.refresh(&pixels, 2, true, &mut revision);
+        if let Some(layer) = &online.layer {
+            assert!(!online.composing());
+            assert_eq!(layer.pixels.pixel(2, 1), [7; 4]);
+            assert_eq!(
+                layer.pixels.pixel(2, 0),
+                Theme::dark().shared_road().to_array()
+            );
+            assert!(!layer.shared(Cell::new(2, 1)));
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    online.configure(None);
+    online.refresh(&pixels, 2, true, &mut revision);
+    assert!(online.layer.is_none());
+}
+
+#[test]
 fn only_unexplored_cells_are_tinted_and_local_evidence_is_unchanged() {
     let local = sample();
     let mut remote = sample();

@@ -341,12 +341,21 @@ impl AppController {
         }
     }
 
-    pub fn needs_fast_repaint(&self) -> bool {
-        self.tracker.is_running()
+    pub fn repaint_delay(&self) -> Duration {
+        // Check for a freshly composed layer on the next frame. A slow network
+        // alone never increases the idle repaint rate.
+        if self.online.composing() {
+            Duration::from_millis(16)
+        } else if self.tracker.is_running()
             || self.update.is_installing()
             || self.guide.package_export_in_progress()
             || self.guide.package_import_in_progress()
             || self.tasks.wiki_loading()
+        {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(1)
+        }
     }
 
     fn poll_wiki_tasks(&mut self) {

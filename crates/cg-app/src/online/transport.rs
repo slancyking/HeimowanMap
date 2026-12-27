@@ -1,5 +1,6 @@
 //! The UI holds the only result receiver. Dropping it cancels DNS, connects,
 //! reads, writes and backoff without waiting for the network on the UI thread.
+use super::Composition;
 use crate::maze::MazeSample;
 use cg_ui::view_model::{ShareConfig, ShareMode};
 use futures_util::{SinkExt, StreamExt};
@@ -28,6 +29,18 @@ pub(super) struct Worker {
     pub line: String,
     pub input: watch::Sender<Arc<MazeSample>>,
     pub output: watch::Receiver<Report>,
+    pub jobs: watch::Sender<Option<Composition>>,
+}
+
+async fn compose(mut requests: watch::Receiver<Option<Composition>>) {
+    while requests.changed().await.is_ok() {
+        // Release the watch read lock before scanning the grid. The UI can
+        // replace the queued work even while a previous layer is being built.
+        let job = requests.borrow_and_update().clone();
+        if let Some(job) = job {
+            job.run();
+        }
+    }
 }
 
 impl Worker {
@@ -41,18 +54,26 @@ impl Worker {
             status: "正在连接".into(),
             ..Default::default()
         });
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        let (jobs, requests) = watch::channel(None);
         let channel = line.clone();
         std::thread::Builder::new()
             .name("maze-sync".into())
             .spawn(move || {
+                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    reports.send_replace(Report {
+                        status: "无法初始化联机服务，请关闭共享后重试".into(),
+                        ..Default::default()
+                    });
+                    return;
+                };
                 runtime.block_on(async {
                     tokio::select! {
-                        biased;
                         _ = reports.closed() => {}
                         _ = run(&config, &channel, samples, &reports) => {}
+                        _ = compose(requests) => {}
                     }
                 });
                 runtime.shutdown_background();
@@ -61,6 +82,7 @@ impl Worker {
             line,
             input,
             output,
+            jobs,
         })
     }
 }

@@ -22,7 +22,6 @@ use eframe::egui::{self, pos2, ViewportBuilder, ViewportCommand, WindowLevel};
 use eframe::{App, Renderer};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon.png");
 
@@ -96,13 +95,7 @@ impl App for DesktopApp {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
-        ctx.request_repaint_after(Duration::from_millis(
-            if self.controller.needs_fast_repaint() {
-                100
-            } else {
-                1000
-            },
-        ));
+        ctx.request_repaint_after(self.controller.repaint_delay());
         let top_most = self.controller.top_most();
         if self.applied_window_level != Some(top_most) {
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if top_most {
@@ -149,6 +142,8 @@ impl App for DesktopApp {
             update::write_update_ack(&path, &nonce);
         }
         self.controller.poll_if_due();
+        ui.ctx()
+            .request_repaint_after(self.controller.repaint_delay());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

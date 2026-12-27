@@ -13,7 +13,7 @@ use cg_ui::{
 };
 use std::{
     collections::HashSet,
-    sync::Arc,
+    sync::{mpsc, Arc},
     time::{Duration, Instant},
 };
 use transport::{Report, Worker};
@@ -150,6 +150,31 @@ impl Layer {
     }
 }
 
+// One reply per request. Replacing the receiver discards any late result for a
+// previous local sample, theme, or connection without waiting for the worker.
+#[derive(Clone)]
+struct Composition {
+    local: Arc<MazeSample>,
+    remote: Arc<MazeSample>,
+    pixels: Arc<MapPixels>,
+    dark: bool,
+    revision: u64,
+    reply: mpsc::SyncSender<Option<Layer>>,
+}
+
+impl Composition {
+    fn run(self) {
+        let layer = Layer::build(
+            &self.local,
+            &self.remote,
+            &self.pixels,
+            self.dark,
+            self.revision,
+        );
+        let _ = self.reply.try_send(layer);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Online {
     config: Option<ShareConfig>,
@@ -157,6 +182,7 @@ pub(crate) struct Online {
     report: Report,
     reread: Option<Instant>,
     base: Option<u64>,
+    pending: Option<mpsc::Receiver<Option<Layer>>>,
     pub layer: Option<Layer>,
     pub seen: bool,
 }
@@ -197,8 +223,13 @@ impl Online {
         self.config.is_some()
     }
 
+    pub fn composing(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub fn pause(&mut self, status: &str) {
         self.worker = None;
+        self.pending = None;
         self.layer = None;
         self.reread = None;
         self.base = None;
@@ -264,6 +295,7 @@ impl Online {
         }
         self.layer = None;
         self.base = None;
+        self.pending = None;
         self.report = Report {
             status: "正在连接".into(),
             ..Default::default()
@@ -276,7 +308,7 @@ impl Online {
 
     pub fn refresh(
         &mut self,
-        pixels: &MapPixels,
+        pixels: &Arc<MapPixels>,
         revision: u64,
         dark: bool,
         scene_revision: &mut u64,
@@ -284,9 +316,13 @@ impl Online {
         let Some(worker) = &mut self.worker else {
             return;
         };
-        let latest = worker.output.borrow_and_update();
-        if latest.has_changed() {
-            self.report = latest.clone();
+        let latest = {
+            let report = worker.output.borrow_and_update();
+            report.has_changed().then(|| report.clone())
+        };
+        let changed = latest.is_some();
+        if let Some(report) = latest {
+            self.report = report;
             // After a brief loss of live map identity, rejoin teammates still in
             // the room. An expired or out-of-scope room is recreated by the worker.
             if let (Some(config), Some(code)) = (&mut self.config, self.report.code) {
@@ -298,23 +334,42 @@ impl Online {
                 .report
                 .reread
                 .then(|| Instant::now() + Duration::from_millis(750));
-            self.base = None;
         }
-        drop(latest);
-        if self.base == Some(revision) {
+        let new_base = self.base != Some(revision);
+        if new_base || self.report.grid.is_none() {
+            self.pending = None;
+            self.layer = None;
+        } else if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(layer) => {
+                    self.layer = layer;
+                    self.pending = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.pending = None;
+                    self.layer = None;
+                }
+            }
+        }
+        if !new_base && !changed {
             return;
         }
         self.base = Some(revision);
-        self.layer = self.report.grid.as_ref().and_then(|remote| {
-            *scene_revision += 1;
-            Layer::build(
-                &worker.input.borrow(),
-                remote,
-                pixels,
-                dark,
-                *scene_revision,
-            )
-        });
+        let Some(remote) = &self.report.grid else {
+            return;
+        };
+        *scene_revision += 1;
+        let (reply, pending) = mpsc::sync_channel(1);
+        self.pending = Some(pending);
+        worker.jobs.send_replace(Some(Composition {
+            local: Arc::clone(&worker.input.borrow()),
+            remote: Arc::clone(remote),
+            pixels: Arc::clone(pixels),
+            dark,
+            revision: *scene_revision,
+            reply,
+        }));
     }
 
     pub fn view(&self, endpoint: &str, server: &str, line: &str) -> ShareView {
@@ -325,6 +380,8 @@ impl Online {
         };
         let status = if let Some(layer) = &self.layer {
             format!("{label} · {} · 共享 {} 格", self.report.status, layer.count)
+        } else if self.pending.is_some() {
+            "正在绘制共享地图".into()
         } else if self.report.grid.is_some() {
             "等待本机地图与共享地图一致".into()
         } else if self.report.status.is_empty() {
