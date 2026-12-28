@@ -153,7 +153,7 @@ fn game_period_color(period: GamePeriod, theme: &Theme) -> Color32 {
 const GUIDE_SECTIONS: [(&str, &str); 8] = [
     (
         "快速开始",
-        "1. 当前版本仅支持水蓝魔力（BlueCG）。在顶部“游戏窗口”中选择要读取的窗口。\n2. 打开右上角“设置”，点击“选择文件夹…”，选择包含 bluecg.exe 和 map 文件夹的游戏根目录。\n3. 联机迷宫探索默认开启。进入迷宫后，助手会在后台共享地形、楼梯和跳转点，并发送角色名统计贡献。不想参与时，请先在“设置 → 联机迷宫探索”中关闭共享。\n4. 点击“开始读取”。助手只读游戏数据，不会操作角色。探索时地图会逐步补全，底栏显示地图文件名、角色位置和世界时段倒计时。",
+        "1. 当前版本仅支持水蓝魔力（BlueCG）。在顶部“游戏窗口”中选择要读取的窗口。\n2. 助手会从所选窗口对应的 bluecg.exe 自动识别并保存游戏目录。若未识别，可在“设置”中点击“选择文件夹…”，选择包含 bluecg.exe 和 map 文件夹的游戏根目录。\n3. 联机迷宫探索默认开启。进入迷宫后，助手会在后台共享地形、楼梯和跳转点，并发送角色名统计贡献。不想参与时，请先在“设置 → 联机迷宫探索”中关闭共享。\n4. 点击“开始读取”。助手只读游戏数据，不会操作角色。探索时地图会逐步补全，底栏显示地图文件名、角色位置和世界时段倒计时。",
     ),
     (
         "导航与提示",
@@ -177,7 +177,7 @@ const GUIDE_SECTIONS: [(&str, &str); 8] = [
     ),
     (
         "更新与数据",
-        "• 设置修改后立即生效并自动保存，没有“保存 / 取消”。游戏目录、简体 / 繁体、采集坐标和五类玩家标注开关都可即时调整。未手动选择语言时，简体中文系统自动使用简体，其余系统默认繁体；手动切换后会记住选择。\n• 启动后会在后台检查 Gitee / GitHub 官方 Release。更新源可选“自动选择 / Gitee / GitHub”：自动模式在大陆网络优先 Gitee，其他地区优先 GitHub，无法判断时默认 Gitee；手动可指定优先来源。发现新版后，下载也优先使用所选来源，失败时自动回退另一官方源。也可在设置中手动检查更新。新版下载支持断点续传与重试，SHA-256 校验、解压、替换和确认启动均在后台完成并显示阶段。\n• 更新只替换程序，不删除设置、标记方案、任务攻略、地图学习记录或导入缓存。替换失败会回滚并显示原因，更新时请保持窗口打开。\n• 所有持久数据只保存在程序目录，不写入 APPDATA 或 LOCALAPPDATA。程序目录不可写时会提示保存失败；旧 APPDATA 数据只会在首次启动时只读复制迁移。",
+        "• 设置修改后立即生效并自动保存，没有“保存 / 取消”。游戏目录、简体 / 繁体、采集坐标和五类玩家标注开关都可即时调整。未手动选择语言时，简体中文系统自动使用简体，其余系统默认繁体；手动切换后会记住选择。\n• 每次启动后，助手会在后台检查一次更新。发现新版或采集资料包时，会弹窗询问是否更新。选择“否，稍后更新”后，仍可到“设置 → 软件更新”点击“下载并更新”。\n• 更新源可选“自动选择 / Gitee / GitHub”：自动模式在大陆网络优先 Gitee，其他地区优先 GitHub，无法判断时默认 Gitee；手动可指定优先来源。发现新版后，下载也优先使用所选来源，失败时自动回退另一官方源。也可在设置中手动检查更新。新版下载支持断点续传与重试，SHA-256 校验、解压、替换和确认启动均在后台完成并显示阶段。\n• 更新只替换程序，不删除设置、标记方案、任务攻略、地图学习记录或导入缓存。替换失败会回滚并显示原因，更新时请保持窗口打开。\n• 所有持久数据只保存在程序目录，不写入 APPDATA 或 LOCALAPPDATA。程序目录不可写时会提示保存失败；旧 APPDATA 数据只会在首次启动时只读复制迁移。",
     ),
     (
         "常见问题",
@@ -294,12 +294,13 @@ impl NearbyGuidance<'_> {
 pub struct MapperUi {
     online: crate::online_panel::OnlinePanel,
     modal: Option<Modal>,
+    update_hint_until: Option<Instant>,
     right_tab: RightTab,
     right_filter: String,
     coordinate_input: String,
     coordinate_focus_pending: bool,
     coordinate_error: Option<String>,
-    settings_dir: String,
+    settings_dir_draft: Option<String>,
     texture: Option<(u64, TextureHandle)>,
     zoom: f32,
     scene_key: Option<String>,
@@ -329,12 +330,13 @@ impl Default for MapperUi {
         Self {
             online: Default::default(),
             modal: None,
+            update_hint_until: None,
             right_tab: RightTab::All,
             right_filter: String::new(),
             coordinate_input: String::new(),
             coordinate_focus_pending: false,
             coordinate_error: None,
-            settings_dir: String::new(),
+            settings_dir_draft: None,
             texture: None,
             zoom: 1.0,
             scene_key: None,
@@ -413,7 +415,16 @@ impl MapperUi {
 
         let mut actions = Vec::new();
         self.synchronize_scene(view);
-        self.handle_shortcuts(&ctx, view, &mut actions);
+        // Let an open dialog finish first. Escape belongs to the prompt while it is visible.
+        if let Some(label) = view
+            .startup_update
+            .as_deref()
+            .filter(|_| self.modal.is_none() && !self.window_picker_open && !self.npc_finder.open)
+        {
+            self.startup_update_prompt(&ctx, label, &theme, &mut actions);
+        } else {
+            self.handle_shortcuts(&ctx, view, &mut actions);
+        }
         let width = ctx.content_rect().width();
         let compact = is_compact_layout(width);
         if !compact {
@@ -429,6 +440,7 @@ impl MapperUi {
         }
         self.central_map(root_ui, view, &theme, &mut actions, compact);
         self.modals(&ctx, view, &mut actions);
+        self.update_hint(&ctx);
         self.update_overlay(&ctx, view);
         self.show_window_picker(&ctx, view, &theme, &mut actions);
         self.library_view.show(root_ui, view, &mut actions);
@@ -452,6 +464,76 @@ impl MapperUi {
             ctx.request_repaint();
         }
         actions
+    }
+
+    fn startup_update_prompt(
+        &mut self,
+        ctx: &egui::Context,
+        label: &str,
+        theme: &Theme,
+        actions: &mut Vec<UiAction>,
+    ) {
+        let mut install = false;
+        let mut later = false;
+        let response = egui::Modal::new(Id::new("startup-update"))
+            .frame(egui::Frame::window(&ctx.style_of(ctx.theme())).inner_margin(18.0))
+            .show(ctx, |ui| {
+                ui.set_width(350.0);
+                ui.heading(self.t(&format!("发现可用更新 {label}")));
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(self.t("是否立即下载并更新？\n安装完成后，助手会自动重启。"))
+                        .size(16.0),
+                );
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let primary = egui::Button::new(
+                        RichText::new(self.t("是，立即更新"))
+                            .size(15.0)
+                            .strong()
+                            .color(theme.surface),
+                    )
+                    .fill(theme.accent);
+                    install = ui.add(primary).clicked();
+                    later = ui
+                        .button(RichText::new(self.t("否，稍后更新")).size(15.0))
+                        .clicked();
+                });
+            });
+        if install {
+            actions.push(UiAction::InstallUpdate);
+        } else if later || response.should_close() {
+            actions.push(UiAction::DismissUpdatePrompt);
+            self.update_hint_until = Some(Instant::now() + Duration::from_secs(4));
+        }
+    }
+
+    fn update_hint(&mut self, ctx: &egui::Context) {
+        let Some(until) = self.update_hint_until else {
+            return;
+        };
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || self.modal == Some(Modal::Settings) {
+            self.update_hint_until = None;
+            return;
+        }
+        egui::Area::new(Id::new("update-settings-hint"))
+            .anchor(Align2::CENTER_BOTTOM, [0.0, -18.0])
+            .order(egui::Order::Foreground)
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .inner_margin(12.0)
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(
+                                self.t("稍后可在「设置 → 软件更新」中点击「下载并更新」。"),
+                            )
+                            .size(15.0),
+                        );
+                    });
+            });
+        ctx.request_repaint_after(remaining);
     }
 
     fn update_overlay(&mut self, ctx: &egui::Context, view: &ViewModel) {
@@ -833,7 +915,7 @@ impl MapperUi {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("⚙").on_hover_text(self.t("设置")).clicked() {
-                            self.settings_dir = view.cg_dir.clone().unwrap_or_default();
+                            self.settings_dir_draft = None;
                             self.modal = Some(Modal::Settings);
                         }
                         let theme_toggle_hint = if view.dark_mode {
@@ -905,7 +987,7 @@ impl MapperUi {
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("⚙").on_hover_text(self.t("设置")).clicked() {
-                        self.settings_dir = view.cg_dir.clone().unwrap_or_default();
+                        self.settings_dir_draft = None;
                         self.modal = Some(Modal::Settings);
                     }
                     let theme_toggle_hint = if view.dark_mode {
@@ -3202,24 +3284,24 @@ impl MapperUi {
             client.directory_executable()
         );
         let directory_hint = self.t(&directory_hint);
-        let mut selected_directory = None;
+        // Follow a game that starts while settings are open, but keep unfinished edits.
+        let mut directory = self
+            .settings_dir_draft
+            .as_ref()
+            .or(view.cg_dir.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        let mut changed = false;
         ui.horizontal(|ui| {
             let button_width = 136.0;
             let edit_width =
                 (ui.available_width() - button_width - ui.spacing().item_spacing.x).max(72.0);
             let directory_response = ui.add(
-                egui::TextEdit::singleline(&mut self.settings_dir)
+                egui::TextEdit::singleline(&mut directory)
                     .hint_text(directory_hint)
                     .desired_width(edit_width),
             );
-            if directory_response.changed()
-                && is_valid_game_directory(self.settings_dir.trim(), client)
-            {
-                actions.push(UiAction::SetGameDirectory {
-                    client,
-                    directory: self.settings_dir.trim().to_owned(),
-                });
-            }
+            changed = directory_response.changed();
             if ui
                 .add_sized(
                     [button_width, ui.spacing().interact_size.y],
@@ -3229,32 +3311,38 @@ impl MapperUi {
             {
                 let dialog_title = format!("选择 {} 游戏目录", client.display_name());
                 let mut dialog = rfd::FileDialog::new().set_title(self.t(&dialog_title));
-                let current = std::path::PathBuf::from(self.settings_dir.trim());
+                let current = std::path::PathBuf::from(directory.trim());
                 if current.is_dir() {
                     dialog = dialog.set_directory(current);
                 }
                 if let Some(path) = dialog.pick_folder() {
-                    self.settings_dir = path.display().to_string();
-                    selected_directory = Some(self.settings_dir.trim().to_owned());
+                    directory = path.display().to_string();
+                    changed = true;
                 }
             }
         });
-        if let Some(directory) = selected_directory {
-            actions.push(UiAction::SetGameDirectory { client, directory });
+        let valid = is_valid_game_directory(directory.trim(), client);
+        if changed {
+            self.settings_dir_draft = Some(directory.clone());
+            if valid {
+                actions.push(UiAction::SetGameDirectory {
+                    client,
+                    directory: directory.trim().to_owned(),
+                });
+            }
         }
-        let requirement = format!(
-            "请选择包含 {} 和 map 文件夹的 {} 根目录；游戏目录需要在这里手动选择。",
-            client.directory_executable(),
-            client.display_name()
-        );
+        let requirement = match client {
+            ClientKind::BlueCg => "助手会从运行中的 bluecg.exe 自动识别游戏目录。多开时以所选窗口为准。未识别时，可手动选择包含 bluecg.exe 和 map 文件夹的目录。".to_owned(),
+            _ => format!("请选择包含 {} 和 map 文件夹的游戏根目录。", client.directory_executable()),
+        };
         ui.label(RichText::new(self.t(&requirement)).small());
-        if self.settings_dir.trim().is_empty() {
+        if directory.trim().is_empty() {
             ui.label(
                 RichText::new(self.t("尚未设置游戏目录。"))
                     .small()
                     .color(ui.visuals().text_color()),
             );
-        } else if is_valid_game_directory(self.settings_dir.trim(), client) {
+        } else if valid {
             ui.label(
                 RichText::new(self.t("目录有效，已立即应用并自动保存。"))
                     .small()
@@ -4629,6 +4717,27 @@ mod tests {
     }
 
     #[test]
+    fn settings_follow_detected_game_directory_without_overwriting_a_draft() {
+        let mut mapper = MapperUi {
+            modal: Some(Modal::Settings),
+            ..Default::default()
+        };
+        let mut view = ViewModel {
+            chinese_script: ChineseScript::Simplified,
+            ..Default::default()
+        };
+        let text = rendered_text_with_mapper(&view, &mut mapper);
+        assert!(text.iter().any(|line| line.contains("自动识别游戏目录")));
+        let detected = r"X:\BlueCG".to_owned();
+        view.cg_dir = Some(detected.clone());
+        assert!(rendered_text_with_mapper(&view, &mut mapper).contains(&detected));
+        let draft = r"X:\输入中".to_owned();
+        mapper.settings_dir_draft = Some(draft.clone());
+        view.cg_dir = Some(r"X:\BlueCG2".to_owned());
+        assert!(rendered_text_with_mapper(&view, &mut mapper).contains(&draft));
+    }
+
+    #[test]
     fn settings_text_is_readable_and_local_to_the_panel() {
         fn inspect(shape: &Shape, observed: &mut Vec<(String, f32)>) {
             match shape {
@@ -4825,6 +4934,112 @@ mod tests {
                 .iter()
                 .any(|s| s.contains("填写相同区服") || s.contains("可补填")));
         }
+    }
+
+    fn update_frame(
+        ctx: &egui::Context,
+        mapper: &mut MapperUi,
+        view: &ViewModel,
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, Vec<UiAction>) {
+        let mut actions = Vec::new();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, MIN_WINDOW_SIZE.into())),
+                events,
+                ..Default::default()
+            },
+            |ui| actions.extend(mapper.show(ui, view)),
+        );
+        (output, actions)
+    }
+
+    #[test]
+    fn startup_update_prompt_handles_both_choices_and_escape_in_the_smallest_window() {
+        for script in [ChineseScript::Simplified, ChineseScript::Traditional] {
+            for choice in ["是，立即更新", "否，稍后更新", "Esc"] {
+                let ctx = egui::Context::default();
+                MapperUi::install_fonts(&ctx);
+                let mut mapper = MapperUi::default();
+                let mut view = ViewModel {
+                    chinese_script: script,
+                    selected_cell: Some(Cell::new(8, 9)),
+                    update_can_install: true,
+                    startup_update: Some("v0.2.30 + 资料包 r34".to_owned()),
+                    ..Default::default()
+                };
+                let mut frame =
+                    |view: &ViewModel, events| update_frame(&ctx, &mut mapper, view, events);
+                for _ in 0..2 {
+                    assert!(frame(&view, vec![]).1.is_empty());
+                }
+                let (output, _) = frame(&view, vec![]);
+                let events = if choice == "Esc" {
+                    vec![press_key(Key::Escape, egui::Modifiers::NONE)]
+                } else {
+                    click(&output, &ui_text(choice, script))
+                };
+                let (_, actions) = frame(&view, events);
+                if choice == "是，立即更新" {
+                    assert!(matches!(actions.as_slice(), [UiAction::InstallUpdate]));
+                } else {
+                    assert!(matches!(
+                        actions.as_slice(),
+                        [UiAction::DismissUpdatePrompt]
+                    ));
+                    view.startup_update = None;
+                    frame(&view, vec![]);
+                    let (output, actions) = frame(&view, vec![]);
+                    assert!(actions.is_empty());
+                    let mut text = Vec::new();
+                    for clipped in &output.shapes {
+                        collect_shape_text(&clipped.shape, &mut text);
+                    }
+                    assert!(text
+                        .iter()
+                        .any(|s| s.contains(&ui_text("设置 → 软件更新", script))));
+                    assert!(!text.contains(&ui_text("是，立即更新", script)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn manual_update_buttons_remain_available_without_a_startup_prompt() {
+        let ctx = egui::Context::default();
+        let mut mapper = MapperUi {
+            modal: Some(Modal::Settings),
+            ..Default::default()
+        };
+        let view = ViewModel {
+            chinese_script: ChineseScript::Simplified,
+            update_can_install: true,
+            ..Default::default()
+        };
+        let mut frame = |events| update_frame(&ctx, &mut mapper, &view, events);
+        frame(vec![]);
+        frame(vec![]);
+        frame(vec![
+            egui::Event::PointerMoved(pos2(260., 180.)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Page,
+                delta: vec2(0., -12.),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        let (output, _) = frame(vec![]);
+        assert!(matches!(
+            frame(click(&output, "检查更新")).1.as_slice(),
+            [UiAction::CheckForUpdates]
+        ));
+        assert!(matches!(
+            frame(click(&output, "下载并更新")).1.as_slice(),
+            [UiAction::InstallUpdate]
+        ));
     }
 
     #[test]

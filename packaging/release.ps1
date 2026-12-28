@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.2.29",
+    [string]$Version = "0.2.30",
     [ValidateSet("bluecg")]
     [string]$ClientProfile = "bluecg",
     [switch]$SkipChecks

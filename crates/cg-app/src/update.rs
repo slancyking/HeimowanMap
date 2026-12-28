@@ -91,7 +91,14 @@ struct RouteDecision {
     region: Option<NetworkRegion>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckOrigin {
+    Startup,
+    Manual,
+}
+
 struct UpdateCheckOutcome {
+    origin: CheckOrigin,
     result: Result<UpdateChoice, String>,
     route: RouteDecision,
 }
@@ -120,7 +127,10 @@ enum UpdatePhase {
     Idle,
     Checking,
     UpToDate,
-    Available(Box<UpdateChoice>),
+    Available {
+        choice: Box<UpdateChoice>,
+        prompt: bool,
+    },
     Installing {
         version: String,
         stage: InstallStage,
@@ -141,7 +151,7 @@ impl InstallStage {
     fn status_text(&self, version: &str) -> String {
         match self {
             Self::Downloading { downloaded: 0, .. } => "正在连接下载服务器…".to_owned(),
-            Self::Downloading { .. } => format!("正在下载 v{version} 更新…"),
+            Self::Downloading { .. } => format!("正在下载 {version} 更新…"),
             Self::Verifying => "正在校验更新包（SHA-256）…".to_owned(),
             Self::Extracting => "正在解压更新包…".to_owned(),
             Self::Preparing => "正在准备替换程序…".to_owned(),
@@ -216,7 +226,23 @@ impl UpdateManager {
     }
 
     pub fn can_install(&self) -> bool {
-        matches!(self.phase, UpdatePhase::Available(_))
+        matches!(self.phase, UpdatePhase::Available { .. })
+    }
+
+    pub fn startup_prompt(&self) -> Option<String> {
+        match &self.phase {
+            UpdatePhase::Available {
+                choice,
+                prompt: true,
+            } => Some(choice.label()),
+            _ => None,
+        }
+    }
+
+    pub fn dismiss_prompt(&mut self) {
+        if let UpdatePhase::Available { prompt, .. } = &mut self.phase {
+            *prompt = false;
+        }
     }
 
     pub fn set_preference(&mut self, preference: UpdateSource) {
@@ -265,13 +291,13 @@ impl UpdateManager {
                 ),
                 None => format!("当前已是最新版 v{}", self.current),
             },
-            UpdatePhase::Available(manifest) => match self.last_route {
+            UpdatePhase::Available { choice, .. } => match self.last_route {
                 Some(route) => format!(
                     "发现可用更新 {}，可下载并更新（优先来源：{}）",
-                    manifest.label(),
+                    choice.label(),
                     route.primary.label()
                 ),
-                None => format!("发现可用更新 {}，可下载并更新", manifest.label()),
+                None => format!("发现可用更新 {}，可下载并更新", choice.label()),
             },
             UpdatePhase::Installing { version, stage } => stage.status_text(version),
             UpdatePhase::Error(error) => format!("更新失败：{error}"),
@@ -282,8 +308,10 @@ impl UpdateManager {
         route_summary(self.preference, self.last_route)
     }
 
-    pub fn check_async(&mut self) {
-        if self.is_busy() {
+    pub fn check_async(&mut self, origin: CheckOrigin) {
+        if self.is_busy()
+            || (origin == CheckOrigin::Startup && !matches!(self.phase, UpdatePhase::Idle))
+        {
             return;
         }
         let (sender, receiver) = mpsc::channel();
@@ -302,7 +330,11 @@ impl UpdateManager {
                 &data_dir,
                 preference == UpdateSource::Auto,
             );
-            let _ = sender.send(UpdateCheckOutcome { result, route });
+            let _ = sender.send(UpdateCheckOutcome {
+                origin,
+                result,
+                route,
+            });
         });
     }
 
@@ -315,14 +347,23 @@ impl UpdateManager {
         let Some(receiver) = self.receiver.as_ref() else {
             return;
         };
-        let Ok(result) = receiver.try_recv() else {
-            return;
+        let result = match receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                self.receiver = None;
+                self.phase = UpdatePhase::Error("更新检查意外中断".to_owned());
+                return;
+            }
         };
         self.receiver = None;
         self.last_route = Some(result.route);
         self.phase = match result.result {
             Ok(choice) if choice.app.is_some() || choice.gathering.is_some() => {
-                UpdatePhase::Available(Box::new(choice))
+                UpdatePhase::Available {
+                    choice: Box::new(choice),
+                    prompt: result.origin == CheckOrigin::Startup,
+                }
             }
             Ok(_) => UpdatePhase::UpToDate,
             Err(error) => UpdatePhase::Error(error),
@@ -369,7 +410,7 @@ impl UpdateManager {
     }
 
     pub fn install_available(&mut self) {
-        let UpdatePhase::Available(choice) = &self.phase else {
+        let UpdatePhase::Available { choice, .. } = &self.phase else {
             return;
         };
         let choice = choice.clone();
@@ -2223,6 +2264,72 @@ mod tests {
     }
 
     #[test]
+    fn startup_update_prompt_is_once_only_and_dismissal_preserves_manual_install() {
+        let mut manager = UpdateManager::new("0.2.29", ClientKind::BlueCg, PathBuf::new());
+        let available = UpdateChoice {
+            app: Some(payload(ClientKind::BlueCg, "0.2.30")),
+            gathering: None,
+        };
+        for origin in [CheckOrigin::Startup, CheckOrigin::Manual] {
+            let (sender, receiver) = mpsc::channel();
+            manager.phase = UpdatePhase::Checking;
+            manager.receiver = Some(receiver);
+            manager.poll();
+            assert!(manager.startup_prompt().is_none());
+            sender
+                .send(UpdateCheckOutcome {
+                    origin,
+                    route: resolve_route(UpdateSource::GitHub),
+                    result: Ok(available.clone()),
+                })
+                .unwrap();
+            manager.poll();
+            assert!(manager.can_install());
+            assert_eq!(
+                manager.startup_prompt().as_deref(),
+                (origin == CheckOrigin::Startup).then_some("v0.2.30")
+            );
+            manager.dismiss_prompt();
+            manager.check_async(CheckOrigin::Startup);
+            manager.poll();
+            assert!(manager.startup_prompt().is_none());
+            assert!(manager.can_install());
+            assert!(!manager.is_busy());
+        }
+    }
+
+    #[test]
+    fn startup_check_stays_quiet_when_current_offline_or_interrupted() {
+        for result in [
+            Some(Ok(UpdateChoice {
+                app: None,
+                gathering: None,
+            })),
+            Some(Err("无法连接".to_owned())),
+            None,
+        ] {
+            let mut manager = UpdateManager::new("0.2.29", ClientKind::BlueCg, PathBuf::new());
+            let (sender, receiver) = mpsc::channel();
+            manager.phase = UpdatePhase::Checking;
+            manager.receiver = Some(receiver);
+            if let Some(result) = result {
+                sender
+                    .send(UpdateCheckOutcome {
+                        origin: CheckOrigin::Startup,
+                        route: resolve_route(UpdateSource::Gitee),
+                        result,
+                    })
+                    .unwrap();
+            }
+            drop(sender);
+            manager.poll();
+            assert!(manager.startup_prompt().is_none());
+            assert!(!manager.can_install());
+            assert!(!manager.is_busy());
+        }
+    }
+
+    #[test]
     fn download_progress_reports_bytes_and_percentage() {
         let connecting = InstallStage::Downloading {
             downloaded: 0,
@@ -2237,6 +2344,7 @@ mod tests {
         };
 
         assert_eq!(stage.progress(), 0.5);
+        assert_eq!(stage.status_text("v0.2.10"), "正在下载 v0.2.10 更新…");
         assert_eq!(
             stage.progress_text().as_deref(),
             Some("1.0 MB / 2.0 MB · 50%")

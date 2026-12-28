@@ -599,6 +599,7 @@ pub struct ViewModel {
     pub update_progress_text: Option<String>,
     pub update_busy: bool,
     pub update_can_install: bool,
+    pub startup_update: Option<String>,
     pub update_source: UpdateSource,
     pub update_route_text: String,
 }
@@ -768,6 +769,7 @@ pub enum UiAction {
     SetAnnotationVisible(AnnotationKind, bool),
     CheckForUpdates,
     SetUpdateSource(UpdateSource),
+    DismissUpdatePrompt,
     InstallUpdate,
     SetGatheringOpen(bool),
     SetGatheringSkill(GatheringSkill),

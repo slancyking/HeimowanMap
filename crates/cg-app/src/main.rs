@@ -39,12 +39,13 @@ struct DesktopApp {
 
 impl DesktopApp {
     fn new(
-        controller: AppController,
+        mut controller: AppController,
         pending_update_ack: Option<(std::path::PathBuf, String)>,
     ) -> Self {
         log::info!(target: "heimowan_map::startup", "[界面] 创建界面状态");
         let presentation = cg_ui::app::MapperUi::default();
         log::info!(target: "heimowan_map::startup", "[界面] 界面状态已创建");
+        controller.check_for_updates_at_startup();
         let npc_finder_notifier =
             NpcFinderNotifier::starting_at(controller.npc_finder_notification_serial());
         Self {

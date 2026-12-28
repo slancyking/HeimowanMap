@@ -9,7 +9,7 @@ use crate::maze::MazeSample;
 use crate::npc_finder::{FoundNpc, NpcFinder};
 use crate::online::Online;
 use crate::tasks::{ResolvedTaskMap, TaskState};
-use crate::update::UpdateManager;
+use crate::update::{CheckOrigin, UpdateManager};
 use cg_clues::chat_log::ChatLogReader;
 use cg_clues::{find_farthest_excluding_arrival, ClueCache};
 use cg_core::{Cell, ClientKind, CollisionMode};
@@ -18,7 +18,7 @@ use cg_game::game_reader::{GameReader, GameSnapshot};
 use cg_game::identity::{extract_line_name, format_display_name, Identity};
 use cg_game::readonly_process::ProcessError;
 use cg_game::session::{ConnectionState, DetectionTracker, PollInput};
-use cg_game::windows::{list_game_windows, WindowInfo};
+use cg_game::windows::{bluecg_process_directory, list_game_windows_and_bluecg_pids, WindowInfo};
 use cg_guide::{AnnotationKind, CoordinatePrecision, GatheringSkill, NavigationRejection};
 use cg_map::{
     find_stairs, find_teleports, infer_collision_mode, CompositeMap, GraphicCatalog,
@@ -93,6 +93,7 @@ pub struct AppController {
     settings: Settings,
     windows: Vec<WindowInfo>,
     selected_process_id: Option<u32>,
+    directory_process_id: Option<u32>,
     tracker: DetectionTracker,
     reader: Option<(u32, GameReader)>,
     catalog_cache: GraphicCatalogCache,
@@ -220,13 +221,16 @@ impl AppController {
             }
         }
         log::info!(target: "heimowan_map::startup", "[控制器] 枚举游戏窗口：开始");
-        let windows = list_game_windows();
+        let (windows, bluecg_pids) = list_game_windows_and_bluecg_pids();
         log::info!(
             target: "heimowan_map::startup",
             "[控制器] 枚举游戏窗口：完成，共 {} 个",
             windows.len()
         );
-        let selected_process_id = windows.first().map(|window| window.process_id);
+        let autostart = requested_autostart_pid()
+            .filter(|pid| windows.iter().any(|window| window.process_id == *pid));
+        let selected_process_id =
+            autostart.or_else(|| windows.first().map(|window| window.process_id));
         log::info!(target: "heimowan_map::startup", "[控制器] 载入指南与采集资料：开始");
         let legacy_data = app_data.join("HeimowanMap");
         if let Err(error) = migrate_legacy_data(&legacy_data, &exe_dir) {
@@ -244,8 +248,6 @@ impl AppController {
             exe_dir.clone(),
         );
         update.set_preference(settings.update_source);
-        log::info!(target: "heimowan_map::startup", "[控制器] 启动后台更新检查");
-        update.check_async();
         log::info!(target: "heimowan_map::startup", "[控制器] 初始化完成");
         let online = Online::from_settings(&settings);
         let mut controller = Self {
@@ -253,6 +255,7 @@ impl AppController {
             settings,
             windows,
             selected_process_id,
+            directory_process_id: None,
             tracker: DetectionTracker::default(),
             reader: None,
             catalog_cache: GraphicCatalogCache::default(),
@@ -280,7 +283,7 @@ impl AppController {
             last_map_error_log: None,
             last_poll: None,
             last_player_poll: None,
-            last_window_refresh: None,
+            last_window_refresh: Some(Instant::now()),
             title_drop_started: None,
             scene_revision: 0,
             guide,
@@ -288,20 +291,20 @@ impl AppController {
             task_map_choices_cache: RefCell::new(None),
             update,
         };
-        if let Some(process_id) = requested_autostart_pid() {
-            if controller
-                .windows
-                .iter()
-                .any(|window| window.process_id == process_id)
-            {
-                log::info!(
-                    target: "heimowan_map::startup",
-                    "[控制器] 接续管理员重启前的游戏窗口：pid={process_id}"
-                );
-                controller.apply(UiAction::Start(process_id));
-            }
+        controller.detect_bluecg_directory(&bluecg_pids, bluecg_process_directory);
+        if let Some(process_id) = autostart {
+            log::info!(
+                target: "heimowan_map::startup",
+                "[控制器] 接续管理员重启前的游戏窗口：pid={process_id}"
+            );
+            controller.apply(UiAction::Start(process_id));
         }
         controller
+    }
+
+    pub fn check_for_updates_at_startup(&mut self) {
+        log::info!(target: "heimowan_map::startup", "[控制器] 启动后台更新检查");
+        self.update.check_async(CheckOrigin::Startup);
     }
 
     pub fn poll_if_due(&mut self) {
@@ -426,6 +429,7 @@ impl AppController {
             UiAction::SelectWindow(process_id) => {
                 if !self.tracker.is_running() {
                     self.selected_process_id = Some(process_id);
+                    self.last_window_refresh = None;
                     self.status_error = None;
                     self.elevation_available = false;
                     log::info!(
@@ -585,14 +589,15 @@ impl AppController {
                 self.save_settings();
             }
             UiAction::CheckForUpdates => {
-                self.update.check_async();
+                self.update.check_async(CheckOrigin::Manual);
             }
             UiAction::SetUpdateSource(source) => {
                 self.settings.update_source = source;
                 self.save_settings();
                 self.update.set_preference(source);
-                self.update.check_async();
+                self.update.check_async(CheckOrigin::Manual);
             }
+            UiAction::DismissUpdatePrompt => self.update.dismiss_prompt(),
             UiAction::InstallUpdate => {
                 self.update.install_available();
             }
@@ -726,17 +731,12 @@ impl AppController {
                         client.id(),
                         path.display()
                     );
-                    self.settings.set_client_dir(client, path);
-                    self.catalog_cache = GraphicCatalogCache::default();
-                    if self.online.enabled() {
-                        self.online.pause("等待重新读取游戏目录");
+                    if client == ClientKind::BlueCg {
+                        self.directory_process_id =
+                            self.selected_process_id.or(self.directory_process_id);
                     }
-                    self.maze_sample = None;
-                    self.loaded = None;
-                    self.arrival_map_path = None;
-                    self.arrival_cell = None;
+                    self.apply_game_directory(client, path);
                     self.status_error = None;
-                    self.save_settings();
                 } else {
                     log::warn!(
                         target: "heimowan_map::runtime",
@@ -1804,6 +1804,7 @@ impl AppController {
             update_progress_text: self.update.progress_text(),
             update_busy: self.update.is_busy(),
             update_can_install: self.update.can_install(),
+            startup_update: self.update.startup_prompt(),
             update_source: self.settings.update_source,
             update_route_text: self.ui_text(&self.update.route_summary()),
         }
@@ -2135,7 +2136,7 @@ impl AppController {
 
     fn refresh_windows(&mut self) {
         let previous = self.windows.clone();
-        let current = list_game_windows();
+        let (current, bluecg_pids) = list_game_windows_and_bluecg_pids();
         let membership_changed = previous.len() != current.len()
             || previous
                 .iter()
@@ -2164,6 +2165,56 @@ impl AppController {
                 self.selected_process_id = self.windows.first().map(|window| window.process_id);
             }
         }
+        self.detect_bluecg_directory(&bluecg_pids, bluecg_process_directory);
+    }
+
+    fn detect_bluecg_directory(&mut self, pids: &[u32], lookup: impl Fn(u32) -> Option<PathBuf>) {
+        if self.active_client() != ClientKind::BlueCg {
+            return;
+        }
+        // Never substitute a different installation for the selected game window.
+        let candidates = match &self.selected_process_id {
+            Some(pid) if pids.contains(pid) => std::slice::from_ref(pid),
+            Some(_) => &[][..],
+            None => pids,
+        };
+        if self
+            .directory_process_id
+            .is_some_and(|pid| candidates.contains(&pid))
+        {
+            return;
+        }
+        self.directory_process_id = None;
+        let mut roots = candidates
+            .iter()
+            .filter_map(|&pid| lookup(pid).map(|root| (pid, root)));
+        let Some((pid, root)) = roots.next() else {
+            return;
+        };
+        // Before a window appears, only accept an unambiguous installation.
+        if roots.any(|(_, other)| other != root) {
+            return;
+        }
+        self.directory_process_id = Some(pid);
+        if self.settings.client_dir(ClientKind::BlueCg) != Some(&root) {
+            log::info!(target: "heimowan_map::runtime", "[游戏] 从 bluecg.exe 自动识别游戏目录：pid={pid}，路径={}", root.display());
+            self.apply_game_directory(ClientKind::BlueCg, root);
+        }
+    }
+
+    fn apply_game_directory(&mut self, client: ClientKind, path: PathBuf) {
+        self.settings.set_client_dir(client, path);
+        self.catalog_cache = GraphicCatalogCache::default();
+        if self.tracker.is_running() && self.online.enabled() {
+            self.online.pause("等待重新读取游戏目录");
+        }
+        self.maze_sample = None;
+        self.loaded = None;
+        self.arrival_map_path = None;
+        self.arrival_cell = None;
+        self.clue_reader.reset();
+        self.clue_initialized = false;
+        self.save_settings();
     }
 
     fn load_map(&mut self, relative_path: &str) {
@@ -2910,6 +2961,7 @@ mod tests {
                 client: ClientKind::BlueCg,
             }],
             selected_process_id: Some(42),
+            directory_process_id: None,
             tracker: DetectionTracker::default(),
             reader: None,
             catalog_cache: GraphicCatalogCache::default(),
@@ -3838,6 +3890,105 @@ mod tests {
             (bounds.width, bounds.height),
             (MIN_WINDOW_SIZE[0] as u32, MIN_WINDOW_SIZE[1] as u32)
         );
+    }
+
+    #[test]
+    fn detected_bluecg_directory_follows_selection_and_respects_manual_changes() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        let game = |pid: u32| {
+            let path = temp.path().join(format!("水蓝 魔力 {pid}"));
+            std::fs::create_dir_all(path.join("map")).unwrap();
+            std::fs::write(path.join("bluecg.exe"), b"stub").unwrap();
+            path
+        };
+        let first = game(42);
+        let second = game(73);
+        controller
+            .settings
+            .set_client_dir(ClientKind::BlueCg, second.clone());
+        controller.clue_initialized = true;
+        controller.detect_bluecg_directory(&[73, 42], |pid| {
+            assert_eq!(pid, 42);
+            Some(first.clone())
+        });
+        assert!(controller.loaded.is_none());
+        assert!(!controller.clue_initialized);
+        assert_eq!(controller.settings_store.load().cg_dir, Some(first.clone()));
+        assert_eq!(
+            controller.view_model().cg_dir,
+            Some(first.display().to_string())
+        );
+
+        let manual = game(77);
+        controller.apply(UiAction::SetGameDirectory {
+            client: ClientKind::BlueCg,
+            directory: manual.display().to_string(),
+        });
+        controller.detect_bluecg_directory(&[42, 73], |_| panic!("already identified"));
+        assert_eq!(controller.settings.cg_dir.as_ref(), Some(&manual));
+
+        controller.tracker.stop();
+        controller.apply(UiAction::SelectWindow(73));
+        controller.detect_bluecg_directory(&[42, 73], |_| None);
+        assert_eq!(controller.settings.cg_dir.as_ref(), Some(&manual));
+        controller.detect_bluecg_directory(&[42, 73], |pid| {
+            assert_eq!(pid, 73);
+            Some(second.clone())
+        });
+        assert_eq!(controller.settings_store.load().cg_dir, Some(second));
+    }
+
+    #[test]
+    fn bluecg_directory_can_be_found_before_a_window_appears_without_guessing_between_installs() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.tracker.stop();
+        controller.selected_process_id = None;
+        controller.windows.clear();
+        controller.detect_bluecg_directory(&[], |_| unreachable!());
+        controller.detect_bluecg_directory(&[8, 9], |pid| Some(temp.path().join(pid.to_string())));
+        assert_eq!(controller.settings.cg_dir, None);
+        let root = temp.path().join("BlueCG");
+        controller.detect_bluecg_directory(&[8, 9], |_| Some(root.clone()));
+        assert_eq!(controller.settings.cg_dir.as_ref(), Some(&root));
+        controller.detect_bluecg_directory(&[], |_| unreachable!());
+        assert_eq!(controller.directory_process_id, None);
+        assert_eq!(controller.settings.cg_dir, Some(root));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn running_bluecg_directory_is_detected_and_saved_when_configured_for_live_testing() {
+        let Some(expected) = std::env::var_os("HEIMOWAN_MAP_CGDIR").map(PathBuf::from) else {
+            return;
+        };
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.tracker.stop();
+        let (_, pids) = list_game_windows_and_bluecg_pids();
+        let pid = pids
+            .iter()
+            .copied()
+            .find(|&pid| {
+                bluecg_process_directory(pid).is_some_and(|dir| {
+                    dir.canonicalize().unwrap() == expected.canonicalize().unwrap()
+                })
+            })
+            .expect("expected a running bluecg.exe from the configured directory");
+        controller.apply(UiAction::SelectWindow(pid));
+        controller.poll_if_due();
+        let saved = controller.settings_store.load();
+        assert_eq!(controller.directory_process_id, Some(pid));
+        assert_eq!(
+            saved
+                .client_dir(ClientKind::BlueCg)
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            expected.canonicalize().unwrap()
+        );
+        assert_eq!(saved.cg_dir, controller.settings.cg_dir);
     }
 
     #[test]
