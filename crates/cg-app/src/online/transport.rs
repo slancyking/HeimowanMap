@@ -3,6 +3,7 @@
 use super::SyncEndpoint;
 use super::{diagnostics, Channel, Composition};
 use crate::maze::MazeSample;
+use cg_maze_auth::Credential;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
@@ -17,6 +18,8 @@ use tokio_tungstenite::{
 };
 use uuid::Uuid;
 
+#[cfg(test)]
+mod auth_tests;
 mod delta;
 mod packed;
 
@@ -180,11 +183,35 @@ async fn run(
         });
         return;
     };
+    let credential = match endpoint {
+        // Only local, in-process wire fixtures can omit the challenge.
+        #[cfg(test)]
+        SyncEndpoint::Loopback(_) => None,
+        _ => {
+            let Some(key) = option_env!("HEIMOWAN_MAZE_CREDENTIAL").and_then(Credential::parse)
+            else {
+                reports.send_replace(Report {
+                    status: "此版本没有有效的联机凭证，请使用官方发行版".into(),
+                    ..Default::default()
+                });
+                return;
+            };
+            Some(key)
+        }
+    };
     let mut delay = 1;
     let mut last_resync: Option<Instant> = None;
     loop {
         sync_log!("connect tls={}", url.starts_with("wss://"));
-        let failure = connect(&url, channel, character, &mut samples, reports).await;
+        let failure = connect(
+            &url,
+            credential.as_ref(),
+            channel,
+            character,
+            &mut samples,
+            reports,
+        )
+        .await;
         if matches!(failure, Failure::Retry) && reports.borrow().grid.is_some() {
             // A previous outage shouldn't delay recovery from a new disconnect.
             delay = 1;
@@ -255,6 +282,7 @@ impl Drop for Connection {
 
 async fn connect(
     url: &str,
+    credential: Option<&Credential>,
     channel: &Channel,
     character: &str,
     samples: &mut watch::Receiver<Reading>,
@@ -287,6 +315,29 @@ async fn connect(
         }
         Ok(Ok(connected)) => connected,
     };
+    if let Some(credential) = credential {
+        let Some(proof) = response
+            .headers()
+            .get("x-heimowan-challenge")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|challenge| credential.response(challenge))
+        else {
+            return Failure::Reject("联机服务未提供有效的身份验证请求");
+        };
+        let result = timeout(Duration::from_secs(5), async {
+            socket.send(Message::text(proof)).await.ok()?;
+            let Message::Text(text) = socket.next().await?.ok()? else {
+                return None;
+            };
+            serde_json::from_str::<serde_json::Value>(&text).ok()
+        })
+        .await;
+        match result {
+            Ok(Some(reply)) if reply == json!({"type":"auth_ok"}) => {}
+            Err(_) | Ok(None) => return Failure::Retry,
+            _ => return Failure::Reject("联机凭证未获授权，请更新至官方发行版"),
+        }
+    }
     // Older servers omit the correlation header. Keep compatibility without logging raw headers.
     let cid = response
         .headers()

@@ -1,4 +1,5 @@
 /target/
+*.key
 /dist/
 **/maze-test/
 maze-sync*.log

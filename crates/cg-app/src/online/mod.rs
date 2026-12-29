@@ -32,6 +32,8 @@ enum SyncEndpoint {
     Public,
     #[cfg(test)]
     Loopback(u16),
+    #[cfg(test)]
+    SignedLoopback(u16),
 }
 
 fn public_sync_url(addr: &str) -> Option<String> {
@@ -44,7 +46,9 @@ impl SyncEndpoint {
         match self {
             Self::Public => option_env!("SERVER_ADDR").and_then(public_sync_url),
             #[cfg(test)]
-            Self::Loopback(port) => Some(format!("ws://127.0.0.1:{port}/v1/maze/sync")),
+            Self::Loopback(port) | Self::SignedLoopback(port) => {
+                Some(format!("ws://127.0.0.1:{port}/v1/maze/sync"))
+            }
         }
     }
 }

@@ -566,7 +566,7 @@ async fn hundred_workers_follow_then_branch_out() {
     let mut workers = (0..NUM)
         .map(|i| {
             Worker::start(
-                SyncEndpoint::Loopback(port),
+                SyncEndpoint::SignedLoopback(port),
                 Channel::parse("露比 I"),
                 format!("walker{i}"),
                 grid(0, None),

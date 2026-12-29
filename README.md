@@ -125,9 +125,9 @@ cargo test --workspace
 cargo run -p cg-app
 ```
 
-联机迷宫服务的 IPv4 地址在编译时从环境变量 `SERVER_ADDR` 读取。只填写地址，客户端固定使用 `wss://<地址>:60001/v1/maze/sync`。本地开发时可在运行 Cargo 前设置 `$env:SERVER_ADDR`，留空或格式无效时只使用本机地图。修改地址后需要重新编译。
+联机迷宫服务的 IPv4 地址在编译时从环境变量 `SERVER_ADDR` 读取。只填写地址，客户端固定使用 `wss://<地址>:60001/v1/maze/sync`。客户端需要有效的发行版凭证才能连接，鉴权成功后才会发送角色名和地图。缺少地址或凭证的本地构建可使用离线功能。玩家无需注册、登录或另外配置证书。
 
-GitHub Actions 的推送构建和正式发布从仓库 Secret `SERVER_ADDR` 读取地址。PR 构建无需此 Secret。使用 `packaging/release.ps1` 打包时必须提供有效地址，否则打包失败。地址会写入可执行文件。
+正式发布需要仓库 Secrets `SERVER_ADDR` 和 `MAZE_SIGNING_KEY`。Release 工作流为每次构建签发独立凭证，普通 CI 和 PR 不签发联机凭证。修改地址后需要重新编译。详见[发行版凭证与密钥管理](docs/maze-auth.md)。
 
 发布包中的 Windows 可执行文件会由 `tools/embed-icon` 写入包含 16、24、32、48、128、256 像素的多尺寸应用图标；窗口标题栏和任务栏图标同时由内嵌 PNG 在运行时设置。原始图标由 `tools/generate-app-icon.ps1` 确定性生成。
 

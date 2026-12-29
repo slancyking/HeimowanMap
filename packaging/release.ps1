@@ -18,6 +18,11 @@ if (-not [System.Net.IPAddress]::TryParse($env:SERVER_ADDR.Trim(), [ref]$serverA
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
+    if ([string]::IsNullOrWhiteSpace($env:HEIMOWAN_MAZE_CREDENTIAL)) {
+        throw "A signed HEIMOWAN_MAZE_CREDENTIAL is required to package the client."
+    }
+    cargo run --locked --quiet --package cg-maze-auth --bin maze-signer -- check
+    if ($LASTEXITCODE -ne 0) { throw "Invalid maze credential for this version." }
     $profiles = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "client-profiles.json") -Raw | ConvertFrom-Json).profiles
     $profile = $profiles.PSObject.Properties[$ClientProfile].Value
     if (-not $profile) { throw "Unknown client profile: $ClientProfile" }

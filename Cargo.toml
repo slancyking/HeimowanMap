@@ -7,6 +7,7 @@ members = [
     "crates/cg-adapter-api",
     "crates/cg-adapter-bluecg",
     "crates/cg-update-protocol",
+    "crates/cg-maze-auth",
     "crates/cg-map",
     "crates/cg-route",
     "crates/cg-game",

@@ -24,6 +24,7 @@ cg-clues = { path = "../cg-clues" }
 cg-settings = { path = "../cg-settings" }
 cg-guide = { path = "../cg-guide", default-features = false }
 cg-update-protocol = { path = "../cg-update-protocol" }
+cg-maze-auth = { path = "../cg-maze-auth" }
 cg-tasks = { path = "../cg-tasks" }
 cg-ui = { path = "../cg-ui" }
 thiserror.workspace = true

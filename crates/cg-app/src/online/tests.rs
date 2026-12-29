@@ -101,7 +101,7 @@ fn terrain() -> Arc<TerrainMap> {
     ))
 }
 
-fn sample() -> MazeSample {
+pub(super) fn sample() -> MazeSample {
     MazeSample {
         profile: ClientKind::BlueCg,
         map: "1/2/3".into(),

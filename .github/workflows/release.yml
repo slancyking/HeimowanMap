@@ -46,11 +46,24 @@ jobs:
         shell: pwsh
         run: |
           cargo test --workspace --locked
+      - name: Build maze credential signer
+        run: cargo build --locked --package cg-maze-auth --bin maze-signer
+      - name: Issue one BlueCG credential for this build
+        id: maze
+        shell: pwsh
+        env:
+          MAZE_SIGNING_KEY: ${{ secrets.MAZE_SIGNING_KEY }}
+        run: |
+          $credential = & ./target/debug/maze-signer.exe issue
+          if ($LASTEXITCODE -ne 0) { throw "Failed to issue maze credential. Check MAZE_SIGNING_KEY." }
+          Write-Output "::add-mask::$credential"
+          "credential=$credential" >> $env:GITHUB_OUTPUT
       - name: Build and sign BlueCG release packages
         id: package
         shell: pwsh
         env:
           SERVER_ADDR: ${{ secrets.SERVER_ADDR }}
+          HEIMOWAN_MAZE_CREDENTIAL: ${{ steps.maze.outputs.credential }}
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           $version = "${{ steps.version.outputs.version }}"
