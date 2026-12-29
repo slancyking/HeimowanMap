@@ -1,0 +1,126 @@
+{
+  "send": {
+    "a_hello": {
+      "mode": "public",
+      "server": "联调区",
+      "line": "联调区 I",
+      "sample": {
+        "profile": "bluecg",
+        "map": "2/0/731",
+        "mode": "flags",
+        "width": 8,
+        "height": 10,
+        "cells": "##...#..#..#...#..#.##...#U....#...##.#.????????..#.D..#????????????????????????"
+      }
+    },
+    "b_hello": {
+      "mode": "public",
+      "server": "联调区",
+      "line": "联调区 II",
+      "sample": {
+        "profile": "bluecg",
+        "map": "2/0/731",
+        "mode": "flags",
+        "width": 8,
+        "height": 10,
+        "cells": "##...#..#..#...#..#.##...#U....#...##.#.#...#..#????????????????????????????????"
+      }
+    },
+    "b_full": {
+      "seq": 1,
+      "instance": "00112233-4455-4677-8899-aabbccddeeff",
+      "sample": {
+        "profile": "bluecg",
+        "map": "2/0/731",
+        "mode": "flags",
+        "width": 8,
+        "height": 10,
+        "cells": "##...#..#..#...#..#.##...#U....#...##.#.#...#..#????????.##...#.????????????????"
+      }
+    },
+    "b_delta": {
+      "seq": 2,
+      "instance": "00112233-4455-4677-8899-aabbccddeeff",
+      "base_seq": 1,
+      "changes": [[64,"."],[65,"#"],[66,"#"],[67,"."],[69,"."],[71,"J"],[72,"."],[75,"#"]]
+    }
+  },
+  "receive": {
+    "snapshot_1": {
+      "type": "snapshot",
+      "code": null,
+      "instance": "00112233-4455-4677-8899-aabbccddeeff",
+      "generation": 1,
+      "revision": 1,
+      "skip_known": true,
+      "sample": {
+        "profile": "bluecg",
+        "map": "2/0/731",
+        "mode": "flags",
+        "width": 8,
+        "height": 10,
+        "cells": "##...#..#..#...#..#.##...#U....#...##.#.????????..#.D..#????????????????????????"
+      }
+    },
+    "snapshot_2": {
+      "type": "snapshot",
+      "code": null,
+      "instance": "00112233-4455-4677-8899-aabbccddeeff",
+      "generation": 1,
+      "revision": 2,
+      "skip_known": true,
+      "sample": {
+        "profile": "bluecg",
+        "map": "2/0/731",
+        "mode": "flags",
+        "width": 8,
+        "height": 10,
+        "cells": "##...#..#..#...#..#.##...#U....#...##.#.#...#..#..#.D..#????????????????????????"
+      }
+    },
+    "snapshot_3": {
+      "type": "snapshot",
+      "code": null,
+      "instance": "00112233-4455-4677-8899-aabbccddeeff",
+      "generation": 1,
+      "revision": 3,
+      "skip_known": true,
+      "sample": {
+        "profile": "bluecg",
+        "map": "2/0/731",
+        "mode": "flags",
+        "width": 8,
+        "height": 10,
+        "cells": "##...#..#..#...#..#.##...#U....#...##.#.#...#..#..#.D..#.##...#.????????????????"
+      }
+    },
+    "delta_4": {
+      "type": "delta",
+      "instance": "00112233-4455-4677-8899-aabbccddeeff",
+      "generation": 1,
+      "base": 3,
+      "revision": 4,
+      "changes": [[64,"."],[65,"#"],[66,"#"],[67,"."],[69,"."],[71,"J"],[72,"."],[75,"#"]]
+    },
+    "snapshot_4": {
+      "type": "snapshot",
+      "code": null,
+      "instance": "00112233-4455-4677-8899-aabbccddeeff",
+      "generation": 1,
+      "revision": 4,
+      "skip_known": true,
+      "sample": {
+        "profile": "bluecg",
+        "map": "2/0/731",
+        "mode": "flags",
+        "width": 8,
+        "height": 10,
+        "cells": "##...#..#..#...#..#.##...#U....#...##.#.#...#..#..#.D..#.##...#..##.?.?J.??#????"
+      }
+    }
+  },
+  "binary": {
+    "snapshot_3_hex": "484d5331dd007b2274797065223a22736e617073686f74222c22636f6465223a6e756c6c2c22696e7374616e6365223a2230303131323233332d343435352d343637372d383839392d616162626363646465656666222c2267656e65726174696f6e223a312c227265766973696f6e223a332c22736b69705f6b6e6f776e223a747275652c2273616d706c65223a7b2270726f66696c65223a22626c75656367222c226d6170223a22322f302f373331222c226d6f6465223a22666c616773222c227769647468223a382c22686569676874223a31302c2263656c6c73223a22227d7d5a599695655a79959566569665976965000000005544",
+    "delta_4_hex": "484d443100112233445546778899aabbccddeeff0100000000000000030000000000000004000000000000008202040006040702004a2e09"
+  }
+}
