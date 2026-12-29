@@ -170,16 +170,13 @@ fn normalize_cache_path(path: &Path) -> PathBuf {
 }
 
 pub fn map_colors(dark_mode: bool) -> MapColors {
-    if dark_mode {
-        MapColors::default()
-    } else {
-        MapColors {
-            walkable: [218, 226, 232, 255],
-            wall: [91, 110, 127, 255],
-            wall_interior: [32, 41, 54, 255],
-            unexplored: [127, 141, 153, 255],
-            teleport: [190, 88, 186, 255],
-        }
+    let theme = cg_ui::theme::Theme::for_dark_mode(dark_mode);
+    MapColors {
+        walkable: theme.walkable.to_array(),
+        wall: theme.wall.to_array(),
+        wall_interior: theme.wall_interior.to_array(),
+        unexplored: theme.unexplored.to_array(),
+        teleport: theme.teleport.to_array(),
     }
 }
 

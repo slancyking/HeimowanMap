@@ -42,6 +42,18 @@ fn public_sync_url(addr: &str) -> Option<String> {
 }
 
 impl SyncEndpoint {
+    #[cfg(test)]
+    fn signed_loopback() -> Self {
+        let addr = std::env::var("HEIMOWAN_SYNC_TEST_URL").unwrap();
+        let port = addr
+            .strip_prefix("ws://127.0.0.1:")
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        assert_ne!(port, 60001);
+        Self::SignedLoopback(port)
+    }
+
     fn url(self) -> Option<String> {
         match self {
             Self::Public => option_env!("SERVER_ADDR").and_then(public_sync_url),
@@ -236,6 +248,15 @@ impl Online {
     pub(crate) fn for_loopback(port: u16) -> Self {
         Self {
             endpoint: SyncEndpoint::Loopback(port),
+            enabled: true,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_signed_loopback() -> Self {
+        Self {
+            endpoint: SyncEndpoint::signed_loopback(),
             enabled: true,
             ..Self::default()
         }

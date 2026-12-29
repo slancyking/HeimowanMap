@@ -1,4 +1,4 @@
-use crate::theme::Theme;
+use crate::theme::{legend_swatch, Theme};
 use crate::view_model::{ConnectionStatus, ShareConfig, UiAction, ViewModel};
 use cg_core::chinese::ui_text;
 use eframe::egui::{self, RichText};
@@ -65,9 +65,7 @@ impl OnlinePanel {
                         ("共享墙体", theme.shared_wall()),
                         ("共享出口", theme.shared_stair()),
                     ] {
-                        let (r, _) =
-                            ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                        ui.painter().rect_filled(r, 2.0, color);
+                        legend_swatch(ui, 12.0, color);
                         ui.small(t(name));
                     }
                 });
@@ -104,7 +102,7 @@ impl OnlinePanel {
                 };
                 ui.small(t(scope));
                 ui.small(t(
-                    "连不上或断线时，助手使用本机地图规划路线。遇到临时网络故障会在后台自动重连。关闭共享会移除共享区域并停止重连。",
+                    "断线时使用本机地图。遇到临时网络故障会自动重连。若凭证未获授权，请更新至最新官方版。关闭共享会移除共享区域并停止重连。",
                 ));
                 ui.small(t(
                     "地图缓存 8 小时。角色名和首次共享的格数会长期保留，用于贡献排行。",

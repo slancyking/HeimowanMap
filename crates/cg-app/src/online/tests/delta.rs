@@ -529,13 +529,7 @@ async fn wrong_revision_and_resync_error_drop_shared_grid_and_reconnect_with_onl
 async fn hundred_workers_follow_then_branch_out() {
     const NUM: usize = 100;
     const ROUNDS: usize = 6;
-    let addr = std::env::var("HEIMOWAN_SYNC_TEST_URL").unwrap();
-    let port = addr
-        .strip_prefix("ws://127.0.0.1:")
-        .unwrap()
-        .parse::<u16>()
-        .unwrap();
-    assert_ne!(port, 60001);
+    let endpoint = SyncEndpoint::signed_loopback();
     let grid = |rounds: usize, branch: Option<usize>| {
         let mut cells =
             "##..#....##.#..#..#.##....U...#.#.....#.#..#..#.##.##......#..D.".to_string();
@@ -566,7 +560,7 @@ async fn hundred_workers_follow_then_branch_out() {
     let mut workers = (0..NUM)
         .map(|i| {
             Worker::start(
-                SyncEndpoint::SignedLoopback(port),
+                endpoint,
                 Channel::parse("露比 I"),
                 format!("walker{i}"),
                 grid(0, None),

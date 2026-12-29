@@ -1,6 +1,6 @@
 use crate::app::{
     center_after_cursor_zoom, fit_isometric_cells, hover_tooltip_rect, isometric_inverse,
-    isometric_raw, paint_gathering_icon, styled_list_button,
+    isometric_raw, paint_gathering_icon, paint_navigation_path, paint_teleport, styled_list_button,
 };
 use crate::icon_cache::GatheringIconCache;
 use crate::theme::Theme;
@@ -2234,6 +2234,7 @@ impl MapLibraryUi {
                     Sense::click_and_drag(),
                 );
                 let painter = ui.painter_at(canvas);
+                painter.rect_filled(canvas, 0.0, theme.wall_interior);
                 let navigation_overlay_status =
                     self.navigation_overlay_status(view.chinese_script, theme);
                 let navigation_overlay =
@@ -2353,15 +2354,12 @@ impl MapLibraryUi {
                         let midpoint = route_polyline_midpoint(&points);
                         let button_rect =
                             route_action_button_rect(&points, canvas, &navigation_overlay_rects);
-                        if route.uses_unknown || route.approximate {
-                            for shape in
-                                Shape::dashed_line(&points, Stroke::new(3.0, color), 9.0, 6.0)
-                            {
-                                painter.add(shape);
-                            }
-                        } else {
-                            painter.add(Shape::line(points.clone(), Stroke::new(3.0, color)));
-                        }
+                        paint_navigation_path(
+                            &painter,
+                            &points,
+                            theme,
+                            route.uses_unknown || route.approximate,
+                        );
                         if let (Some(midpoint), Some(rect)) = (midpoint, button_rect) {
                             let anchor = pos2(
                                 midpoint
@@ -2595,10 +2593,10 @@ impl MapLibraryUi {
                 for point in &scene.stairs {
                     let center = to_screen(point.cell.east, point.cell.south);
                     painter.circle_filled(center, 5.0, theme.selection);
-                    painter.circle_stroke(center, 6.5, Stroke::new(1.5, Color32::BLACK));
+                    painter.circle_stroke(center, 5.5, Stroke::new(1.5, theme.surface));
                 }
                 for center in &teleport_centers {
-                    painter.circle_filled(*center, 5.5, theme.teleport);
+                    paint_teleport(&painter, *center, theme);
                 }
                 for (index, point) in scene.gathering.iter().enumerate() {
                     let icon_texture = point.icon_path.as_deref().and_then(|path| {

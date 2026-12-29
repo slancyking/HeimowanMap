@@ -187,7 +187,13 @@ async fn run(
         // Only local, in-process wire fixtures can omit the challenge.
         #[cfg(test)]
         SyncEndpoint::Loopback(_) => None,
-        _ => {
+        #[cfg(test)]
+        SyncEndpoint::SignedLoopback(_) => {
+            // Match the disposable issuer in the server's tests/common. Never use a release key.
+            let value = cg_maze_auth::issue(&[1u8; 32].into(), &[2u8; 32].into());
+            Some(Credential::parse(&value).expect("test release credential"))
+        }
+        SyncEndpoint::Public => {
             let Some(key) = option_env!("HEIMOWAN_MAZE_CREDENTIAL").and_then(Credential::parse)
             else {
                 reports.send_replace(Report {

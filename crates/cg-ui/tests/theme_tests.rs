@@ -70,16 +70,66 @@ fn light_and_dark_themes_have_complete_distinct_semantic_colors() {
     }
 }
 
+fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+    let luminance = |c: egui::Color32| {
+        let [r, g, b, _] = egui::Rgba::from(c).to_array();
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
 #[test]
-fn wall_interior_blocks_are_the_darkest_map_tier_in_both_themes() {
+fn roads_stay_lighter_than_walls_in_both_themes() {
     for theme in [Theme::light(), Theme::dark()] {
-        let brightness = |color: eframe::egui::Color32| {
-            u32::from(color.r()) + u32::from(color.g()) + u32::from(color.b())
-        };
-        assert!(brightness(theme.wall_interior) < brightness(theme.wall));
-        assert!(brightness(theme.wall) < brightness(theme.walkable));
-        assert!(theme.wall_interior.r() < 32);
-        assert!(theme.wall_interior.g() < 32);
-        assert!(theme.wall_interior.b() < 40);
+        assert!(theme.wall.intensity() > theme.wall_interior.intensity());
+        assert!(contrast(theme.wall, theme.wall_interior) >= 1.3);
+        let min_contrast = if theme.dark { 2.5 } else { 1.6 };
+        // Local and shared cells may be adjacent on the same map.
+        for road in [theme.walkable, theme.shared_road()] {
+            for blocked in [theme.wall, theme.wall_interior, theme.shared_wall()] {
+                assert!(
+                    road.intensity() > blocked.intensity(),
+                    "{road:?} vs {blocked:?}"
+                );
+                assert!(
+                    contrast(road, blocked) >= min_contrast,
+                    "{road:?} vs {blocked:?}"
+                );
+            }
+            assert!(road.intensity() > theme.unexplored.intensity());
+            assert!(contrast(road, theme.unexplored) >= 1.6);
+        }
+    }
+}
+
+#[test]
+fn navigation_lines_contrast_with_roads_and_the_route_summary() {
+    for theme in [Theme::light(), Theme::dark()] {
+        for path in [theme.route, theme.route_unknown] {
+            for bg in [theme.walkable, theme.shared_road(), theme.surface] {
+                assert!(contrast(path, bg) >= 3.0, "{path:?} on {bg:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn primary_and_secondary_text_are_readable_on_panels_and_toolbars() {
+    for theme in [Theme::light(), Theme::dark()] {
+        for fg in [
+            theme.text,
+            theme.muted,
+            theme.accent,
+            theme.route_unknown,
+            theme.npc,
+            theme.teleport,
+            theme.clue,
+            theme.selection,
+        ] {
+            for bg in [theme.surface, theme.panel] {
+                assert!(contrast(fg, bg) >= 4.5, "{fg:?} on {bg:?}");
+            }
+        }
     }
 }

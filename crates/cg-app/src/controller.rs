@@ -2,7 +2,7 @@ use crate::game_text::{display_text, display_ui_text};
 use crate::local_maps::{gathering_points, migrate_legacy_data, GatheringNavError, GuideState};
 use crate::map_package::shared_map_path;
 use crate::map_source::{
-    enrich_teleports_for_map, file_stamp, merge_live_updates_into_imported,
+    enrich_teleports_for_map, file_stamp, map_colors, merge_live_updates_into_imported,
     select_static_overlay_source, FileStamp, OverlayCache, OverlayCacheKey,
 };
 use crate::maze::MazeSample;
@@ -22,7 +22,7 @@ use cg_game::windows::{bluecg_process_directory, list_game_windows_and_bluecg_pi
 use cg_guide::{AnnotationKind, CoordinatePrecision, GatheringSkill, NavigationRejection};
 use cg_map::{
     find_stairs, find_teleports, infer_collision_mode, CompositeMap, GraphicCatalog,
-    GraphicCatalogCache, MapColors, MapData, MapPixels, MarkerKind, TeleportGroup, TerrainMap,
+    GraphicCatalogCache, MapData, MapPixels, MarkerKind, TeleportGroup, TerrainMap,
 };
 use cg_route::{map_graph_id_from_key, RoutePlan, RoutePlanner, WorldMapGraph};
 use cg_settings::{read_settings_without_writing, Settings, SettingsStore, WindowBounds};
@@ -2385,6 +2385,8 @@ impl AppController {
                     "[地图] 静态底图叠加导入探索与本机已探索格：map={relative_path}"
                 );
             }
+            // Cache rules for the same surface we fingerprint. Revealing a tile
+            // that matches the static base changes only its exploration flag.
             let surface = static_map.select_surface(candidate.as_ref());
             let tile_fingerprint = tile_fingerprint(&surface);
             let flags_fingerprint = flags_fingerprint(&surface);
@@ -2445,7 +2447,7 @@ impl AppController {
                                 let loaded =
                                     Arc::new(if let Some(resources) = resource_profile(client) {
                                         self.catalog_cache
-                                            .load_for_map(&game_dir, candidate, &resources)
+                                            .load_for_map(&game_dir, &surface, &resources)
                                     } else {
                                         GraphicCatalog::new()
                                     });
@@ -2891,17 +2893,6 @@ fn flags_fingerprint(map: &MapData) -> u64 {
     hash
 }
 
-fn map_colors(dark_mode: bool) -> MapColors {
-    let theme = cg_ui::theme::Theme::for_dark_mode(dark_mode);
-    MapColors {
-        walkable: theme.walkable.to_array(),
-        wall: theme.wall.to_array(),
-        wall_interior: theme.wall_interior.to_array(),
-        unexplored: theme.unexplored.to_array(),
-        teleport: theme.teleport.to_array(),
-    }
-}
-
 fn summarize_windows(windows: &[WindowInfo]) -> String {
     if windows.is_empty() {
         return "无游戏窗口".to_owned();
@@ -2946,6 +2937,7 @@ mod tests {
     use cg_clues::MapClue;
     use cg_core::CellKind;
     use cg_game::identity::MemoryIdentity;
+    use cg_map::MapColors;
     use tempfile::TempDir;
 
     fn controller_with_map(temp: &TempDir) -> AppController {
@@ -4167,16 +4159,13 @@ mod tests {
     fn switching_theme_recolors_the_loaded_map_pixels() {
         let temp = TempDir::new().unwrap();
         let mut controller = controller_with_map(&temp);
-        let dark = cg_ui::theme::Theme::dark();
-
-        controller.apply(UiAction::SetDarkMode(true));
-
-        let scene = controller.view_model().scene.expect("visible map");
-        assert_eq!(scene.pixels.pixel(0, 0), dark.walkable.to_array());
-        assert_eq!(
-            controller.view_model().scene.expect("visible map").revision,
-            2
-        );
+        for (dark_mode, revision) in [(true, 2), (false, 3)] {
+            controller.apply(UiAction::SetDarkMode(dark_mode));
+            let scene = controller.view_model().scene.expect("visible map");
+            let theme = cg_ui::theme::Theme::for_dark_mode(dark_mode);
+            assert_eq!(scene.pixels.pixel(0, 0), theme.walkable.to_array());
+            assert_eq!(scene.revision, revision);
+        }
     }
 
     #[test]
@@ -4899,6 +4888,67 @@ mod tests {
     }
 
     #[test]
+    fn revealing_a_static_wall_keeps_its_graphic_collision_on_refresh() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.settings.cg_dir = Some(temp.path().to_owned());
+        controller.loaded = None;
+        controller.snapshot.collision_mode = Some(CollisionMode::GraphicInfo);
+        let relative = r"map\0\32197.dat";
+        let full = temp.path().join(relative);
+        let base = controller.guide.static_map(32_197).unwrap();
+
+        // The first record is the walkable fallback. Object 13024 blocks one tile.
+        let mut info = [0_u8; 80];
+        info[28..31].copy_from_slice(&[1, 1, 1]);
+        info[68..71].copy_from_slice(&[1, 1, 0]);
+        info[76..80].copy_from_slice(&13_024_i32.to_le_bytes());
+        let bin = temp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("GraphicInfo_66.bin"), info).unwrap();
+
+        let mut local = MapData {
+            width: base.width(),
+            height: base.height(),
+            ground: vec![0; base.cell_count()],
+            objects: vec![0; base.cell_count()],
+            flags: vec![0; base.cell_count()],
+        };
+        let reveal = |local: &mut MapData, east| {
+            let i = local.index(east, 9).unwrap();
+            local.ground[i] = base.ground()[i];
+            local.objects[i] = base.objects()[i];
+            local.flags[i] = 0xC000;
+            write_test_map_layers(
+                &full,
+                local.width,
+                local.height,
+                &local.ground,
+                &local.objects,
+                &local.flags,
+            );
+        };
+        reveal(&mut local, 23);
+        controller.load_map(relative);
+        let initial = controller.loaded.as_ref().unwrap();
+        assert_eq!(initial.terrain.kind_at(24, 9), CellKind::Wall);
+        let catalog = initial.catalog.clone().unwrap();
+
+        // Only exploration changes. The newly revealed tile matches the static base.
+        reveal(&mut local, 24);
+        std::fs::File::options()
+            .write(true)
+            .open(&full)
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(2))
+            .unwrap();
+        assert!(controller.refresh_loaded_map_if_changed(relative));
+        let refreshed = controller.loaded.as_ref().unwrap();
+        assert_eq!(refreshed.terrain.kind_at(24, 9), CellKind::Wall);
+        assert!(Arc::ptr_eq(&catalog, refreshed.catalog.as_ref().unwrap()));
+    }
+
+    #[test]
     fn static_overlay_refreshes_for_changed_map_timestamp_and_size_then_falls_back() {
         let temp = TempDir::new().unwrap();
         let mut controller = controller_with_map(&temp);
@@ -5060,7 +5110,7 @@ mod tests {
     fn maze_controller(
         dir: &TempDir,
         client: ClientKind,
-        endpoint: &str,
+        online: Online,
         realm: &str,
         line: u128,
         character: &str,
@@ -5080,12 +5130,7 @@ mod tests {
             memory_identity: Some(&MemoryIdentity::default()),
             map_path: Some(SYNC_MAP),
         });
-        let port = endpoint
-            .strip_prefix("ws://127.0.0.1:")
-            .unwrap()
-            .parse()
-            .unwrap();
-        c.online = Online::for_loopback(port);
+        c.online = online;
         assert!(c.online.enabled());
         c.refresh_live_map(SYNC_MAP, client, true);
         c
@@ -5127,8 +5172,8 @@ mod tests {
         flags[56..].fill(0);
         write_test_map(&dir.path().join(SYNC_MAP), 8, 10, &flags);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("ws://{}", listener.local_addr().unwrap());
-        let mut c = maze_controller(&dir, ClientKind::BlueCg, &endpoint, "狮子", 1, "甲");
+        let online = Online::for_loopback(listener.local_addr().unwrap().port());
+        let mut c = maze_controller(&dir, ClientKind::BlueCg, online, "狮子", 1, "甲");
         let local = Cell::new(5, 3);
         let down = Cell::new(6, 7);
         let revision = c.loaded.as_ref().unwrap().revision;
@@ -5238,15 +5283,20 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-        let endpoint = std::env::var("HEIMOWAN_SYNC_TEST_URL").unwrap();
-        assert!(endpoint.starts_with("ws://127.0.0.1:"));
         let line = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         for &client in cg_game::client::available_clients() {
             let start = |dir: &TempDir, realm: &str, character: &str| {
-                maze_controller(dir, client, &endpoint, realm, line, character)
+                maze_controller(
+                    dir,
+                    client,
+                    Online::for_signed_loopback(),
+                    realm,
+                    line,
+                    character,
+                )
             };
             let down = Cell::new(6, 7);
             let jump = Cell::new(1, 7);

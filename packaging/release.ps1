@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.2.30",
+    [string]$Version,
     [ValidateSet("bluecg")]
     [string]$ClientProfile = "bluecg",
     [switch]$SkipChecks
@@ -21,6 +21,13 @@ try {
     if ([string]::IsNullOrWhiteSpace($env:HEIMOWAN_MAZE_CREDENTIAL)) {
         throw "A signed HEIMOWAN_MAZE_CREDENTIAL is required to package the client."
     }
+    $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw "Cannot read workspace version." }
+    $appVersion = ($metadata.packages | Where-Object { $_.name -eq 'cg-app' }).version
+    if (-not $appVersion -or ($Version -and $Version -cne $appVersion)) {
+        throw "Package version must match cg-app ($appVersion)."
+    }
+    $Version = $appVersion
     cargo run --locked --quiet --package cg-maze-auth --bin maze-signer -- check
     if ($LASTEXITCODE -ne 0) { throw "Invalid maze credential for this version." }
     $profiles = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "client-profiles.json") -Raw | ConvertFrom-Json).profiles
