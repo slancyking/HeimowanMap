@@ -173,7 +173,13 @@ async fn run(
     mut samples: watch::Receiver<Reading>,
     reports: &watch::Sender<Report>,
 ) {
-    let url = endpoint.url();
+    let Some(url) = endpoint.url() else {
+        reports.send_replace(Report {
+            status: "此版本未配置联机服务".into(),
+            ..Default::default()
+        });
+        return;
+    };
     let mut delay = 1;
     let mut last_resync: Option<Instant> = None;
     loop {

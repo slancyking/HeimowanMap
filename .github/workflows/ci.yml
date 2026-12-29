@@ -17,8 +17,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - name: Test
+        env:
+          SERVER_ADDR: "192.0.2.1"
         run: cargo test --workspace --locked
       - name: Release build check
+        env:
+          SERVER_ADDR: ${{ github.event_name == 'push' && secrets.SERVER_ADDR || '' }}
         run: |
           cargo build --release --locked --package cg-app --no-default-features --features client-bluecg --target x86_64-pc-windows-msvc
           cargo run --locked --package embed-icon -- target/x86_64-pc-windows-msvc/release/cg-app.exe assets/app-icon.png

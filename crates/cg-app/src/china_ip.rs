@@ -129,7 +129,7 @@ mod tests {
     fn built_in_ranges_exclude_private_and_overseas_addresses() {
         assert!(!china("8.8.8.8"));
         assert!(!china("1.1.1.1"));
-        assert!(!china("64.176.45.23"));
+        assert!(!china("192.0.2.1"));
         assert!(!china("192.168.1.1"));
         assert!(!china("127.0.0.1"));
         assert!(!china("2001:4860:4860::8888"));

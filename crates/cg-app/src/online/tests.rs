@@ -4,8 +4,25 @@ use cg_map::MarkerKind;
 mod delta;
 
 #[test]
+fn public_service_only_accepts_a_bare_ipv4_address() {
+    assert_eq!(
+        public_sync_url(" 192.0.2.1\r\n").as_deref(),
+        Some("wss://192.0.2.1:60001/v1/maze/sync")
+    );
+    for invalid in [
+        "",
+        " ",
+        "192.0.2.256",
+        "192.0.2.1:80",
+        "ws://192.0.2.1/path",
+    ] {
+        assert!(public_sync_url(invalid).is_none());
+    }
+}
+
+#[test]
 fn service_is_fixed_across_legacy_settings_and_toggles() {
-    const EXPECTED: &str = "wss://64.176.45.23:60001/v1/maze/sync";
+    let expected = option_env!("SERVER_ADDR").and_then(public_sync_url);
     for url in [
         "ws://127.0.0.1:60001/v1/maze/sync",
         "wss://example.org/v1/maze/sync",
@@ -16,15 +33,15 @@ fn service_is_fixed_across_legacy_settings_and_toggles() {
         .unwrap();
         let mut online = Online::from_settings(&settings);
         assert!(online.enabled());
-        assert_eq!(online.endpoint.url(), EXPECTED);
+        assert_eq!(online.endpoint.url(), expected);
         online.configure(None);
         assert!(!online.view("").enabled);
-        assert_eq!(online.endpoint.url(), EXPECTED);
+        assert_eq!(online.endpoint.url(), expected);
         online.configure(Some(ShareConfig {
             fallback_line: "露比 I".into(),
         }));
         assert!(online.enabled());
-        assert_eq!(online.endpoint.url(), EXPECTED);
+        assert_eq!(online.endpoint.url(), expected);
         let view = online.view("狮子 II");
         assert_eq!(view.server, "狮子");
         assert_eq!(view.line, "II");

@@ -2249,8 +2249,8 @@ mod tests {
     #[test]
     fn public_ip_parser_reads_plain_and_text_responses() {
         assert_eq!(
-            parse_public_ip(b"64.176.45.23\r\n"),
-            Some("64.176.45.23".parse().unwrap())
+            parse_public_ip(b"192.0.2.1\r\n"),
+            Some("192.0.2.1".parse().unwrap())
         );
         assert_eq!(
             parse_public_ip("当前 IP：115.152.56.4  来自于：中国 江西 九江  电信".as_bytes()),

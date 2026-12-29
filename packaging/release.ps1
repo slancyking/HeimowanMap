@@ -6,6 +6,15 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ([string]::IsNullOrWhiteSpace($env:SERVER_ADDR)) {
+    throw "SERVER_ADDR is required to package the client."
+}
+$serverAddress = $null
+if (-not [System.Net.IPAddress]::TryParse($env:SERVER_ADDR.Trim(), [ref]$serverAddress) -or
+    $serverAddress.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork -or
+    $serverAddress.ToString() -ne $env:SERVER_ADDR.Trim()) {
+    throw "SERVER_ADDR must be an IPv4 address without a scheme, port or path."
+}
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {

@@ -34,12 +34,17 @@ enum SyncEndpoint {
     Loopback(u16),
 }
 
+fn public_sync_url(addr: &str) -> Option<String> {
+    let addr = addr.trim().parse::<std::net::Ipv4Addr>().ok()?;
+    Some(format!("wss://{addr}:60001/v1/maze/sync"))
+}
+
 impl SyncEndpoint {
-    fn url(self) -> String {
+    fn url(self) -> Option<String> {
         match self {
-            Self::Public => "wss://64.176.45.23:60001/v1/maze/sync".into(),
+            Self::Public => option_env!("SERVER_ADDR").and_then(public_sync_url),
             #[cfg(test)]
-            Self::Loopback(port) => format!("ws://127.0.0.1:{port}/v1/maze/sync"),
+            Self::Loopback(port) => Some(format!("ws://127.0.0.1:{port}/v1/maze/sync")),
         }
     }
 }

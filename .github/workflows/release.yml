@@ -50,6 +50,7 @@ jobs:
         id: package
         shell: pwsh
         env:
+          SERVER_ADDR: ${{ secrets.SERVER_ADDR }}
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           $version = "${{ steps.version.outputs.version }}"
