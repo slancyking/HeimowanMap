@@ -104,6 +104,13 @@ fn roads_stay_lighter_than_walls_in_both_themes() {
 }
 
 #[test]
+fn map_border_contrasts_with_the_canvas_in_both_themes() {
+    for theme in [Theme::light(), Theme::dark()] {
+        assert!(contrast(theme.map_border(), theme.wall_interior) >= 3.0);
+    }
+}
+
+#[test]
 fn navigation_lines_contrast_with_roads_and_the_route_summary() {
     for theme in [Theme::light(), Theme::dark()] {
         for path in [theme.route, theme.route_unknown] {

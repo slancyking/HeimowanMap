@@ -17,6 +17,47 @@ pub(crate) struct MazeSample {
     pub explored: Vec<bool>,
 }
 
+// Only remember stable failures for a paused session. File changes always
+// bypass this gate, as do new maps and independent reads on a live connection.
+#[derive(Clone, Copy)]
+pub(crate) enum SampleWait {
+    File,
+    Collision(Option<CollisionMode>),
+    Player(Cell, Option<CollisionMode>),
+}
+
+impl SampleWait {
+    pub fn after_failure(
+        native: &MapData,
+        player: Cell,
+        mode: Option<CollisionMode>,
+        catalog: Option<&GraphicCatalog>,
+    ) -> Self {
+        if oversized(native) {
+            Self::File
+        } else if catalog.is_none()
+            && mode.unwrap_or_else(|| infer_collision_mode(native)) == CollisionMode::GraphicInfo
+        {
+            // An imported flag map may have selected a different rendering mode.
+            Self::Collision(mode)
+        } else {
+            Self::Player(player, mode)
+        }
+    }
+
+    pub fn unchanged(self, player: Option<Cell>, mode: Option<CollisionMode>) -> bool {
+        match self {
+            Self::File => true,
+            Self::Collision(previous) => previous == mode,
+            Self::Player(previous, collision) => Some(previous) == player && collision == mode,
+        }
+    }
+}
+
+fn oversized(native: &MapData) -> bool {
+    native.width > 512 || native.height > 512
+}
+
 pub(crate) fn exit_kind(tile: u8) -> Option<MarkerKind> {
     match tile {
         b'U' => Some(MarkerKind::StairUp),
@@ -65,10 +106,7 @@ impl MazeSample {
         catalog: Option<&GraphicCatalog>,
     ) -> Option<Self> {
         let map = candidate_key(path)?;
-        let player_index = native.index(player.east, player.south)?;
-        if native.width > 512 || native.height > 512 || native.flags[player_index] >> 8 == 0 {
-            return None;
-        }
+        let player_index = Self::player_index(native, player)?;
         let mode = mode.unwrap_or_else(|| infer_collision_mode(native));
         let empty = GraphicCatalog::new();
         let graphics = match mode {
@@ -76,6 +114,50 @@ impl MazeSample {
             CollisionMode::Flags => &empty,
         };
         let terrain = TerrainMap::classify_with_mode(native, graphics, mode);
+        Self::encode(
+            client,
+            map,
+            native,
+            player_index,
+            mode,
+            &terrain,
+            &find_stairs(native),
+        )
+    }
+
+    /// Both results must come from this exact native read and collision mode.
+    /// Imported and shared surfaces must always use the separate capture path.
+    pub(crate) fn capture_classified(
+        client: ClientKind,
+        path: &str,
+        native: &MapData,
+        player: Cell,
+        mode: CollisionMode,
+        terrain: &TerrainMap,
+        stairs: &[(Cell, MarkerKind)],
+    ) -> Option<Self> {
+        let map = candidate_key(path)?;
+        let player_index = Self::player_index(native, player)?;
+        if terrain.width() != native.width || terrain.height() != native.height {
+            return None;
+        }
+        Self::encode(client, map, native, player_index, mode, terrain, stairs)
+    }
+
+    fn player_index(native: &MapData, player: Cell) -> Option<usize> {
+        let index = native.index(player.east, player.south)?;
+        (!oversized(native) && native.flags[index] >> 8 != 0).then_some(index)
+    }
+
+    fn encode(
+        client: ClientKind,
+        map: String,
+        native: &MapData,
+        player_index: usize,
+        mode: CollisionMode,
+        terrain: &TerrainMap,
+        stairs: &[(Cell, MarkerKind)],
+    ) -> Option<Self> {
         let mut cells: Vec<u8> = terrain
             .kinds()
             .iter()
@@ -85,7 +167,7 @@ impl MazeSample {
                 CellKind::Wall | CellKind::WallInterior => b'#',
             })
             .collect();
-        for (cell, kind) in find_stairs(native) {
+        for &(cell, kind) in stairs {
             let index = native.index(cell.east, cell.south)?;
             cells[index] = match kind {
                 MarkerKind::StairUp => b'U',
@@ -101,8 +183,9 @@ impl MazeSample {
         let defer_edges = client == ClientKind::BlueCg && mode == CollisionMode::GraphicInfo;
         let mut explored = Vec::with_capacity(cells.len());
         for (i, tile) in cells.iter_mut().enumerate() {
-            explored.push(native.flags[i] >> 8 != 0);
-            if defer_edges && *tile == b'.' && unseen_anchor(native, i) {
+            let known = native.flags[i] >> 8 != 0;
+            explored.push(known);
+            if !known || (defer_edges && *tile == b'.' && unseen_anchor(native, i)) {
                 *tile = b'?';
             }
         }

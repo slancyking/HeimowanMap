@@ -77,6 +77,48 @@ fn same_layout(native: &MazeSample, remote: &MazeSample) -> bool {
     same_map(native, remote) && native.cells.len() == remote.cells.len()
 }
 
+fn conflicts(local: &MazeSample, remote: &MazeSample) -> bool {
+    !same_layout(local, remote)
+        || local
+            .cells
+            .bytes()
+            .zip(remote.cells.bytes())
+            .any(|(a, b)| a != b'?' && b != b'?' && a != b)
+}
+
+// Most exploration changes a small patch. Compare unchanged blocks as slices
+// and only inspect individual cells where the evidence actually changed.
+const BLOCK: usize = 128;
+
+fn compatible_growth(previous: &MazeSample, next: &MazeSample, remote: &MazeSample) -> bool {
+    if !same_layout(next, remote)
+        || previous.explored.len() != next.explored.len()
+        || next.explored.len() != next.cells.len()
+    {
+        return false;
+    }
+    let old = previous.cells.as_bytes();
+    let new = next.cells.as_bytes();
+    let shared = remote.cells.as_bytes();
+    for start in (0..new.len()).step_by(BLOCK) {
+        let range = start..(start + BLOCK).min(new.len());
+        if old[range.clone()] == new[range.clone()]
+            && previous.explored[range.clone()] == next.explored[range.clone()]
+        {
+            continue;
+        }
+        for i in range {
+            if (previous.explored[i] && !next.explored[i])
+                || (old[i] != b'?' && old[i] != new[i])
+                || (new[i] != b'?' && shared[i] != b'?' && new[i] != shared[i])
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn valid_grid(native: &MazeSample, remote: &MazeSample) -> bool {
     same_layout(native, remote)
         && remote
@@ -93,6 +135,7 @@ fn valid_grid(native: &MazeSample, remote: &MazeSample) -> bool {
 }
 
 pub(crate) struct Layer {
+    source: LayerSource,
     pub pixels: Arc<MapPixels>,
     pub terrain: Arc<TerrainMap>,
     pub stairs: Vec<StairPoint>,
@@ -112,16 +155,25 @@ impl Layer {
             && self.mask[cell.south as usize * self.pixels.width + cell.east as usize]
     }
 
-    fn build(
-        local: &MazeSample,
-        remote: &MazeSample,
-        base: &MapPixels,
-        terrain: &TerrainMap,
-        dark: bool,
-        revision: u64,
-    ) -> Option<Self> {
-        if !valid_grid(local, remote)
-            || terrain.width() != local.width
+    fn build(source: LayerSource, revision: u64) -> Option<Self> {
+        // A later local read can race an in-flight message from the old layout.
+        if !valid_grid(&source.local, &source.remote) || conflicts(&source.local, &source.remote) {
+            return None;
+        }
+        Self::compose_verified(source, revision)
+    }
+
+    // The transport validates every grid. Once the current local evidence has
+    // also been checked, only one pass over the shared cells is needed.
+    fn compose_verified(source: LayerSource, revision: u64) -> Option<Self> {
+        let LayerSource {
+            local,
+            remote,
+            pixels: base,
+            terrain,
+            dark,
+        } = &source;
+        if terrain.width() != local.width
             || terrain.height() != local.height
             || local.width as usize != base.width
             || local.height as usize != base.height
@@ -130,17 +182,8 @@ impl Layer {
         {
             return None;
         }
-        // A later local read can race an in-flight message from the old layout.
-        if local
-            .cells
-            .bytes()
-            .zip(remote.cells.bytes())
-            .any(|(a, b)| a != b'?' && b != b'?' && a != b)
-        {
-            return None;
-        }
-        let theme = Theme::for_dark_mode(dark);
-        let mut pixels = base.clone();
+        let theme = Theme::for_dark_mode(*dark);
+        let mut pixels = base.as_ref().clone();
         let mut kinds = terrain.kinds().to_vec();
         let mut mask = vec![false; local.cells.len()];
         let mut stairs = Vec::new();
@@ -180,6 +223,7 @@ impl Layer {
         Some(Self {
             pixels: Arc::new(pixels),
             terrain: Arc::new(TerrainMap::from_kinds(local.width, local.height, kinds)),
+            source,
             stairs,
             revision,
             count,
@@ -188,31 +232,84 @@ impl Layer {
             shared_stairs: Arc::new(shared_stairs),
         })
     }
+
+    // Same validated snapshot, monotone local growth. Newly explored cells
+    // hide shared cells. A changed import or neighbouring obstacle can also
+    // alter the base outside the new exploration, so check all three inputs.
+    fn update_local(mut self, next: LayerSource, revision: u64) -> Option<Self> {
+        let old = &self.source;
+        if !Arc::ptr_eq(&old.remote, &next.remote)
+            || old.dark != next.dark
+            || old.pixels.width != next.pixels.width
+            || old.pixels.height != next.pixels.height
+            || old.terrain.width() != next.terrain.width()
+            || old.terrain.height() != next.terrain.height()
+        {
+            return Self::compose_verified(next, revision);
+        }
+        let mut kinds = self.terrain.kinds().to_vec();
+        let pixels = Arc::make_mut(&mut self.pixels);
+        let known = &next.local.explored;
+        for start in (0..known.len()).step_by(BLOCK) {
+            let end = (start + BLOCK).min(known.len());
+            if old.local.explored[start..end] == known[start..end]
+                && old.pixels.rgba[4 * start..4 * end] == next.pixels.rgba[4 * start..4 * end]
+                && old.terrain.kinds()[start..end] == next.terrain.kinds()[start..end]
+            {
+                continue;
+            }
+            for i in start..end {
+                if known[i] && !old.local.explored[i] {
+                    self.local_count += 1;
+                    if self.mask[i] {
+                        self.mask[i] = false;
+                        self.count -= 1;
+                    }
+                }
+                if !self.mask[i] {
+                    kinds[i] = next.terrain.kinds()[i];
+                    pixels.rgba[4 * i..4 * i + 4]
+                        .copy_from_slice(&next.pixels.rgba[4 * i..4 * i + 4]);
+                }
+            }
+        }
+        self.stairs
+            .retain(|s| self.mask[s.cell.south as usize * pixels.width + s.cell.east as usize]);
+        if self.stairs.len() != self.shared_stairs.len() {
+            self.shared_stairs = Arc::new(self.stairs.iter().map(|s| s.cell).collect());
+        }
+        self.terrain = Arc::new(TerrainMap::from_kinds(
+            next.local.width,
+            next.local.height,
+            kinds,
+        ));
+        self.source = next;
+        self.revision = revision;
+        Some(self)
+    }
+}
+
+#[derive(Clone)]
+struct LayerSource {
+    local: Arc<MazeSample>,
+    remote: Arc<MazeSample>,
+    pixels: Arc<MapPixels>,
+    terrain: Arc<TerrainMap>,
+    dark: bool,
 }
 
 // One reply per request. Replacing the receiver discards any late result for a
 // previous local sample, theme, or connection without waiting for the worker.
 #[derive(Clone)]
 struct Composition {
-    local: Arc<MazeSample>,
-    remote: Arc<MazeSample>,
-    pixels: Arc<MapPixels>,
-    terrain: Arc<TerrainMap>,
-    dark: bool,
+    source: LayerSource,
     revision: u64,
     reply: mpsc::SyncSender<Option<Layer>>,
 }
 
 impl Composition {
     fn run(self) {
-        let layer = Layer::build(
-            &self.local,
-            &self.remote,
-            &self.pixels,
-            &self.terrain,
-            self.dark,
-            self.revision,
-        );
+        let layer = Layer::build(self.source, self.revision);
         let _ = self.reply.try_send(layer);
     }
 }
@@ -231,7 +328,6 @@ pub(crate) struct Online {
     last_layer_log: Option<Instant>,
     pending: Option<mpsc::Receiver<Option<Layer>>>,
     pub layer: Option<Layer>,
-    pub seen: bool,
 }
 
 impl Online {
@@ -302,6 +398,18 @@ impl Online {
         self.pending.is_some()
     }
 
+    pub fn locally_explored(&self, cell: Cell) -> bool {
+        let Some(worker) = &self.worker else {
+            return false;
+        };
+        let local = worker.current();
+        if !(0..local.width).contains(&cell.east) || !(0..local.height).contains(&cell.south) {
+            return false;
+        }
+        let index = cell.south as usize * local.width as usize + cell.east as usize;
+        local.explored.get(index) == Some(&true)
+    }
+
     pub fn pause(&mut self, status: &'static str) {
         if self.report.status != status || self.worker.is_some() {
             sync_log!("pause cid={} reason={status:?}", self.report.cid);
@@ -344,7 +452,6 @@ impl Online {
     }
 
     pub fn prepare(&mut self, path: &str, profile: ClientKind, detected: &str) -> bool {
-        self.seen = true;
         if !self.enabled() {
             return false;
         }
@@ -391,7 +498,22 @@ impl Online {
             let compatible = w.channel == channel && same_layout(&current, &sample);
             if compatible {
                 if force || *current != sample {
-                    w.submit(Arc::new(sample), force);
+                    self.pending = None;
+                    let invalidated = self.report.grid.as_ref().is_some_and(|remote| {
+                        let already_checked = self
+                            .layer
+                            .as_ref()
+                            .is_some_and(|layer| Arc::ptr_eq(&layer.source.remote, remote));
+                        !compatible_growth(&current, &sample, remote)
+                            || (!already_checked && conflicts(&sample, remote))
+                    });
+                    if invalidated {
+                        // Don't recompose a compatible-looking subset against a
+                        // stale floor. A full recheck also survives coalesced reads.
+                        self.layer = None;
+                        self.report.grid = None;
+                    }
+                    w.submit(Arc::new(sample), force || invalidated);
                     self.base = None;
                 }
                 return;
@@ -444,11 +566,19 @@ impl Online {
             report.has_changed().then(|| report.clone())
         };
         let changed = latest.is_some();
+        let mut displayed_grid = None;
         if let Some(report) = latest {
+            if self.pending.is_none() && self.layer.is_some() {
+                displayed_grid = self.report.grid.take();
+            }
             // A queued layer belongs to the previous snapshot and connection.
             self.pending = None;
             // Watch can coalesce the empty report with a fast reconnect or reset.
-            if !Arc::ptr_eq(&report.stream, &self.report.stream) {
+            if !Arc::ptr_eq(&report.stream, &self.report.stream)
+                || report.instance != self.report.instance
+                || report.generation != self.report.generation
+                || report.cid != self.report.cid
+            {
                 self.layer = None;
                 self.last_layer_log = None;
             }
@@ -465,7 +595,10 @@ impl Online {
             return;
         }
         let new_base = self.base != Some(revision);
-        if new_base || self.report.grid.is_none() {
+        // Only sample() can invalidate the base while keeping a compatible
+        // layer. Theme changes and unrelated base replacements still clear it.
+        let local_update = self.base.is_none() && self.layer.is_some();
+        if (new_base && !local_update) || self.report.grid.is_none() {
             self.pending = None;
             self.layer = None;
         } else if let Some(rx) = &self.pending {
@@ -508,15 +641,51 @@ impl Online {
         let Some(remote) = &self.report.grid else {
             return;
         };
+        let local = worker.current();
+        if changed && self.layer.is_some() {
+            // A same-instance terrain correction can contradict a local read.
+            if conflicts(&local, remote) {
+                self.layer = None;
+                return;
+            }
+            // An echo of our own discoveries only updates the network baseline.
+            // Don't invalidate the route again if every visible shared tile agrees.
+            if !new_base
+                && displayed_grid.is_some_and(|old| {
+                    old.cells
+                        .bytes()
+                        .zip(remote.cells.bytes())
+                        .zip(&local.explored)
+                        .all(|((a, b), &known)| known || a == b)
+                })
+            {
+                if let Some(layer) = &mut self.layer {
+                    layer.source.remote = Arc::clone(remote);
+                }
+                return;
+            }
+        }
         *scene_revision += 1;
-        let (reply, pending) = mpsc::sync_channel(1);
-        self.pending = Some(pending);
-        worker.jobs.send_replace(Some(Composition {
-            local: worker.current(),
+        let source = LayerSource {
+            local,
             remote: Arc::clone(remote),
             pixels: Arc::clone(pixels),
             terrain: Arc::clone(terrain),
             dark,
+        };
+        if local_update {
+            // Publish the new local pixels, routing and shared markers together
+            // on this frame. Do not enqueue a second revision for the same read.
+            self.layer = self
+                .layer
+                .take()
+                .and_then(|layer| layer.update_local(source, *scene_revision));
+            return;
+        }
+        let (reply, pending) = mpsc::sync_channel(1);
+        self.pending = Some(pending);
+        worker.jobs.send_replace(Some(Composition {
+            source,
             revision: *scene_revision,
             reply,
         }));

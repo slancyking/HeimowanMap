@@ -3,8 +3,8 @@ use crate::map_package::{
     write_imported_package_files, ExportSummary, PackageMap,
 };
 use crate::map_source::{
-    build_static_map_base, file_stamp, load_map_base, load_map_base_from_path, map_colors,
-    FileStamp, LoadedMapBase,
+    build_map_base, build_static_map_base, file_stamp, load_map_base, map_colors,
+    merge_live_updates_into_imported, FileStamp, LoadedMapBase,
 };
 use cg_core::chinese::{game_text, ui_text, ChineseScript};
 use cg_core::{Cell, ClientKind};
@@ -27,6 +27,7 @@ use cg_ui::view_model::{
     GatheringView, LibraryMapView, LibrarySearchTarget, MapExitView, MapRouteView, MapScene,
     OfflineMapView, StairPoint,
 };
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -128,6 +129,8 @@ pub(crate) struct GuideState {
     static_maps: Option<StaticMapCache>,
     library_message: Option<String>,
     library_cache: RefCell<Option<LibraryResultsCache>>,
+    #[cfg(test)]
+    library_catalog_lookups: std::cell::Cell<usize>,
     catalog_revision: u64,
     gathering_open: bool,
     gathering_skill: GatheringSkill,
@@ -187,6 +190,8 @@ impl GuideState {
                 .map(|archive| StaticMapCache::new(archive, 4)),
             library_message: None,
             library_cache: RefCell::new(None),
+            #[cfg(test)]
+            library_catalog_lookups: std::cell::Cell::new(0),
             catalog_revision: 1,
             gathering_open: false,
             gathering_skill: default_gathering_skill,
@@ -234,9 +239,13 @@ impl GuideState {
         )
     }
 
-    fn catalog_for_library(&self, game_dir: Option<&Path>) -> MapCatalog {
-        let mut catalog = self.catalog.clone();
+    fn catalog_for_library(&self, game_dir: Option<&Path>) -> Cow<'_, MapCatalog> {
+        #[cfg(test)]
+        self.library_catalog_lookups
+            .set(self.library_catalog_lookups.get() + 1);
+        let mut catalog = Cow::Borrowed(&self.catalog);
         if self.library_profile == ClientKind::MainlandClassic3000 {
+            let catalog = catalog.to_mut();
             let assets = game_dir.map(scan_map_assets).unwrap_or_default();
             let installed: std::collections::HashSet<String> = assets
                 .iter()
@@ -432,9 +441,7 @@ impl GuideState {
             Ok((maps, imported_at)) => {
                 match record_imported_maps(&maps, &mut self.learned_store, imported_at) {
                     Ok(()) => {
-                        let base = MapCatalog::bundled_for_profile(self.library_profile.id())
-                            .expect("bundled map catalog is valid");
-                        self.catalog = base.with_learned(&self.learned_store);
+                        self.catalog = self.base_catalog().with_learned(&self.learned_store);
                         self.catalog_revision += 1;
                         self.package_status = Some(format!(
                             "已导入 {} 张地图，可在地图库中查找，并会作为主地图底图点亮地图",
@@ -481,6 +488,14 @@ impl GuideState {
         });
     }
 
+    // Search includes marker and scheme names even when their layers are hidden.
+    fn save_annotation_changes(&mut self, updated: AnnotationStore) -> std::io::Result<()> {
+        updated.save()?;
+        self.annotations = updated;
+        *self.library_cache.get_mut() = None;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn add_annotation(
         &mut self,
@@ -502,7 +517,6 @@ impl GuideState {
         if self.annotations.scheme(scheme_id).is_none() {
             return Err("标记方案不存在，请重新选择".to_owned());
         }
-        let previous = self.annotations.clone();
         let mut suffix = self.annotations.all().len() + 1;
         let id = loop {
             let candidate = format!("annotation:{now}:{suffix}");
@@ -511,8 +525,8 @@ impl GuideState {
             }
             suffix += 1;
         };
-        let result = self
-            .annotations
+        let mut updated = self.annotations.clone();
+        updated
             .add(
                 scheme_id,
                 MapAnnotation {
@@ -527,16 +541,9 @@ impl GuideState {
                     updated_at: now,
                 },
             )
-            .map_err(|error| error.to_owned());
-        if let Err(error) = result {
-            self.annotations = previous;
-            return Err(error);
-        }
-        if let Err(error) = self.annotations.save() {
-            self.annotations = previous;
-            return Err(format!("无法保存标注：{error}"));
-        }
-        Ok(())
+            .map_err(str::to_owned)?;
+        self.save_annotation_changes(updated)
+            .map_err(|error| format!("无法保存标注：{error}"))
     }
 
     pub fn update_annotation(
@@ -551,21 +558,15 @@ impl GuideState {
         updated
             .update(id, kind, name.to_owned(), note.to_owned(), now)
             .map_err(|error| error.to_owned())?;
-        updated
-            .save()
-            .map_err(|error| format!("无法保存标注：{error}"))?;
-        self.annotations = updated;
-        Ok(())
+        self.save_annotation_changes(updated)
+            .map_err(|error| format!("无法保存标注：{error}"))
     }
 
     pub fn delete_annotation(&mut self, id: &str) -> Result<(), String> {
         let mut updated = self.annotations.clone();
         updated.delete(id).map_err(|error| error.to_owned())?;
-        updated
-            .save()
-            .map_err(|error| format!("无法保存标注：{error}"))?;
-        self.annotations = updated;
-        Ok(())
+        self.save_annotation_changes(updated)
+            .map_err(|error| format!("无法保存标注：{error}"))
     }
 
     pub fn select_annotation_scheme(&mut self, id: &str) -> Result<(), String> {
@@ -593,10 +594,8 @@ impl GuideState {
         let id = updated
             .create_scheme(name, AnnotationSchemeOrigin::Local, now)
             .map_err(str::to_owned)?;
-        updated
-            .save()
+        self.save_annotation_changes(updated)
             .map_err(|error| format!("无法保存标记方案：{error}"))?;
-        self.annotations = updated;
         self.selected_annotation_scheme = id.clone();
         Ok(id)
     }
@@ -604,20 +603,15 @@ impl GuideState {
     pub fn rename_annotation_scheme(&mut self, id: &str, name: &str) -> Result<(), String> {
         let mut updated = self.annotations.clone();
         updated.rename_scheme(id, name).map_err(str::to_owned)?;
-        updated
-            .save()
-            .map_err(|error| format!("无法保存标记方案：{error}"))?;
-        self.annotations = updated;
-        Ok(())
+        self.save_annotation_changes(updated)
+            .map_err(|error| format!("无法保存标记方案：{error}"))
     }
 
     pub fn delete_annotation_scheme(&mut self, id: &str) -> Result<(), String> {
         let mut updated = self.annotations.clone();
         updated.delete_scheme(id).map_err(str::to_owned)?;
-        updated
-            .save()
+        self.save_annotation_changes(updated)
             .map_err(|error| format!("无法保存标记方案：{error}"))?;
-        self.annotations = updated;
         if self.selected_annotation_scheme == id {
             self.selected_annotation_scheme = PERSONAL_SCHEME_ID.to_owned();
         }
@@ -775,9 +769,11 @@ impl GuideState {
         let mut updated = self.annotations.clone();
         let id = if let Some(id) = route_id {
             let mut route = updated
-                .get_route(id)
+                .routes_for_map(scheme_id, map_key)
+                .into_iter()
+                .find(|route| route.id == id)
                 .cloned()
-                .ok_or_else(|| "路线不存在".to_owned())?;
+                .ok_or_else(|| "路线不存在或不属于指定的地图和标记方案".to_owned())?;
             route.name = name.trim().to_owned();
             route.note = note.trim().to_owned();
             route.waypoints = waypoints;
@@ -1204,10 +1200,8 @@ impl GuideState {
                 route_count += 1;
             }
         }
-        updated
-            .save()
+        self.save_annotation_changes(updated)
             .map_err(|error| format!("无法保存导入的方案：{error}"))?;
-        self.annotations = updated;
         self.selected_annotation_scheme = scheme_id;
         Ok((name, resolved.len(), marker_count, route_count, skipped))
     }
@@ -1267,7 +1261,6 @@ impl GuideState {
         game_dir: Option<&Path>,
         script: ChineseScript,
     ) -> Arc<Vec<LibraryMapView>> {
-        let catalog = self.catalog_for_library(game_dir);
         let asset_stamp = library_asset_stamp(game_dir);
         let key = LibraryCacheKey {
             query: self.library_query.clone(),
@@ -1282,6 +1275,7 @@ impl GuideState {
                 return Arc::clone(&cached.results);
             }
         }
+        let catalog = self.catalog_for_library(game_dir);
         let gathering_counts = self.library.counts_by_map(self.library_gathering_filter);
         let mut entries: Vec<&MapEntry> = catalog.search(&self.library_query);
         let mut annotation_matches: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -1487,11 +1481,14 @@ impl GuideState {
         } else {
             None
         };
-        let base = if let Some(static_map) = static_map {
-            let local_map = local_path
+        let load_local = || {
+            local_path
                 .as_deref()
-                .filter(|path| path.is_file())
-                .and_then(|path| MapData::load(path).ok());
+                .filter(|path| profile == ClientKind::BlueCg && path.is_file())
+                .and_then(|path| MapData::load(path).ok())
+        };
+        let base = if let Some(static_map) = static_map {
+            let local_map = load_local();
             let imported_map = shared
                 .is_file()
                 .then(|| MapData::load(&shared).ok())
@@ -1509,15 +1506,24 @@ impl GuideState {
             )
         } else if shared.is_file() {
             let resource_dir = game_dir.unwrap_or(&self.data_dir);
-            let mut base = load_map_base_from_path(
-                &shared,
+            // As in the live view, a size mismatch makes the imported map unusable.
+            // The library can still open an import without a readable local map.
+            let map = match (load_local(), MapData::load(&shared)) {
+                (Some(local), Ok(imported)) => {
+                    merge_live_updates_into_imported(&local, &imported).unwrap_or(local)
+                }
+                (Some(local), Err(_)) => local,
+                (None, Ok(imported)) => imported,
+                (None, Err(error)) => return Err(format!("无法读取固定地图：{error}")),
+            };
+            let mut base = build_map_base(
                 resource_dir,
+                &map,
                 resources.as_ref(),
                 dark_mode,
                 &mut self.offline_cache,
                 None,
-            )
-            .map_err(|error| format!("无法读取固定地图：{error}"))?;
+            );
             if profile == ClientKind::BlueCg {
                 if let Some(map_id) = map_graph_id_from_key(&relative_path) {
                     WorldMapGraph::bundled().name_teleports(map_id, &mut base.teleports);
@@ -3070,9 +3076,14 @@ mod tests {
         assert!(sender.package_status().unwrap().contains("已导出 1 张"));
 
         let mut receiver = GuideState::load(temp.path().join("receiver"));
+        receiver.set_library_query("常驻深层迷宫".into());
+        assert!(receiver
+            .library_results(None, ChineseScript::Simplified)
+            .is_empty());
         receiver.import_package(&package, 300);
         wait_for_package_import(&mut receiver);
         assert!(receiver.package_status().unwrap().contains("已导入 1 张"));
+        assert!(receiver.catalog.entry("bluecg:map/0/31954.dat").is_some());
         let imported_id = receiver
             .map_id_for_path(r"map\1\3\44001.dat")
             .unwrap()
@@ -3091,6 +3102,94 @@ mod tests {
             .offline_view(true, None, ChineseScript::Traditional)
             .unwrap();
         assert_eq!(view.scene.pixels.width, 137);
+    }
+
+    #[test]
+    fn imported_maze_reopens_with_local_terrain_stairs_and_routing() {
+        use cg_core::CellKind::{Unexplored, Walkable, Wall};
+        use cg_map::MarkerKind::{StairDown, StairUp};
+        use cg_route::RoutePlanner;
+
+        fn write_row(path: &Path, row: &[[u16; 3]]) {
+            write_map(path, row.len() as i32, 1);
+            let mut bytes = fs::read(path).unwrap();
+            for (x, cell) in row.iter().enumerate() {
+                for (layer, value) in cell.iter().enumerate() {
+                    let offset = 20 + (layer * row.len() + x) * 2;
+                    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+                }
+            }
+            fs::write(path, bytes).unwrap();
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut guide = GuideState::load(temp.path().join("data"));
+        let key = r"map\1\3\44001.dat";
+        guide.learned_store.observe_imported(key, "迷宫", 1, None);
+        guide.learned_store.mark_imported(key);
+        guide.catalog = guide.catalog.with_learned(&guide.learned_store);
+        let id = guide.map_id_for_path(key).unwrap().to_owned();
+        let local = temp.path().join(key);
+        let shared = shared_map_path(guide.data_dir(), key);
+        let floor = [1, 0, 0xc000];
+        let wall = [1, 0, 0xc100];
+        let unknown = [0; 3];
+        let from = Cell::new(0, 0);
+        let to = Cell::new(2, 0);
+        let route =
+            |base: &LoadedMapBase| RoutePlanner::find_path(&base.terrain, from, to).unwrap();
+        let open = |guide: &mut GuideState, dir: Option<&Path>| {
+            guide.open_library_map(&id, dir, false).unwrap();
+            guide.offline.as_ref().unwrap().base.clone()
+        };
+
+        write_row(&shared, &[[1, 12000, 0xc003], floor, floor]);
+        let imported = open(&mut guide, None);
+        assert_eq!(imported.terrain.kinds(), &[Walkable; 3]);
+        assert_eq!(imported.stairs, [(from, StairUp)]);
+        assert!(!route(&imported).approximate);
+
+        let dir = Some(temp.path());
+        write_row(&local, &[unknown, wall, unknown]);
+        let blocked = open(&mut guide, dir);
+        assert_eq!(blocked.terrain.kinds(), &[Walkable, Wall, Walkable]);
+        assert_eq!(blocked.stairs, imported.stairs);
+        assert!(route(&blocked).approximate);
+        assert!(Arc::ptr_eq(
+            &blocked.terrain,
+            &open(&mut guide, dir).terrain
+        ));
+
+        // Advance the stamp explicitly even on filesystems with coarse timestamps.
+        let modified = fs::metadata(&local).unwrap().modified().unwrap();
+        write_row(&local, &[floor, floor, [1, 12002, 0xc003]]);
+        fs::File::options()
+            .write(true)
+            .open(&local)
+            .unwrap()
+            .set_modified(modified + Duration::from_secs(5))
+            .unwrap();
+        let revealed = open(&mut guide, dir);
+        assert_eq!(revealed.terrain.kinds(), &[Walkable; 3]);
+        assert_eq!(revealed.stairs, [(to, StairDown)]);
+        assert_eq!(route(&revealed), route(&imported));
+
+        write_row(&local, &[unknown, wall]);
+        let mismatched = open(&mut guide, dir);
+        assert_eq!(mismatched.terrain.kinds(), &[Unexplored, Wall]);
+        assert!(mismatched.stairs.is_empty());
+        fs::write(&local, b"updating").unwrap();
+        let fallback = open(&mut guide, dir);
+        assert_eq!(fallback.terrain, imported.terrain);
+        assert_eq!(fallback.stairs, imported.stairs);
+        write_row(&shared, &[wall, floor]);
+        assert_eq!(open(&mut guide, dir).terrain.kinds(), &[Wall, Walkable]);
+        write_row(&local, &[floor, unknown]);
+        fs::write(&shared, b"invalid").unwrap();
+        assert_eq!(
+            open(&mut guide, dir).terrain.kinds(),
+            &[Walkable, Unexplored]
+        );
     }
 
     #[test]
@@ -3126,9 +3225,14 @@ mod tests {
     }
 
     #[test]
-    fn library_search_finds_maps_by_player_annotation_name() {
+    fn library_search_tracks_annotation_edits_without_changing_the_query() {
         let temp = tempfile::tempdir().unwrap();
         let mut guide = GuideState::load(temp.path().join("guide"));
+        guide.set_library_query("神秘商人".into());
+        let search = |guide: &GuideState| {
+            guide.library_results(Some(temp.path()), ChineseScript::Traditional)
+        };
+        let before = search(&guide);
         guide
             .add_annotation(
                 "personal",
@@ -3140,8 +3244,8 @@ mod tests {
                 100,
             )
             .unwrap();
-        guide.set_library_query("神秘商人".into());
-        let results = guide.library_results(Some(temp.path()), ChineseScript::Traditional);
+        let results = search(&guide);
+        assert!(!Arc::ptr_eq(&before, &results));
         let forest = results
             .iter()
             .find(|entry| entry.id == "bluecg:map/0/59500.dat")
@@ -3150,23 +3254,77 @@ mod tests {
             .annotation_matches
             .iter()
             .any(|name| name == "雨夜神秘商人"));
-        assert!(matches!(
-            forest.search_target.as_ref(),
-            Some(LibrarySearchTarget::Annotation(id)) if id.starts_with("annotation:100:")
-        ));
+        let Some(LibrarySearchTarget::Annotation(id)) = &forest.search_target else {
+            panic!("search did not return the new annotation");
+        };
+        assert!(id.starts_with("annotation:100:"));
+        assert!(guide
+            .update_annotation(id, AnnotationKind::Npc, "", "", 101)
+            .is_err());
+        assert!(Arc::ptr_eq(&results, &search(&guide)));
+        guide
+            .update_annotation(id, AnnotationKind::Npc, "白天神秘商人", "", 102)
+            .unwrap();
+        let edited = search(&guide);
+        let renamed = edited.iter().find(|entry| entry.id == forest.id).unwrap();
+        assert_eq!(renamed.annotation_matches, ["白天神秘商人"]);
+        guide.delete_annotation(id).unwrap();
+        assert!(search(&guide).iter().all(|entry| entry.id != forest.id));
+    }
+
+    #[test]
+    fn library_search_tracks_scheme_rename_deletion_and_import() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut guide = GuideState::load(temp.path().join("guide"));
+        let name = "临时渡船方案";
+        guide.set_library_query(name.into());
+        let search = |guide: &GuideState| guide.library_results(None, ChineseScript::Simplified);
+        assert!(search(&guide).is_empty());
+        let scheme = guide.create_annotation_scheme(name, 1).unwrap();
+        assert!(guide.library_cache.borrow().is_none());
+        guide
+            .add_annotation(
+                &scheme,
+                r"map\0\59500.dat",
+                AnnotationKind::Npc,
+                Cell::new(1, 1),
+                "船夫",
+                "",
+                2,
+            )
+            .unwrap();
+        assert_eq!(search(&guide)[0].annotation_matches, ["方案：临时渡船方案"]);
+        let text = guide.marker_export_plaintext(&scheme).unwrap().all_text;
+        guide.rename_annotation_scheme(&scheme, "旧方案").unwrap();
+        let empty = search(&guide);
+        assert!(empty.is_empty());
+        guide.import_marker_scheme_text("invalid", 3);
+        assert!(Arc::ptr_eq(&empty, &search(&guide)));
+        guide.import_marker_scheme_text(&text, 4);
+        let imported = guide.selected_annotation_scheme().to_owned();
+        assert_ne!(scheme, imported);
+        assert_eq!(search(&guide)[0].id, "bluecg:map/0/59500.dat");
+        guide.delete_annotation_scheme(&imported).unwrap();
+        assert!(search(&guide).is_empty());
     }
 
     #[test]
     fn map_library_results_reuse_cached_arc_until_search_changes() {
         let temp = tempfile::tempdir().unwrap();
         let mut guide = GuideState::load(temp.path().join("guide"));
+        assert!(matches!(guide.catalog_for_library(None), Cow::Borrowed(_)));
         let first = guide.library_results(None, ChineseScript::Simplified);
-        let second = guide.library_results(None, ChineseScript::Simplified);
-        assert!(Arc::ptr_eq(&first, &second));
+        let lookups = guide.library_catalog_lookups.get();
+        for _ in 0..300 {
+            let hit = guide.library_results(None, ChineseScript::Simplified);
+            assert!(Arc::ptr_eq(&first, &hit));
+        }
+        assert_eq!(guide.library_catalog_lookups.get(), lookups);
         assert!(first.len() > 10);
 
         guide.set_library_query("森林".into());
         let filtered = guide.library_results(None, ChineseScript::Simplified);
+        assert_eq!(guide.library_catalog_lookups.get(), lookups + 1);
         assert!(!Arc::ptr_eq(&first, &filtered));
         assert!(!filtered.is_empty());
     }
@@ -3185,6 +3343,52 @@ mod tests {
             .eq_ignore_ascii_case(r"map\1\3\40000.dat")));
         let reloaded = GuideState::load(temp.path().join("guide"));
         assert!(reloaded.map_id_for_path(r"map\0\32000.dat").is_some());
+    }
+
+    #[test]
+    fn route_edits_require_the_original_map_and_scheme() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut guide = GuideState::load(temp.path().join("guide"));
+        let scheme = guide.create_annotation_scheme("进城", 1).unwrap();
+        let key = r"map\0\59500.dat";
+        let save =
+            |guide: &mut GuideState, id: Option<&str>, owner: &str, map: &str, name: &str| {
+                guide.save_annotation_route(
+                    id,
+                    owner,
+                    map,
+                    name,
+                    "",
+                    vec![Cell::new(1, 1), Cell::new(2, 2)],
+                    RouteDirection::Forward,
+                    RouteStyle::Recommended,
+                    2,
+                )
+            };
+        let id = save(&mut guide, None, &scheme, key, "原路线").unwrap();
+        let file = guide.data_dir().join("map_annotations.json");
+        let saved = fs::read(&file).unwrap();
+        for (owner, map) in [
+            (scheme.as_str(), r"map\0\1000.dat"),
+            (PERSONAL_SCHEME_ID, key),
+        ] {
+            let revision = guide.route_save_revision();
+            assert!(save(&mut guide, Some(&id), owner, map, "不应覆盖").is_err());
+            assert_eq!(guide.route_save_revision(), revision);
+            assert_eq!(guide.annotations.get_route(&id).unwrap().name, "原路线");
+            assert_eq!(fs::read(&file).unwrap(), saved);
+        }
+        let edited = save(
+            &mut guide,
+            Some(&id),
+            &scheme,
+            "./MAP/0/59500.DAT",
+            "新路线",
+        )
+        .unwrap();
+        assert_eq!(edited, id);
+        assert_eq!(guide.last_saved_route_id(), Some(id.as_str()));
+        assert_eq!(guide.annotations.get_route(&id).unwrap().name, "新路线");
     }
 
     #[test]

@@ -41,6 +41,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const ONLINE_TITLE_GRACE: Duration = Duration::from_millis(1500);
 const FULL_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const PLAYER_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const ZOOM_SAVE_DELAY: Duration = Duration::from_millis(400);
+
+#[derive(Debug, PartialEq, Eq)]
+enum PollOutcome {
+    Fresh,
+    Transient,
+    Unavailable,
+}
 
 fn clear_invalid_game_directories(settings: &mut Settings) -> bool {
     // Don't probe or remove saved paths for paused editions.
@@ -99,6 +107,9 @@ pub struct AppController {
     catalog_cache: GraphicCatalogCache,
     loaded: Option<LoadedMap>,
     maze_sample: Option<MazeSample>,
+    maze_wait: Option<crate::maze::SampleWait>,
+    #[cfg(test)]
+    map_file_reads: usize,
     online: Online,
     overlay_cache: OverlayCache,
     snapshot: GameSnapshot,
@@ -106,8 +117,10 @@ pub struct AppController {
     selected_npc: Option<FoundNpc>,
     route: Option<Arc<RoutePlan>>,
     route_key: Option<(Cell, Cell, u64)>,
+    target_from_sharing: bool,
     selected_cell: Option<Cell>,
     current_zoom: f32,
+    zoom_save_due: Option<Instant>,
     automatic_clue_disabled_maps: HashSet<String>,
     automatic_target: bool,
     arrival_map_path: Option<String>,
@@ -261,6 +274,9 @@ impl AppController {
             catalog_cache: GraphicCatalogCache::default(),
             loaded: None,
             maze_sample: None,
+            maze_wait: None,
+            #[cfg(test)]
+            map_file_reads: 0,
             online,
             overlay_cache: OverlayCache::default(),
             snapshot: GameSnapshot::default(),
@@ -268,8 +284,10 @@ impl AppController {
             selected_npc: None,
             route: None,
             route_key: None,
+            target_from_sharing: false,
             selected_cell: None,
             current_zoom: 1.0,
+            zoom_save_due: None,
             automatic_clue_disabled_maps: HashSet::new(),
             automatic_target: false,
             arrival_map_path: None,
@@ -313,6 +331,7 @@ impl AppController {
         self.guide.poll_package_import();
         self.poll_wiki_tasks();
         let now = Instant::now();
+        self.save_zoom_if_due(now);
         if !self.tracker.is_running() {
             let refresh_due = self
                 .last_window_refresh
@@ -327,11 +346,7 @@ impl AppController {
         if full_due {
             self.last_poll = Some(now);
             self.last_player_poll = Some(now);
-            self.online.seen = false;
             self.poll();
-            if self.online.enabled() && !self.online.seen {
-                self.online.pause("等待读取当前地图");
-            }
         } else if interval_due(self.last_player_poll, now, PLAYER_POLL_INTERVAL) {
             self.last_player_poll = Some(now);
             self.poll_player();
@@ -348,9 +363,9 @@ impl AppController {
                 self.settings.dark_mode,
                 &mut self.scene_revision,
             );
-            // An asynchronous snapshot can change the route with no player movement.
-            self.rebuild_route();
         }
+        // Resolve movement and any local or asynchronous layer change together.
+        self.rebuild_route();
     }
 
     pub fn repaint_delay(&self) -> Duration {
@@ -389,16 +404,16 @@ impl AppController {
     pub fn apply(&mut self, action: UiAction) {
         match action {
             UiAction::SetSharing(config) => {
-                // Remove a destination known only from the shared layer before dropping it.
-                let shared_target = self.tracker.target().is_some_and(|cell| {
-                    self.online
-                        .layer
-                        .as_ref()
-                        .is_some_and(|layer| layer.shared(cell))
-                });
-                if shared_target {
+                // A disconnect can remove the layer before the user switches sharing off.
+                if self.target_from_sharing
+                    && self
+                        .tracker
+                        .target()
+                        .is_some_and(|cell| !self.online.locally_explored(cell))
+                {
                     self.apply(UiAction::CancelNavigation);
                 }
+                self.target_from_sharing = false;
                 self.maze_sample = None;
                 self.online.configure(config);
                 self.settings.sync_enabled = self.online.enabled();
@@ -440,6 +455,8 @@ impl AppController {
                 }
             }
             UiAction::Start(process_id) => {
+                self.flush_pending_zoom();
+                self.title_drop_started = None;
                 log::info!(
                     target: "heimowan_map::runtime",
                     "[操作] 点击开始检测：pid={process_id}，标题={:?}",
@@ -449,6 +466,7 @@ impl AppController {
                 self.npc_finder.reset_session();
                 self.selected_npc = None;
                 self.tracker.start(process_id);
+                self.target_from_sharing = false;
                 if self.online.enabled() {
                     self.online.pause("等待进入迷宫");
                 }
@@ -473,14 +491,18 @@ impl AppController {
                 self.clue_reader.reset();
                 self.clue_initialized = false;
                 self.poll();
+                self.refresh_shared_layer();
             }
             UiAction::Stop => {
+                self.flush_pending_zoom();
+                self.title_drop_started = None;
                 log::info!(
                     target: "heimowan_map::runtime",
                     "[操作] 点击停止检测：原 pid={:?}",
                     self.selected_process_id
                 );
                 self.tracker.stop();
+                self.target_from_sharing = false;
                 // Stop the session, including the transient fallback line, without opting out.
                 self.online = Online::from_settings(&self.settings);
                 self.npc_finder.reset_session();
@@ -612,14 +634,7 @@ impl AppController {
                 self.settings.top_most = top_most;
                 self.save_settings();
             }
-            UiAction::SetZoom(zoom) => {
-                self.current_zoom = zoom.clamp(1.0, 16.0);
-                if let Some(path) = self.tracker.visible_map_path() {
-                    let key = map_setting_key(self.active_client(), path);
-                    self.settings.map_zooms.insert(key, self.current_zoom);
-                    self.save_settings();
-                }
-            }
+            UiAction::SetZoom(zoom) => self.set_zoom(zoom, Instant::now()),
             UiAction::SaveZoom { key, zoom } => {
                 let key = if key.contains('|') {
                     key
@@ -634,7 +649,7 @@ impl AppController {
                 self.tracker.select_item(None);
                 self.automatic_target = false;
                 self.selected_cell = Some(cell);
-                self.tracker.set_target(Some(cell));
+                self.set_route_target(Some(cell));
                 self.rebuild_route();
             }
             UiAction::NavigateMarker { key, cell } => {
@@ -688,7 +703,7 @@ impl AppController {
                     self.automatic_target = false;
                     self.tracker.select_item(Some(key));
                     self.selected_cell = Some(cell);
-                    self.tracker.set_target(Some(cell));
+                    self.set_route_target(Some(cell));
                     self.rebuild_route();
                 }
             }
@@ -696,7 +711,7 @@ impl AppController {
                 if self.selected_marker_key() == Some(key.as_str()) {
                     self.selected_npc = None;
                     self.tracker.select_item(None);
-                    self.tracker.set_target(None);
+                    self.set_route_target(None);
                     self.selected_cell = None;
                     self.route = None;
                     self.route_key = None;
@@ -714,7 +729,7 @@ impl AppController {
                 }
                 self.automatic_target = false;
                 self.tracker.select_item(None);
-                self.tracker.set_target(None);
+                self.set_route_target(None);
                 self.selected_cell = None;
                 self.route = None;
                 self.route_key = None;
@@ -1074,7 +1089,7 @@ impl AppController {
                         self.automatic_target = false;
                         self.tracker.select_item(Some(key));
                         self.selected_cell = Some(cell);
-                        self.tracker.set_target(Some(cell));
+                        self.set_route_target(Some(cell));
                         self.rebuild_route();
                     }
                 }
@@ -1115,11 +1130,26 @@ impl AppController {
         self.set_marker_target(key, cell);
     }
 
+    fn set_route_target(&mut self, target: Option<Cell>) {
+        // Named NPCs, personal markers and task coordinates have independent sources.
+        self.target_from_sharing = target.is_some_and(|cell| {
+            self.tracker
+                .selected_item()
+                .is_none_or(|key| key.starts_with("stair:"))
+                && self
+                    .online
+                    .layer
+                    .as_ref()
+                    .is_some_and(|layer| layer.shared(cell))
+        });
+        self.tracker.set_target(target);
+    }
+
     fn set_marker_target(&mut self, key: String, cell: Cell) {
         self.automatic_target = false;
         self.tracker.select_item(Some(key));
         self.selected_cell = Some(cell);
-        self.tracker.set_target(Some(cell));
+        self.set_route_target(Some(cell));
         self.rebuild_route();
     }
 
@@ -1233,7 +1263,7 @@ impl AppController {
     fn clear_task_navigation(&mut self) {
         self.automatic_target = false;
         self.tracker.select_item(None);
-        self.tracker.set_target(None);
+        self.set_route_target(None);
         self.selected_cell = None;
         self.route = None;
         self.route_key = None;
@@ -1279,7 +1309,7 @@ impl AppController {
         self.tracker.select_item(Some(location_id.to_owned()));
         self.automatic_target = false;
         self.selected_cell = Some(cell);
-        self.tracker.set_target(Some(cell));
+        self.set_route_target(Some(cell));
         self.rebuild_route();
         if self.route.is_none() {
             self.guide
@@ -1333,8 +1363,31 @@ impl AppController {
         }
     }
 
-    pub fn flush_settings(&self) {
+    pub fn flush_settings(&mut self) {
         self.save_settings();
+    }
+
+    fn set_zoom(&mut self, zoom: f32, now: Instant) {
+        self.current_zoom = zoom.clamp(1.0, 16.0);
+        if let Some(path) = self.tracker.visible_map_path() {
+            let key = map_setting_key(self.active_client(), path);
+            if self.settings.map_zooms.get(&key) != Some(&self.current_zoom) {
+                self.settings.map_zooms.insert(key, self.current_zoom);
+                self.zoom_save_due = Some(now + ZOOM_SAVE_DELAY);
+            }
+        }
+    }
+
+    fn save_zoom_if_due(&mut self, now: Instant) {
+        if self.zoom_save_due.is_some_and(|due| now >= due) {
+            self.save_settings();
+        }
+    }
+
+    fn flush_pending_zoom(&mut self) {
+        if self.zoom_save_due.is_some() {
+            self.save_settings();
+        }
     }
 
     pub fn window_title(&self) -> String {
@@ -1868,14 +1921,25 @@ impl AppController {
     }
 
     fn poll(&mut self) {
+        self.refresh_windows();
+        self.poll_selected_window(Instant::now());
+    }
+
+    fn poll_selected_window(&mut self, now: Instant) {
         // A sample belongs to this read, never replay it as a second observation.
         self.maze_sample = None;
-        self.refresh_windows();
+        let outcome = self.read_selected_window(now);
+        if outcome == PollOutcome::Unavailable && self.online.enabled() {
+            self.online.pause("等待读取当前地图");
+        }
+    }
+
+    fn read_selected_window(&mut self, now: Instant) -> PollOutcome {
         if !self.tracker.is_running() {
-            return;
+            return PollOutcome::Unavailable;
         }
         let Some(process_id) = self.selected_process_id else {
-            return;
+            return PollOutcome::Unavailable;
         };
         let active_client = self.active_client();
         let title = self
@@ -1888,8 +1952,8 @@ impl AppController {
         let was_online = self.tracker.connection() == ConnectionState::Online;
 
         if title.is_empty() {
-            if should_hold_title_drop(was_online, &mut self.title_drop_started, Instant::now()) {
-                return;
+            if should_hold_title_drop(was_online, &mut self.title_drop_started, now) {
+                return PollOutcome::Transient;
             }
             self.title_drop_started = None;
             self.status_error = None;
@@ -1902,7 +1966,7 @@ impl AppController {
             self.note_connection("等待角色登录：所选游戏窗口已不在窗口列表中", Some(&title));
             self.route = None;
             self.route_key = None;
-            return;
+            return PollOutcome::Unavailable;
         }
 
         if self.reader.as_ref().map(|(pid, _)| *pid) != Some(process_id) {
@@ -1937,13 +2001,13 @@ impl AppController {
                     } else {
                         format!("无法打开{}游戏进程：{error}", active_client.display_name())
                     });
-                    return;
+                    return PollOutcome::Unavailable;
                 }
             }
         }
         self.status_error = None;
         let Some((_, reader)) = self.reader.as_ref() else {
-            return;
+            return PollOutcome::Unavailable;
         };
         let mut snapshot = reader.read(self.should_read_npcs());
         let raw_map_path = snapshot.map_path.clone();
@@ -1991,10 +2055,20 @@ impl AppController {
         // 旧客户端在线后仍只显示 “Blue V.xxxx [线路]”，不会在标题里提供
         // Map:/Name:。此时改用内存中的登录身份判断：角色名必须可读，线路名
         // 可来自内存或旧标题的 [线路]。地图路径与坐标独立加载，允许稍晚就绪。
-        if !title_online && !memory_login_ready {
-            if should_hold_title_drop(was_online, &mut self.title_drop_started, Instant::now()) {
-                return;
+        let login_missing = !title_online && !memory_login_ready;
+        if login_missing || !memory_map_ready {
+            // Only bridge gaps in the current session. A known change of identity,
+            // world or floor must never inherit the previous connection.
+            let identity = Identity::resolve(&title, Some(&snapshot.memory_identity));
+            let same_scope =
+                self.can_hold_read_gap(active_client, &identity, raw_map_path.as_deref());
+            if should_hold_title_drop(was_online && same_scope, &mut self.title_drop_started, now) {
+                return PollOutcome::Transient;
             }
+        } else {
+            self.title_drop_started = None;
+        }
+        if login_missing {
             self.title_drop_started = None;
             self.tracker.observe_with_memory_login(
                 PollInput {
@@ -2011,9 +2085,8 @@ impl AppController {
             );
             self.route = None;
             self.route_key = None;
-            return;
+            return PollOutcome::Unavailable;
         }
-        self.title_drop_started = None;
 
         if snapshot.map_path.is_none() && self.snapshot.map_path.is_some() {
             snapshot.map_path = self.snapshot.map_path.clone();
@@ -2059,7 +2132,7 @@ impl AppController {
         if self.tracker.connection() != ConnectionState::Online {
             self.route = None;
             self.route_key = None;
-            return;
+            return PollOutcome::Unavailable;
         }
         self.snapshot = snapshot;
         if let Some(path) = self.tracker.visible_map_path().map(str::to_owned) {
@@ -2078,18 +2151,49 @@ impl AppController {
             if active_client == ClientKind::BlueCg {
                 self.poll_chat_clues(&path);
             }
-            self.rebuild_route();
+            if fresh {
+                return PollOutcome::Fresh;
+            }
         }
+        PollOutcome::Unavailable
+    }
+
+    fn can_hold_read_gap(
+        &self,
+        client: ClientKind,
+        identity: &Identity,
+        path: Option<&str>,
+    ) -> bool {
+        let current = self.tracker.identity();
+        self.loaded.as_ref().is_some_and(|loaded| {
+            loaded.client == client && path.is_none_or(|p| loaded.key.eq_ignore_ascii_case(p))
+        }) && (identity.character_name.is_empty()
+            || identity.character_name == current.character_name)
+            && (identity.line_name.is_empty() || identity.line_name == current.line_name)
     }
 
     fn refresh_live_map(&mut self, path: &str, client: ClientKind, fresh: bool) {
         self.maze_sample = None;
+        if !fresh && self.snapshot.player.is_some() {
+            // The poll retained an old path and position. Wait for a fresh
+            // snapshot before consuming a map update for that position.
+            return;
+        }
         let line = self.sharing_line();
         if fresh && self.online.enabled() {
             self.online
                 .set_character(&self.tracker.identity().character_name);
         }
-        let reread = fresh && self.online.prepare(path, client, &line);
+        if !self.online.enabled() {
+            self.maze_wait = None;
+        }
+        // Only a stable rejected read followed by pause can leave a wait.
+        // An active worker's confirmation always performs an independent read.
+        let reread = fresh
+            && self.online.prepare(path, client, &line)
+            && !self.maze_wait.is_some_and(|wait| {
+                wait.unchanged(self.snapshot.player, self.snapshot.collision_mode)
+            });
         let attempted = if self
             .loaded
             .as_ref()
@@ -2127,11 +2231,7 @@ impl AppController {
         let Some(player) = reader.read_player_if_active() else {
             return;
         };
-        if self.snapshot.player == Some(player) {
-            return;
-        }
         self.snapshot.player = Some(player);
-        self.rebuild_route();
     }
 
     fn refresh_windows(&mut self) {
@@ -2218,6 +2318,7 @@ impl AppController {
     }
 
     fn load_map(&mut self, relative_path: &str) {
+        self.flush_pending_zoom();
         self.reload_map(relative_path, false);
     }
 
@@ -2247,6 +2348,7 @@ impl AppController {
 
     fn reload_map(&mut self, relative_path: &str, preserve_navigation: bool) {
         self.maze_sample = None;
+        self.maze_wait = None;
         let client = if preserve_navigation {
             self.loaded
                 .as_ref()
@@ -2290,6 +2392,10 @@ impl AppController {
         let shared_path = shared_map_path(self.guide.data_dir(), relative_path);
         let shared_enabled = client == ClientKind::BlueCg;
         let shared_stamp_before = shared_enabled.then(|| file_stamp(&shared_path)).flatten();
+        #[cfg(test)]
+        {
+            self.map_file_reads += 1;
+        }
         let local_result = MapData::load(&full_path);
         let imported_result = shared_stamp_before.map(|_| MapData::load(&shared_path));
         let stamp_after = file_stamp(&full_path);
@@ -2354,7 +2460,7 @@ impl AppController {
         };
 
         let (
-            map,
+            stairs,
             terrain,
             catalog,
             collision_mode,
@@ -2387,7 +2493,7 @@ impl AppController {
             }
             // Cache rules for the same surface we fingerprint. Revealing a tile
             // that matches the static base changes only its exploration flag.
-            let surface = static_map.select_surface(candidate.as_ref());
+            let surface = static_map.select_surface(candidate.as_deref());
             let tile_fingerprint = tile_fingerprint(&surface);
             let flags_fingerprint = flags_fingerprint(&surface);
             if preserve_navigation {
@@ -2406,7 +2512,7 @@ impl AppController {
             }
             let collision_mode = self.snapshot.collision_mode.unwrap_or_else(|| {
                 candidate
-                    .as_ref()
+                    .as_deref()
                     .map(infer_collision_mode)
                     .unwrap_or(CollisionMode::GraphicInfo)
             });
@@ -2425,7 +2531,7 @@ impl AppController {
             };
             let composite: Arc<CompositeMap>;
             let catalog: Option<Arc<GraphicCatalog>>;
-            if let Some(candidate) = candidate.as_ref() {
+            if let Some(candidate) = candidate.as_deref() {
                 let cache_key = OverlayCacheKey::new(
                     &full_path,
                     stamp_after,
@@ -2475,7 +2581,7 @@ impl AppController {
                         };
                     let built = Arc::new(
                         static_map
-                            .overlay_native(candidate, &native_terrain)
+                            .compose_surface(surface, Some(&native_terrain))
                             .unwrap_or_else(|| static_map.static_only()),
                     );
                     self.overlay_cache
@@ -2484,12 +2590,16 @@ impl AppController {
                     catalog = used_catalog;
                 }
             } else {
-                composite = Arc::new(static_map.static_only());
+                composite = Arc::new(
+                    static_map
+                        .compose_surface(surface, None)
+                        .expect("static surface matches its source"),
+                );
                 catalog = None;
             }
             (
-                composite.as_map_data(),
-                Arc::new(composite.terrain().clone()),
+                find_stairs(composite.surface()),
+                composite.shared_terrain(),
                 catalog,
                 collision_mode,
                 imported_baseline,
@@ -2499,27 +2609,6 @@ impl AppController {
             )
         } else {
             let native = local.expect("non-static maps were validated above");
-            // Hold on to the native data even if the player sees an imported baseline.
-            // Reuse the graphic rules from rendering, never its merged terrain.
-            let capture = |catalog: Option<&GraphicCatalog>| {
-                stamp_after?;
-                if !self
-                    .snapshot
-                    .map_path
-                    .as_deref()?
-                    .eq_ignore_ascii_case(relative_path)
-                {
-                    return None;
-                }
-                MazeSample::capture(
-                    client,
-                    relative_path,
-                    &native,
-                    self.snapshot.player?,
-                    self.snapshot.collision_mode,
-                    catalog,
-                )
-            };
             let merged = imported.and_then(|imported| {
                 let merged = merge_live_updates_into_imported(&native, &imported);
                 if merged.is_none() {
@@ -2536,15 +2625,71 @@ impl AppController {
             });
             let imported_baseline = merged.is_some();
             let map = merged.as_ref().unwrap_or(&native);
+            let collision_mode = self
+                .snapshot
+                .collision_mode
+                .unwrap_or_else(|| infer_collision_mode(map));
+            let mut capture =
+                |catalog: Option<&GraphicCatalog>,
+                 classified: Option<(&TerrainMap, &[(Cell, MarkerKind)])>| {
+                    if !self.online.enabled()
+                        || stamp_after.is_none()
+                        || !self
+                            .snapshot
+                            .map_path
+                            .as_deref()?
+                            .eq_ignore_ascii_case(relative_path)
+                    {
+                        return None;
+                    }
+                    let player = self.snapshot.player?;
+                    // Reuse only this read's pure native classification. An import
+                    // can change both inferred collision mode and stair markers.
+                    let sample = if let Some((terrain, stairs)) =
+                        classified.filter(|_| !imported_baseline)
+                    {
+                        MazeSample::capture_classified(
+                            client,
+                            relative_path,
+                            &native,
+                            player,
+                            collision_mode,
+                            terrain,
+                            stairs,
+                        )
+                    } else {
+                        MazeSample::capture(
+                            client,
+                            relative_path,
+                            &native,
+                            player,
+                            self.snapshot.collision_mode,
+                            catalog,
+                        )
+                    };
+                    if sample.is_none() && crate::maze::candidate_key(relative_path).is_some() {
+                        self.maze_wait = Some(crate::maze::SampleWait::after_failure(
+                            &native,
+                            player,
+                            self.snapshot.collision_mode,
+                            catalog,
+                        ));
+                    }
+                    sample
+                };
             let tile_fingerprint = tile_fingerprint(map);
             let flags_fingerprint = flags_fingerprint(map);
             if preserve_navigation {
                 if let Some(loaded) = self.loaded.as_mut() {
                     if loaded.key.eq_ignore_ascii_case(relative_path)
+                        && loaded.catalog.is_some()
+                            == (collision_mode == CollisionMode::GraphicInfo)
                         && loaded.tile_fingerprint == tile_fingerprint
                         && loaded.flags_fingerprint == flags_fingerprint
                     {
-                        self.maze_sample = capture(loaded.catalog.as_deref());
+                        // Even matching display fingerprints can hide new native
+                        // evidence beneath an identical imported baseline.
+                        self.maze_sample = capture(loaded.catalog.as_deref(), None);
                         loaded.source_stamp = stamp_after;
                         loaded.shared_stamp = shared_stamp_after;
                         self.status_error = None;
@@ -2553,10 +2698,6 @@ impl AppController {
                     }
                 }
             }
-            let collision_mode = self
-                .snapshot
-                .collision_mode
-                .unwrap_or_else(|| infer_collision_mode(map));
             let reusable_catalog = if preserve_navigation {
                 self.loaded.as_ref().and_then(|loaded| {
                     if loaded.key.eq_ignore_ascii_case(relative_path)
@@ -2594,9 +2735,10 @@ impl AppController {
                     TerrainMap::classify_with_mode(map, &GraphicCatalog::new(), collision_mode);
                 (Arc::new(terrain), None)
             };
-            self.maze_sample = capture(catalog.as_deref());
+            let stairs = find_stairs(map);
+            self.maze_sample = capture(catalog.as_deref(), Some((&terrain, &stairs)));
             (
-                merged.unwrap_or(native),
+                stairs,
                 terrain,
                 catalog,
                 collision_mode,
@@ -2607,12 +2749,12 @@ impl AppController {
             )
         };
         let pixels = Arc::new(MapPixels::from_kinds(
-            map.width as usize,
-            map.height as usize,
+            terrain.width() as usize,
+            terrain.height() as usize,
             terrain.kinds(),
             map_colors(self.settings.dark_mode),
         ));
-        let stairs = find_stairs(&map)
+        let stairs = stairs
             .into_iter()
             .map(|(cell, kind)| StairPoint { cell, kind })
             .collect();
@@ -2662,8 +2804,8 @@ impl AppController {
         log::info!(
             target: "heimowan_map::runtime",
             "[地图] 载入完成：map={relative_path}，尺寸={}×{}，碰撞模式={:?}，楼梯={}，传送点={}，通行资料已附加={}，采用导入底图={imported_baseline}，采用静态底图={static_applied}",
-            map.width,
-            map.height,
+            loaded.map_or(0, |loaded| loaded.terrain.width()),
+            loaded.map_or(0, |loaded| loaded.terrain.height()),
             collision_mode,
             loaded.map_or(0, |loaded| loaded.stairs.len()),
             loaded.map_or(0, |loaded| loaded.teleports.len()),
@@ -2673,6 +2815,7 @@ impl AppController {
 
     fn rebuild_route(&mut self) {
         let Some(target) = self.tracker.target() else {
+            self.target_from_sharing = false;
             self.route = None;
             self.route_key = None;
             return;
@@ -2683,13 +2826,31 @@ impl AppController {
             return;
         };
         let layer = self.online.layer.as_ref();
-        let key = (
-            player,
-            target,
-            layer.map_or(loaded.revision, |l| l.revision),
-        );
+        let revision = layer.map_or(loaded.revision, |l| l.revision);
+        let key = (player, target, revision);
         if self.route_key == Some(key) {
             return;
+        }
+        if self.target_from_sharing && self.online.locally_explored(target) {
+            self.target_from_sharing = false;
+        }
+        // A suffix of a known shortest path is still optimal on the same terrain.
+        // Unknown and approximate paths need a fresh search from the new cell.
+        if self
+            .route_key
+            .is_some_and(|(_, goal, previous)| goal == target && previous == revision)
+        {
+            if let Some(plan) = self
+                .route
+                .as_mut()
+                .filter(|p| !p.uses_unknown && !p.approximate)
+            {
+                if let Some(start) = plan.path.iter().position(|&cell| cell == player) {
+                    Arc::make_mut(plan).path.drain(..start);
+                    self.route_key = Some(key);
+                    return;
+                }
+            }
         }
         self.route_key = Some(key);
         let terrain = layer.map_or(&loaded.terrain, |l| &l.terrain);
@@ -2704,7 +2865,7 @@ impl AppController {
             return;
         }
         if self.automatic_target {
-            self.tracker.set_target(None);
+            self.set_route_target(None);
             self.selected_cell = None;
             self.route = None;
             self.route_key = None;
@@ -2724,6 +2885,7 @@ impl AppController {
                 return;
             }
             self.tracker.set_target(Some(cell));
+            self.target_from_sharing = false;
             self.selected_cell = Some(cell);
             self.automatic_target = true;
         }
@@ -2758,7 +2920,9 @@ impl AppController {
         self.trigger_automatic_clue_target(path, &new_clues);
     }
 
-    fn save_settings(&self) {
+    fn save_settings(&mut self) {
+        // Any settings write includes the latest in-memory zoom for every map.
+        self.zoom_save_due = None;
         if let Err(error) = self.settings_store.save(&self.settings) {
             log::warn!(
                 target: "heimowan_map::runtime",
@@ -2959,6 +3123,8 @@ mod tests {
             catalog_cache: GraphicCatalogCache::default(),
             loaded: None,
             maze_sample: None,
+            maze_wait: None,
+            map_file_reads: 0,
             online: Online::default(),
             overlay_cache: OverlayCache::default(),
             snapshot: GameSnapshot {
@@ -2970,8 +3136,10 @@ mod tests {
             selected_npc: None,
             route: None,
             route_key: None,
+            target_from_sharing: false,
             selected_cell: None,
             current_zoom: 1.0,
+            zoom_save_due: None,
             automatic_clue_disabled_maps: HashSet::new(),
             automatic_target: false,
             arrival_map_path: None,
@@ -3662,6 +3830,42 @@ mod tests {
     }
 
     #[test]
+    fn zoom_burst_is_coalesced_and_flushed_on_map_change_and_exit() {
+        let temp = TempDir::new().unwrap();
+        let mut c = controller_with_map(&temp);
+        let start = Instant::now();
+        let path = r"map\0\1.dat";
+        for tick in 0..=150 {
+            let now = start + Duration::from_millis(20 * tick);
+            c.set_zoom(1.0 + tick as f32 / 50.0, now);
+            c.save_zoom_if_due(now);
+        }
+        let due = start + Duration::from_secs(3) + ZOOM_SAVE_DELAY;
+        c.save_zoom_if_due(due - Duration::from_millis(1));
+        assert!(!c.settings_store.exists());
+        c.save_zoom_if_due(due);
+        assert_eq!(c.settings_store.load().map_zooms[path], 4.0);
+        assert!(c.zoom_save_due.is_none());
+
+        c.set_zoom(2.5, due);
+        c.load_map(r"map\0\2.dat");
+        assert_eq!(c.settings_store.load().map_zooms[path], 2.5);
+        assert!(c.zoom_save_due.is_none());
+        c.tracker.observe(PollInput {
+            process_id: 42,
+            title: "BlueCG [露比 I] Map:测试 Name:角色 Hp:100",
+            memory_identity: None,
+            map_path: Some(r"map\0\2.dat"),
+        });
+        c.apply(UiAction::SetZoom(3.0));
+        c.flush_settings();
+        let saved = c.settings_store.load();
+        assert_eq!(saved.map_zooms[path], 2.5);
+        assert_eq!(saved.map_zooms[r"map\0\2.dat"], 3.0);
+        assert!(c.zoom_save_due.is_none());
+    }
+
+    #[test]
     fn escaping_an_automatic_clue_target_suppresses_it_for_that_map_session() {
         let temp = TempDir::new().unwrap();
         let mut controller = controller_with_map(&temp);
@@ -3812,6 +4016,59 @@ mod tests {
             &first,
             controller.route.as_ref().expect("cached route")
         ));
+    }
+
+    #[test]
+    fn walking_a_known_route_reuses_the_plan_until_the_terrain_or_target_changes() {
+        let temp = TempDir::new().unwrap();
+        let mut c = controller_with_map(&temp);
+        c.loaded.as_mut().unwrap().terrain = Arc::new(TerrainMap::from_kinds(
+            512,
+            512,
+            vec![CellKind::Walkable; 512 * 512],
+        ));
+        c.apply(UiAction::Navigate(Cell::new(150, 0)));
+        let initial = Arc::as_ptr(c.route.as_ref().unwrap());
+        for x in 1..=100 {
+            let player = Cell::new(x, 0);
+            c.snapshot.player = Some(player);
+            c.rebuild_route();
+            let plan = c.route.as_ref().unwrap();
+            assert_eq!(Arc::as_ptr(plan), initial);
+            assert_eq!(plan.path.first(), Some(&player));
+            assert_eq!(plan.path.len(), 151 - x as usize);
+        }
+        c.loaded.as_mut().unwrap().revision += 1;
+        c.snapshot.player = Some(Cell::new(104, 0));
+        c.rebuild_route();
+        let updated = Arc::clone(c.route.as_ref().unwrap());
+        assert_ne!(Arc::as_ptr(&updated), initial);
+        c.apply(UiAction::Navigate(Cell::new(120, 0)));
+        assert_eq!(
+            c.route.as_ref().unwrap().path.last(),
+            Some(&Cell::new(120, 0))
+        );
+        assert!(!Arc::ptr_eq(c.route.as_ref().unwrap(), &updated));
+    }
+
+    #[test]
+    fn unknown_and_approximate_routes_are_rechecked_on_movement() {
+        let temp = TempDir::new().unwrap();
+        for kind in [CellKind::Unexplored, CellKind::Wall] {
+            let mut c = controller_with_map(&temp);
+            c.loaded.as_mut().unwrap().terrain = Arc::new(TerrainMap::from_kinds(
+                3,
+                1,
+                vec![CellKind::Walkable, kind, CellKind::Walkable],
+            ));
+            c.apply(UiAction::Navigate(Cell::new(2, 0)));
+            let route = c.route.as_ref().unwrap();
+            assert!(route.uses_unknown || route.approximate);
+            let first = Arc::as_ptr(route);
+            c.snapshot.player = Some(route.path[1]);
+            c.rebuild_route();
+            assert_ne!(first, Arc::as_ptr(c.route.as_ref().unwrap()));
+        }
     }
 
     #[test]
@@ -4734,9 +4991,126 @@ mod tests {
     }
 
     #[test]
+    fn maze_sample_requires_sharing_and_matches_an_independent_native_read() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.settings.cg_dir = Some(temp.path().to_path_buf());
+        controller.snapshot.map_path = Some(SYNC_MAP.into());
+        let full = temp.path().join(SYNC_MAP);
+        write_test_map_layers(
+            &full,
+            6,
+            1,
+            &[1; 6],
+            &[0, 12000, 0, 0, 0, 0],
+            &[0xc000, 0xc003, 0xc100, 0xc00a, 0, 0xc000],
+        );
+        let native = MapData::load(&full).unwrap();
+        for mode in [CollisionMode::Flags, CollisionMode::GraphicInfo] {
+            controller.snapshot.collision_mode = Some(mode);
+            controller.online = Online::default();
+            controller.load_map(SYNC_MAP);
+            assert!(controller.maze_sample.is_none());
+            assert!(controller.maze_wait.is_none());
+            assert_eq!(controller.loaded.as_ref().unwrap().stairs.len(), 1);
+
+            // Direct loads exercise capture without creating a network worker.
+            controller.online = Online::for_loopback(0);
+            controller.load_map(SYNC_MAP);
+            let expected = MazeSample::capture(
+                ClientKind::BlueCg,
+                SYNC_MAP,
+                &native,
+                Cell::new(0, 0),
+                Some(mode),
+                controller.loaded.as_ref().unwrap().catalog.as_deref(),
+            )
+            .unwrap();
+            assert!(controller.maze_sample.as_ref() == Some(&expected));
+            let reads = controller.map_file_reads;
+            controller.reload_map(SYNC_MAP, true);
+            assert_eq!(controller.map_file_reads, reads + 1);
+            assert!(controller.maze_sample.as_ref() == Some(&expected));
+            controller.online = Online::default();
+            controller.reload_map(SYNC_MAP, true);
+            assert!(controller.maze_sample.is_none());
+        }
+    }
+
+    #[test]
+    fn rejected_maze_reads_wait_for_relevant_changes_but_retry_transient_errors() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.settings.cg_dir = Some(temp.path().to_path_buf());
+        controller.snapshot.map_path = Some(SYNC_MAP.into());
+        controller.snapshot.collision_mode = Some(CollisionMode::Flags);
+        controller.online = Online::for_loopback(0);
+        let full = temp.path().join(SYNC_MAP);
+        write_test_map(&full, 513, 100, &vec![0xc000; 513 * 100]);
+        let poll = |c: &mut AppController| c.refresh_live_map(SYNC_MAP, ClientKind::BlueCg, true);
+        for east in 0..20 {
+            controller.snapshot.player = Some(Cell::new(east, 0));
+            poll(&mut controller);
+        }
+        assert_eq!(controller.map_file_reads, 1);
+        assert!(controller.maze_wait.is_some());
+        assert_eq!(controller.loaded.as_ref().unwrap().terrain.width(), 513);
+
+        // The new file fits, but both player positions are still unknown.
+        write_test_map(&full, 3, 1, &[0, 0, 0xc000]);
+        controller.snapshot.player = Some(Cell::new(0, 0));
+        for _ in 0..20 {
+            poll(&mut controller);
+        }
+        assert_eq!(controller.map_file_reads, 2);
+        controller.snapshot.player = Some(Cell::new(1, 0));
+        poll(&mut controller);
+        assert_eq!(controller.map_file_reads, 3);
+        controller.snapshot.collision_mode = Some(CollisionMode::GraphicInfo);
+        poll(&mut controller);
+        assert_eq!(controller.map_file_reads, 4);
+
+        std::fs::write(&full, b"updating").unwrap();
+        poll(&mut controller);
+        assert!(controller.maze_wait.is_none());
+        assert_eq!(controller.map_file_reads, 5);
+        write_test_map(&full, 3, 1, &[0, 0xc000, 0xc000]);
+        controller.reload_map(SYNC_MAP, true);
+        assert!(controller.maze_sample.is_some());
+        assert!(controller.maze_wait.is_none());
+    }
+
+    #[test]
+    fn imported_collision_mode_cannot_replace_missing_native_graphics() {
+        let temp = TempDir::new().unwrap();
+        let mut controller = controller_with_map(&temp);
+        controller.settings.cg_dir = Some(temp.path().to_path_buf());
+        controller.snapshot.map_path = Some(SYNC_MAP.into());
+        controller.snapshot.collision_mode = None;
+        controller.online = Online::for_loopback(0);
+        write_test_map(&temp.path().join(SYNC_MAP), 2, 1, &[0xc000, 0]);
+        let shared = shared_map_path(controller.guide.data_dir(), SYNC_MAP);
+        write_test_map(&shared, 2, 1, &[0, 0xc100]);
+
+        // Only the imported wall implies flag collision. No native graphic
+        // catalog is available, and movement alone cannot supply one.
+        controller.load_map(SYNC_MAP);
+        assert!(controller.maze_sample.is_none());
+        assert!(controller.maze_wait.is_some());
+        controller.snapshot.player = Some(Cell::new(1, 0));
+        controller.refresh_live_map(SYNC_MAP, ClientKind::BlueCg, true);
+        assert_eq!(controller.map_file_reads, 1);
+        controller.snapshot.collision_mode = Some(CollisionMode::Flags);
+        controller.refresh_live_map(SYNC_MAP, ClientKind::BlueCg, true);
+        assert_eq!(controller.map_file_reads, 2);
+        assert!(controller.maze_sample.is_none());
+    }
+
+    #[test]
     fn maze_sample_ignores_imported_stairs_and_preserves_rendering() {
         let temp = TempDir::new().unwrap();
         let mut controller = controller_with_map(&temp);
+        controller.online = Online::for_loopback(0);
         let relative = r"map\1\3\2855.dat";
         let local = temp.path().join(relative);
         controller.settings.cg_dir = Some(temp.path().to_path_buf());
@@ -4773,8 +5147,22 @@ mod tests {
             .iter()
             .any(|p| p.cell == Cell::new(2, 0)));
         controller.snapshot.player = Some(Cell::new(2, 0));
-        controller.load_map(relative);
+        controller.reload_map(relative, true);
         assert!(controller.maze_sample.is_none());
+        let revision = controller.loaded.as_ref().unwrap().revision;
+        // The displayed cells stay identical, but only the new independent
+        // read can prove that the player actually reached the imported exit.
+        write_test_map_layers(
+            &local,
+            4,
+            1,
+            &[1; 4],
+            &[12000, 0, 12002, 0],
+            &[0xc003, 0xc100, 0xc003, 0xc000],
+        );
+        controller.reload_map(relative, true);
+        assert_eq!(controller.loaded.as_ref().unwrap().revision, revision);
+        assert_eq!(controller.maze_sample.as_ref().unwrap().cells, "U#D.");
         controller.load_map(r"map\0\1.dat");
         assert!(controller.maze_sample.is_none());
     }
@@ -5137,6 +5525,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn temporary_missing_window_keeps_the_worker_until_the_grace_expires() {
+        let dir = TempDir::new().unwrap();
+        write_test_map(&dir.path().join(SYNC_MAP), 8, 10, &[0xc000; 80]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let online = Online::for_loopback(listener.local_addr().unwrap().port());
+        let mut c = maze_controller(&dir, ClientKind::BlueCg, online, "狮子", 1, "甲");
+        let local = Cell::new(3, 3);
+        c.apply(UiAction::Navigate(local));
+        let start = Instant::now();
+        let old = c.tracker.identity().clone();
+        assert!(c.can_hold_read_gap(ClientKind::BlueCg, &old, None));
+        assert!(!c.can_hold_read_gap(ClientKind::BlueCg, &old, Some("map/1/3/888.dat")));
+        for changed in [
+            Identity {
+                character_name: "乙".into(),
+                ..old.clone()
+            },
+            Identity {
+                line_name: "露比 II".into(),
+                ..old.clone()
+            },
+        ] {
+            assert!(!c.can_hold_read_gap(ClientKind::BlueCg, &changed, None));
+        }
+        c.windows.clear();
+        for ms in [0, 500, 1000, 1499] {
+            c.poll_selected_window(start + Duration::from_millis(ms));
+            assert!(
+                c.online.locally_explored(local),
+                "worker dropped at {ms} ms"
+            );
+            assert!(c.maze_sample.is_none());
+            assert_eq!(c.tracker.target(), Some(local));
+            assert!(c.route.is_some());
+        }
+        c.poll_selected_window(start + ONLINE_TITLE_GRACE);
+        assert!(!c.online.locally_explored(local));
+        assert_eq!(c.tracker.connection(), ConnectionState::WaitingForLogin);
+        assert!(c.online.layer.is_none());
+    }
+
+    #[tokio::test]
+    async fn disabling_sharing_keeps_a_destination_confirmed_locally() {
+        let dir = TempDir::new().unwrap();
+        write_test_map(&dir.path().join(SYNC_MAP), 8, 10, &[0xc000; 80]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let online = Online::for_loopback(listener.local_addr().unwrap().port());
+        let mut c = maze_controller(&dir, ClientKind::BlueCg, online, "狮子", 1, "甲");
+        let target = Cell::new(6, 7);
+        c.apply(UiAction::Navigate(target));
+        // The local read has just confirmed a formerly shared target.
+        c.target_from_sharing = true;
+        c.apply(UiAction::SetSharing(None));
+        assert_eq!(c.tracker.target(), Some(target));
+        assert!(!c.route.unwrap().uses_unknown);
+    }
+
+    #[tokio::test]
     async fn local_map_and_routes_survive_unavailable_sync_and_resume_on_reconnect() {
         use futures_util::{SinkExt, StreamExt};
         use serde_json::{json, Value};
@@ -5214,9 +5660,20 @@ mod tests {
             assert!(view.sharing.stairs.contains(&down));
             if attempt == 1 {
                 assert!(!view.route.unwrap().uses_unknown);
+                c.apply(UiAction::SelectItem {
+                    key: "stair:6:7".into(),
+                    cell: down,
+                });
+                assert!(c.target_from_sharing);
+                drop(ws);
+                wait_for(&mut c, false).await;
+                assert!(c.online.layer.is_none());
+                c.apply(UiAction::SetSharing(None));
+                assert!(c.tracker.target().is_none() && c.route.is_none());
                 break;
             }
             c.apply(UiAction::Navigate(down));
+            assert!(c.target_from_sharing);
             assert!(!c.route.as_ref().unwrap().uses_unknown);
             drop(ws);
             let offline = wait_for(&mut c, false).await;

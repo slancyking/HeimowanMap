@@ -160,15 +160,15 @@ const GUIDE_SECTIONS: [(&str, &str); 8] = [
     ),
     (
         "导航与提示",
-        "• 双击地图目标格；或单击楼梯、出口、传送点、NPC、精确采集坐标、道具坐标和玩家标注即可导航。\n• 按 Ctrl+Q 打开“坐标定位”，支持 123 123、123,123、全角数字，也能直接粘贴“NPC(561,387)”这类攻略片段。按 Esc 取消导航。\n• 蓝色实线表示已探明的路线，空心圆标出部分转弯。找不到完整的已探明通路时，经过未知区域的路线会整条显示为红色虚线。\n• 点击地图上方的缩放百分比可恢复 100%。鼠标停在长地图名上可查看全名。\n• 路线严格遵守当前真实通行模型；不可寻路目标保持“模糊方向”与红色虚线，不会放宽碰撞强行画成蓝色实线。\n• 点击底部“找NPC”，输入关键词即可查找名称包含该词的 NPC。勾选“完整匹配”可限定全名。换图后继续寻找，首次发现时提醒并导航到最近的匹配目标。目标移动时路线随之更新。\n• “持续寻找”默认关闭，目标离开视野后保留最后位置。勾选后，连续 3 次有效读取都未见原目标时，助手会按原条件重新寻找最近的匹配目标。原目标仍在场时不重复提醒。点击“知道了”只收起提醒，点击“停止寻找”才会结束寻找。\n• BlueCG 的传送点会按静态出口图显示目标地名，例如“◆ 芙蕾雅”“◆ 大聖堂的入口”，右侧列表、悬停提示和方向提示条使用同一名称；未识别目的地的传送点仍显示“传送点”。点击传送点只会在当前地图导航到该出口格。\n• 开启地图底部的“楼梯指引”后，靠近楼梯、洞口、传送石或传送点时会显示方向、剩余格数和高亮圈。点击提示条可导航。关闭指引后仍显示地图标记。",
+        "• 双击地图目标格；或单击楼梯、出口、传送点、NPC、精确采集坐标、道具坐标和玩家标注即可导航。\n• 按 Ctrl+Q 打开“坐标定位”，支持 123 123、123,123、全角数字，也能直接粘贴“NPC(561,387)”这类攻略片段。按 Esc 取消导航。\n• 蓝色实线表示已探明的路线，空心圆标出部分转弯。找不到完整的已探明通路时，经过未知区域的路线会整条显示为红色虚线。\n• 外框标出整张地图的范围，包括未探索区域。点击地图上方的缩放百分比可恢复 100%，查看角色在全图中的位置。鼠标停在长地图名上可查看全名。放大拖动后重新开启“跟随”，视图会移回角色位置。\n• 路线严格遵守当前真实通行模型；不可寻路目标保持“模糊方向”与红色虚线，不会放宽碰撞强行画成蓝色实线。\n• 点击底部“找NPC”，输入关键词即可查找名称包含该词的 NPC。勾选“完整匹配”可限定全名。换图后继续寻找，首次发现时提醒并导航到最近的匹配目标。目标移动时路线随之更新。\n• “持续寻找”默认关闭，目标离开视野后保留最后位置。勾选后，连续 3 次有效读取都未见原目标时，助手会按原条件重新寻找最近的匹配目标。原目标仍在场时不重复提醒。点击“知道了”只收起提醒，点击“停止寻找”才会结束寻找。\n• BlueCG 的传送点会按静态出口图显示目标地名，例如“◆ 芙蕾雅”“◆ 大聖堂的入口”，右侧列表、悬停提示和方向提示条使用同一名称；未识别目的地的传送点仍显示“传送点”。点击传送点只会在当前地图导航到该出口格。\n• 开启地图底部的“楼梯指引”后，靠近楼梯、洞口、传送石或传送点时会显示方向、剩余格数和高亮圈。点击提示条可导航。关闭指引后仍显示地图标记。",
     ),
     (
         "地图库与地图包",
-        "• “地图库”是独立窗口，不要求开始游戏检测。已经打开但被最小化或遮挡时，再次点击主窗口“地图库”会恢复并激活它。\n• 可按名称、繁简别名、编号、采集物或玩家标注名搜索固定地图；地图左上角悬浮“开始导航/取消导航”，依次点击起点和终点可查看离线路线。\n• 离线路线生成后可点路线上的“转为路线标记”，立即保存到当前方案并自动选中，随后可在右侧继续编辑或在主地图查看。\n• 在右侧选中可见路线后，地图上的高亮光点会沿单向路线流动，无方向路线会在首尾之间往返。\n• BlueCG 地图上的跨图传送点可直接点击打开唯一目标；右侧“跨图传送”仍列出出口关系、出口格和谨慎提示，歧义传送点请从右侧选择。该资料仅供查阅与切换地图参考，实际传送由服务器与任务或动态事件决定。\n• 鼠标悬停地图上的采集图标、标注、传送点或可见路线时，右侧对应条目会高亮并自动滚动到该条目；添加标注、画路线和选导航点期间暂停联动。\n• “导出地图包”会生成本机全部地图的 .hmmap 文件；“导入地图包”把地图保存到程序目录的 shared_maps，不修改游戏目录。导入地图会作为主地图底图，本机实时探明且不一致的格子再整格替换。大文件在后台处理。\n• 地图库窗口的关闭不会卸载已保存的标记方案或删除地图；需要再次查看时从主窗口重新打开。",
+        "• “地图库”是独立窗口，不要求开始游戏检测。已经打开但被最小化或遮挡时，再次点击主窗口“地图库”会恢复并激活它。\n• 可按名称、繁简别名、编号、采集物或玩家标注名搜索固定地图；地图左上角悬浮“开始导航/取消导航”，依次点击起点和终点可查看离线路线。\n• 离线路线生成后可点路线上的“转为路线标记”，立即保存到当前方案并自动选中，随后可在右侧继续编辑或在主地图查看。\n• 在右侧选中可见路线后，地图上的高亮光点会沿单向路线流动，无方向路线会在首尾之间往返。\n• BlueCG 地图上的跨图传送点可直接点击打开唯一目标；右侧“跨图传送”仍列出出口关系、出口格和谨慎提示，歧义传送点请从右侧选择。该资料仅供查阅与切换地图参考，实际传送由服务器与任务或动态事件决定。\n• 鼠标悬停地图上的采集图标、标注、传送点或可见路线时，右侧对应条目会高亮并自动滚动到该条目；添加标注、画路线和选导航点期间暂停联动。\n• “导出地图包”会生成本机全部地图的 .hmmap 文件；“导入地图包”把地图保存到程序目录的 shared_maps，不修改游戏目录。主地图和地图库都优先使用本机已探明的格子，尺寸一致时用导入地图补充未知区域。大文件在后台处理。\n• 地图库窗口的关闭不会卸载已保存的标记方案或删除地图；需要再次查看时从主窗口重新打开。",
     ),
     (
         "标记方案与路线",
-        "• 标记按“方案 → 地图 → 标记 / 路线”组织。方案是顶层单位，例如“任务 A”和“任务 B”可以同时加载并在同一张地图叠加。\n• 在地图库左侧“标记方案”中新建方案；勾选方案会加载整个方案，展开后可查看或暂时隐藏其中的地图。\n• 点标记有 NPC、采集、怪物 / 战斗、特殊事件、地点 / 入口五类；独立路线按点击顺序连成折线，可设置推荐 / 备选 / 危险样式、方向箭头、名称和备注。\n• 展开方案后可导出 UTF-8 JSON 明文，可选择整个方案或仅当前地图。复制到论坛代码块即可分享，也可保存为 .hmmark 文件；导入支持粘贴含代码围栏的明文或选择 .json / .hmmark，不会覆盖同名方案。\n• 明文包含坐标、名称和备注，分享前请检查隐私内容。",
+        "• 标记按“方案 → 地图 → 标记 / 路线”组织。方案是顶层单位，例如“任务 A”和“任务 B”可以同时加载并在同一张地图叠加。\n• 在地图库左侧“标记方案”中新建方案；勾选方案会加载整个方案，展开后可查看或暂时隐藏其中的地图。\n• 点标记有 NPC、采集、怪物 / 战斗、特殊事件、地点 / 入口五类；独立路线按点击顺序连成折线，可设置推荐 / 备选 / 危险样式、方向箭头、名称和备注。\n• 画路线时，切图、换方案或关闭地图库前可选“保存并继续”“放弃草稿”或“取消切换”。保存失败后可继续编辑。\n• 展开方案后可导出 UTF-8 JSON 明文，可选择整个方案或仅当前地图。复制到论坛代码块即可分享，也可保存为 .hmmark 文件；导入支持粘贴含代码围栏的明文或选择 .json / .hmmark，不会覆盖同名方案。\n• 明文包含坐标、名称和备注，分享前请检查隐私内容。",
     ),
     (
         "采集资料",
@@ -310,6 +310,7 @@ pub struct MapperUi {
     center: Pos2,
     manual_pan: bool,
     last_player: Option<Cell>,
+    last_follow_player: bool,
     last_dark_mode: Option<bool>,
     blink_epoch: Instant,
     show_right: bool,
@@ -346,6 +347,7 @@ impl Default for MapperUi {
             center: Pos2::ZERO,
             manual_pan: false,
             last_player: None,
+            last_follow_player: false,
             last_dark_mode: None,
             blink_epoch: Instant::now(),
             show_right: true,
@@ -786,12 +788,11 @@ impl MapperUi {
                     .unwrap_or(map_center)
             };
         }
-        if self.last_player != view.player {
-            self.last_player = view.player;
-            if view.follow_player {
-                self.manual_pan = false;
-            }
+        if view.follow_player && (!self.last_follow_player || self.last_player != view.player) {
+            self.manual_pan = false;
         }
+        self.last_player = view.player;
+        self.last_follow_player = view.follow_player;
     }
 
     fn open_coordinate_popup(&mut self) {
@@ -2368,7 +2369,13 @@ impl MapperUi {
 
                 let map_size = vec2(scene.pixels.width as f32, scene.pixels.height as f32);
                 let map_center = pos2(map_size.x * 0.5, map_size.y * 0.5);
-                let (base_cw, base_ch) = fit_isometric_cells(map_size, canvas.size());
+                // Fit the whole map above the persistent toolbar. Keep the full canvas
+                // for clipping so zoomed terrain can still extend behind the controls.
+                let mut viewport = canvas;
+                if compact {
+                    viewport.max.y = dock_rect.top();
+                }
+                let (base_cw, base_ch) = fit_isometric_cells(map_size, viewport.size());
                 let mut cw = base_cw * self.zoom;
                 let mut ch = base_ch * self.zoom;
                 if response.hovered() && !pointer_on_guidance && !pointer_on_npc_finder {
@@ -2392,7 +2399,7 @@ impl MapperUi {
                             if let Some(cursor) = response.hover_pos() {
                                 self.center = center_after_cursor_zoom(
                                     self.center,
-                                    canvas.center(),
+                                    viewport.center(),
                                     cursor,
                                     base_cw,
                                     base_ch,
@@ -2426,35 +2433,11 @@ impl MapperUi {
                     let delta = isometric_inverse(response.drag_delta(), cw, ch);
                     self.center -= delta;
                 }
-                let origin = canvas.center() - isometric_raw(self.center.x, self.center.y, cw, ch);
+                let origin = viewport.center() - isometric_raw(self.center.x, self.center.y, cw, ch);
+                let to_screen_world =
+                    |east: f32, south: f32| origin + isometric_raw(east, south, cw, ch);
                 if let Some((_, texture)) = &self.texture {
-                    let map_width = scene.pixels.width as f32;
-                    let map_height = scene.pixels.height as f32;
-                    let corners = [
-                        (origin + isometric_raw(0.0, 0.0, cw, ch), pos2(0.0, 0.0)),
-                        (
-                            origin + isometric_raw(map_width, 0.0, cw, ch),
-                            pos2(1.0, 0.0),
-                        ),
-                        (
-                            origin + isometric_raw(map_width, map_height, cw, ch),
-                            pos2(1.0, 1.0),
-                        ),
-                        (
-                            origin + isometric_raw(0.0, map_height, cw, ch),
-                            pos2(0.0, 1.0),
-                        ),
-                    ];
-                    let mut mesh = egui::Mesh::with_texture(texture.id());
-                    for (position, uv) in corners {
-                        mesh.vertices.push(egui::epaint::Vertex {
-                            pos: position,
-                            uv,
-                            color: Color32::WHITE,
-                        });
-                    }
-                    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
-                    painter.add(Shape::mesh(mesh));
+                    paint_isometric_map(&painter, texture, map_size, to_screen_world, theme);
                 }
 
                 if let Some(hover) = response.hover_pos().filter(|pointer| {
@@ -2474,8 +2457,6 @@ impl MapperUi {
                 } else {
                     self.hover_cell = None;
                 }
-                let to_screen_world =
-                    |east: f32, south: f32| origin + isometric_raw(east, south, cw, ch);
                 let to_screen = |cell: Cell| {
                     to_screen_world(cell.east as f32 + 0.5, cell.south as f32 + 0.5)
                 };
@@ -4204,6 +4185,37 @@ pub(crate) fn isometric_raw(east: f32, south: f32, cw: f32, ch: f32) -> Vec2 {
     vec2((east + south) * cw, (south - east) * ch)
 }
 
+pub(crate) fn paint_isometric_map(
+    painter: &egui::Painter,
+    texture: &TextureHandle,
+    map_size: Vec2,
+    to_screen: impl Fn(f32, f32) -> Pos2,
+    theme: &Theme,
+) {
+    // Clockwise outer grid corners, including the full unexplored area.
+    let uvs = [
+        pos2(0.0, 0.0),
+        pos2(1.0, 0.0),
+        pos2(1.0, 1.0),
+        pos2(0.0, 1.0),
+    ];
+    let corners = uvs.map(|uv| to_screen(uv.x * map_size.x, uv.y * map_size.y));
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    for (pos, uv) in corners.into_iter().zip(uvs) {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv,
+            color: Color32::WHITE,
+        });
+    }
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    painter.add(Shape::mesh(mesh));
+    painter.add(Shape::closed_line(
+        corners.to_vec(),
+        egui::epaint::PathStroke::new(1.5, theme.map_border()).outside(),
+    ));
+}
+
 pub(crate) fn isometric_inverse(position: Vec2, cw: f32, ch: f32) -> Vec2 {
     let diagonal = position.x / cw;
     let vertical = position.y / ch;
@@ -5600,6 +5612,55 @@ mod tests {
     }
 
     #[test]
+    fn full_map_border_fits_above_the_tools_in_both_window_sizes() {
+        for (size, script) in [
+            (MIN_WINDOW_SIZE, ChineseScript::Traditional),
+            (DEFAULT_WINDOW_SIZE, ChineseScript::Simplified),
+        ] {
+            let ctx = egui::Context::default();
+            let mut view = marker_test_view(vec![]);
+            view.chinese_script = script;
+            view.map_name = "测试用的非常长的迷宫地图名称".repeat(4);
+            let mut mapper = MapperUi::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size.into())),
+                ..Default::default()
+            };
+            let mut frame = || {
+                ctx.run_ui(input.clone(), |ui| {
+                    mapper.show(ui, &view);
+                })
+            };
+            frame();
+            let output = frame();
+            let dock = ctx
+                .memory(|m| m.area_rect(Id::new("compact-map-tools")))
+                .unwrap();
+            let (clip, border) = output
+                .shapes
+                .iter()
+                .find_map(|item| match &item.shape {
+                    Shape::Path(path)
+                        if path.closed && path.stroke.kind == egui::StrokeKind::Outside =>
+                    {
+                        Some((item.clip_rect, path))
+                    }
+                    _ => None,
+                })
+                .expect("live map border");
+            let bounds = Rect::from_points(&border.points).expand(border.stroke.width);
+            assert!(
+                clip.contains_rect(bounds),
+                "clip={clip:?}, bounds={bounds:?}"
+            );
+            assert!(
+                bounds.bottom() < dock.top(),
+                "bounds={bounds:?}, dock={dock:?}"
+            );
+        }
+    }
+
+    #[test]
     fn isometric_projection_and_hover_inverse_agree() {
         let (cw, ch) = fit_isometric_cells(vec2(100.0, 50.0), vec2(816.0, 616.0));
         let raw = isometric_raw(37.25, 18.5, cw, ch);
@@ -5722,6 +5783,49 @@ mod tests {
         };
         view.map_path = Some(r"map\0\1000.dat".to_owned());
         view
+    }
+
+    #[test]
+    fn enabling_follow_resumes_pan_for_a_stationary_player_without_breaking_manual_views() {
+        let ctx = egui::Context::default();
+        let mut view = marker_test_view(vec![]);
+        view.zoom = 2.0;
+        view.follow_player = true;
+        let mut mapper = MapperUi::default();
+        let frame = |mapper: &mut MapperUi, view: &ViewModel| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, DEFAULT_WINDOW_SIZE.into())),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                mapper.show(ui, view);
+            });
+        };
+        frame(&mut mapper, &view);
+        let panned = pos2(6.5, 6.5);
+        mapper.center = panned;
+        mapper.manual_pan = true;
+        frame(&mut mapper, &view);
+        assert_eq!(mapper.center, panned);
+        view.follow_player = false;
+        frame(&mut mapper, &view);
+        assert_eq!(mapper.center, panned);
+        view.follow_player = true;
+        frame(&mut mapper, &view);
+        assert!(!mapper.manual_pan);
+        assert!(mapper.center.distance(pos2(1.5, 1.5)) < panned.distance(pos2(1.5, 1.5)));
+
+        mapper.coordinate_input = "5,6".into();
+        mapper.confirm_coordinate(&view, &mut Vec::new());
+        frame(&mut mapper, &view);
+        assert_eq!(mapper.center, pos2(5.5, 6.5));
+        view.player = Some(Cell::new(2, 2));
+        frame(&mut mapper, &view);
+        assert!(!mapper.manual_pan);
+        assert!(mapper.center.x < 5.5);
+        mapper.zoom = 1.0;
+        frame(&mut mapper, &view);
+        assert_eq!(mapper.center, pos2(4.0, 4.0));
     }
 
     #[test]

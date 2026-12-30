@@ -82,6 +82,26 @@ async fn compose(mut requests: watch::Receiver<Option<Composition>>) {
 }
 
 impl Worker {
+    // A manually driven inbox and composition queue for frame-by-frame tests.
+    #[cfg(test)]
+    pub(super) fn simulated(channel: Channel, sample: MazeSample) -> (Self, watch::Sender<Report>) {
+        let (input, _) = watch::channel(Reading {
+            sample: Arc::new(sample),
+            recheck: 0,
+        });
+        let (reports, output) = watch::channel(Report::default());
+        let (jobs, _) = watch::channel(None);
+        (
+            Self {
+                channel,
+                input,
+                output,
+                jobs,
+            },
+            reports,
+        )
+    }
+
     pub fn current(&self) -> Arc<MazeSample> {
         Arc::clone(&self.input.borrow().sample)
     }

@@ -1,6 +1,7 @@
 use crate::app::{
     center_after_cursor_zoom, fit_isometric_cells, hover_tooltip_rect, isometric_inverse,
-    isometric_raw, paint_gathering_icon, paint_navigation_path, paint_teleport, styled_list_button,
+    isometric_raw, paint_gathering_icon, paint_isometric_map, paint_navigation_path,
+    paint_teleport, styled_list_button,
 };
 use crate::icon_cache::GatheringIconCache;
 use crate::theme::Theme;
@@ -107,6 +108,95 @@ struct RouteDraft {
     style: RouteStyle,
 }
 
+impl RouteDraft {
+    fn belongs_to(&self, view: &ViewModel) -> bool {
+        self.scheme_id == view.library.selected_annotation_scheme
+            && view
+                .library
+                .selected
+                .as_ref()
+                .is_some_and(|map| self.map_key.eq_ignore_ascii_case(&map.map_key))
+    }
+
+    fn can_save(&self, view: &ViewModel) -> bool {
+        self.belongs_to(view)
+            && !self.name.trim().is_empty()
+            && (2..=20_000).contains(&self.waypoints.len())
+    }
+
+    fn append(&mut self, view: &ViewModel, cell: Cell) {
+        if self.belongs_to(view) && self.waypoints.last() != Some(&cell) {
+            self.waypoints.push(cell);
+        }
+    }
+}
+
+// A map selection can also change the scheme or gathering filter. Defer the
+// entire operation so cancelling leaves the current view and draft untouched.
+enum LibrarySwitch {
+    Scheme {
+        id: String,
+        expand: bool,
+    },
+    Map {
+        id: String,
+        scheme_id: Option<String>,
+        target: Option<LibrarySearchTarget>,
+    },
+    Action(UiAction),
+}
+
+impl LibrarySwitch {
+    fn map(id: &str) -> Self {
+        Self::Map {
+            id: id.to_owned(),
+            scheme_id: None,
+            target: None,
+        }
+    }
+
+    fn switches_annotation_scheme(target: &LibrarySearchTarget, view: &ViewModel) -> bool {
+        let LibrarySearchTarget::Annotation(id) = target else {
+            return false;
+        };
+        view.library.selected.as_ref().is_some_and(|selected| {
+            selected.all_annotations.iter().any(|annotation| {
+                annotation.id == *id
+                    && annotation.scheme_id != view.library.selected_annotation_scheme
+            })
+        })
+    }
+
+    fn changes_context(&self, view: &ViewModel) -> bool {
+        let scheme = &view.library.selected_annotation_scheme;
+        match self {
+            Self::Map {
+                id,
+                scheme_id,
+                target,
+            } => {
+                let Some(selected) = &view.library.selected else {
+                    return true;
+                };
+                id != &selected.id
+                    || scheme_id.as_ref().is_some_and(|id| id != scheme)
+                    || target
+                        .as_ref()
+                        .is_some_and(|target| Self::switches_annotation_scheme(target, view))
+            }
+            Self::Scheme { id, .. } => id != scheme,
+            Self::Action(_) => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DraftChoice {
+    Save,
+    Discard,
+    Cancel,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LibraryNavigation {
     PickStart,
@@ -186,6 +276,7 @@ pub struct MapLibraryUi {
     scheme_confirm_delete: Option<String>,
     expanded_scheme: Option<String>,
     route_draft: Option<RouteDraft>,
+    pending_switch: Option<LibrarySwitch>,
     selected_route: Option<String>,
     route_confirm_delete: Option<String>,
     library_navigation: Option<LibraryNavigation>,
@@ -223,6 +314,7 @@ impl Default for MapLibraryUi {
             scheme_confirm_delete: None,
             expanded_scheme: None,
             route_draft: None,
+            pending_switch: None,
             selected_route: None,
             route_confirm_delete: None,
             library_navigation: None,
@@ -246,7 +338,18 @@ impl MapLibraryUi {
             self.reveal_exits = false;
             return;
         }
-        self.apply_route_save_result(view);
+        // The task drawer in the main window can also replace the offline map.
+        if self.route_draft.is_some() {
+            if let Some(index) = actions
+                .iter()
+                .position(|a| matches!(a, UiAction::OpenTaskTargetMap { .. }))
+            {
+                let action = actions.remove(index);
+                self.request_switch(view, LibrarySwitch::Action(action), actions);
+                actions.push(UiAction::OpenLibrary);
+            }
+        }
+        self.apply_route_save_result(view, actions);
         let ctx = root_ui.ctx().clone();
         ctx.show_viewport_immediate(
             ViewportId::from_hash_of("heimowan-map-library"),
@@ -259,8 +362,17 @@ impl MapLibraryUi {
                 .with_min_inner_size([840.0, 540.0]),
             |ui, _class| {
                 if ui.input(|input| input.viewport().close_requested()) {
-                    actions.push(UiAction::CloseLibrary);
-                    return;
+                    if self.route_draft.is_none() {
+                        actions.push(UiAction::CloseLibrary);
+                        return;
+                    }
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    self.request_switch(
+                        view,
+                        LibrarySwitch::Action(UiAction::CloseLibrary),
+                        actions,
+                    );
                 }
                 if let Some(commands) = pending_library_reveal(
                     &mut self.handled_library_reveal_request,
@@ -277,6 +389,7 @@ impl MapLibraryUi {
                 let viewport_rect = ui.max_rect();
                 if ui.input(|input| input.key_pressed(egui::Key::Escape))
                     && self.annotation_draft.is_none()
+                    && self.pending_switch.is_none()
                 {
                     if self.annotation_confirm_delete.is_some() {
                         self.cancel_annotation_delete();
@@ -303,6 +416,7 @@ impl MapLibraryUi {
                     actions,
                     viewport_rect,
                 );
+                self.show_draft_switch_dialog(ui.ctx(), view, actions);
                 let animate_selected_route = self.selected_route.as_ref().is_some_and(|route_id| {
                     view.library.selected.as_ref().is_some_and(|selected| {
                         selected.routes.iter().any(|route| {
@@ -378,6 +492,19 @@ impl MapLibraryUi {
             return false;
         }
         let target = pending.target.clone();
+        if self.route_draft.is_some() && LibrarySwitch::switches_annotation_scheme(&target, view) {
+            self.pending_search_focus = None;
+            self.request_switch(
+                view,
+                LibrarySwitch::Map {
+                    id: selected.id.clone(),
+                    scheme_id: None,
+                    target: Some(target),
+                },
+                actions,
+            );
+            return true;
+        }
         match &target {
             LibrarySearchTarget::GatheringRecord(key)
                 if !selected
@@ -554,6 +681,145 @@ impl MapLibraryUi {
         }
     }
 
+    fn request_switch(
+        &mut self,
+        view: &ViewModel,
+        change: LibrarySwitch,
+        actions: &mut Vec<UiAction>,
+    ) {
+        if self.pending_switch.is_some() {
+            return;
+        }
+        if self.route_draft.is_some() && change.changes_context(view) {
+            self.pending_switch = Some(change);
+        } else {
+            self.apply_switch(change, actions);
+        }
+    }
+
+    fn apply_switch(&mut self, change: LibrarySwitch, actions: &mut Vec<UiAction>) {
+        self.pending_search_focus = None;
+        match change {
+            LibrarySwitch::Action(action) => actions.push(action),
+            LibrarySwitch::Scheme { id, expand } => {
+                self.expanded_scheme = expand.then(|| id.clone());
+                self.scheme_confirm_delete = None;
+                self.annotation_mode = false;
+                actions.push(UiAction::SelectAnnotationScheme(id));
+            }
+            LibrarySwitch::Map {
+                id,
+                scheme_id,
+                target,
+            } => {
+                if let Some(scheme_id) = scheme_id {
+                    actions.push(UiAction::SelectAnnotationScheme(scheme_id));
+                    self.annotation_mode = false;
+                    self.selected_annotation = None;
+                }
+                if matches!(target, Some(LibrarySearchTarget::GatheringRecord(_))) {
+                    actions.push(UiAction::SetLibraryGatheringFilter(None));
+                }
+                self.pending_search_focus = target.map(|target| PendingSearchFocus {
+                    map_id: id.clone(),
+                    target,
+                });
+                actions.push(UiAction::OpenLibraryMap(id));
+            }
+        }
+    }
+
+    fn resolve_draft(
+        &mut self,
+        choice: DraftChoice,
+        view: &ViewModel,
+        actions: &mut Vec<UiAction>,
+    ) {
+        match choice {
+            DraftChoice::Cancel => self.pending_switch = None,
+            DraftChoice::Discard => {
+                self.route_draft = None;
+                if let Some(change) = self.pending_switch.take() {
+                    self.apply_switch(change, actions);
+                }
+            }
+            DraftChoice::Save => {
+                let Some(draft) = self
+                    .route_draft
+                    .as_ref()
+                    .filter(|draft| draft.can_save(view))
+                else {
+                    return;
+                };
+                self.pending_route_save_revision = Some(view.library.route_save_revision);
+                actions.push(UiAction::SaveMapRoute {
+                    id: draft.id.clone(),
+                    scheme_id: draft.scheme_id.clone(),
+                    map_key: draft.map_key.clone(),
+                    name: draft.name.trim().to_owned(),
+                    note: draft.note.trim().to_owned(),
+                    waypoints: draft.waypoints.clone(),
+                    direction: draft.direction,
+                    style: draft.style,
+                });
+            }
+        }
+    }
+
+    fn show_draft_switch_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        view: &ViewModel,
+        actions: &mut Vec<UiAction>,
+    ) {
+        let Some(draft) = self
+            .route_draft
+            .as_ref()
+            .filter(|_| self.pending_switch.is_some())
+        else {
+            return;
+        };
+        let script = view.chinese_script;
+        let mut choice = None;
+        let response = egui::Modal::new(Id::new("library-route-switch")).show(ctx, |ui| {
+            ui.set_width(320.0);
+            ui.heading(self.t("路线尚未保存", script));
+            ui.label(self.t(
+                if !draft.belongs_to(view) {
+                    "草稿属于其他地图或方案，不能在这里保存。"
+                } else if !draft.can_save(view) {
+                    "请取消切换，填写路线名称并保留 2 至 20000 个路径点。"
+                } else {
+                    "是否先将路线保存到当前地图和方案？"
+                },
+                script,
+            ));
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        draft.can_save(view),
+                        egui::Button::new(self.t("保存并继续", script)),
+                    )
+                    .clicked()
+                {
+                    choice = Some(DraftChoice::Save);
+                }
+                if ui.button(self.t("放弃草稿", script)).clicked() {
+                    choice = Some(DraftChoice::Discard);
+                }
+                if ui.button(self.t("取消切换", script)).clicked() {
+                    choice = Some(DraftChoice::Cancel);
+                }
+            });
+        });
+        if let Some(choice) =
+            choice.or_else(|| response.should_close().then_some(DraftChoice::Cancel))
+        {
+            self.resolve_draft(choice, view, actions);
+            ctx.request_repaint();
+        }
+    }
+
     fn save_library_route_as_marker(
         &mut self,
         map_key: &str,
@@ -588,17 +854,36 @@ impl MapLibraryUi {
         true
     }
 
-    fn apply_route_save_result(&mut self, view: &ViewModel) {
+    fn apply_route_save_result(&mut self, view: &ViewModel, actions: &mut Vec<UiAction>) {
         let Some(baseline) = self.pending_route_save_revision else {
             return;
         };
-        if view.library.route_save_revision <= baseline {
+        if view.library.route_save_revision == baseline {
+            // DesktopApp applies actions synchronously between frames. Rejection
+            // before writing (e.g. an invalid route ID) doesn't bump the revision.
+            if self.route_draft.is_some() {
+                self.pending_route_save_revision = None;
+                self.pending_switch = None;
+            }
             return;
         }
         self.pending_route_save_revision = None;
         let Some(id) = view.library.last_saved_route_id.clone() else {
+            self.pending_switch = None;
             return;
         };
+        if let Some(draft) = &self.route_draft {
+            if !draft.belongs_to(view) || draft.id.as_ref().is_some_and(|expected| expected != &id)
+            {
+                self.pending_switch = None;
+                return;
+            }
+            self.route_draft = None;
+            if let Some(change) = self.pending_switch.take() {
+                self.apply_switch(change, actions);
+                return;
+            }
+        }
         self.selected_route = Some(id.clone());
         self.pending_route_scroll = Some(id);
     }
@@ -710,7 +995,7 @@ impl MapLibraryUi {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(self.t("关闭", view.chinese_script)).clicked() {
-                            actions.push(UiAction::CloseLibrary);
+                            self.request_switch(view, LibrarySwitch::Action(UiAction::CloseLibrary), actions);
                         }
                         if ui
                             .button(self.t("导出地图包", view.chinese_script))
@@ -860,8 +1145,14 @@ impl MapLibraryUi {
                             ))
                             .clicked()
                         {
-                            self.expanded_scheme = (!expanded).then(|| scheme.id.clone());
-                            actions.push(UiAction::SelectAnnotationScheme(scheme.id.clone()));
+                            self.request_switch(
+                                view,
+                                LibrarySwitch::Scheme {
+                                    id: scheme.id.clone(),
+                                    expand: !expanded,
+                                },
+                                actions,
+                            );
                         }
                         ui.label(RichText::new("●").color(color));
                         let name_limit = if ui.available_width() < 180.0 { 5 } else { 9 };
@@ -879,10 +1170,14 @@ impl MapLibraryUi {
                             .on_hover_text(&scheme.name)
                             .clicked()
                         {
-                            self.expanded_scheme = Some(scheme.id.clone());
-                            actions.push(UiAction::SelectAnnotationScheme(scheme.id.clone()));
-                            self.scheme_confirm_delete = None;
-                            self.annotation_mode = false;
+                            self.request_switch(
+                                view,
+                                LibrarySwitch::Scheme {
+                                    id: scheme.id.clone(),
+                                    expand: true,
+                                },
+                                actions,
+                            );
                         }
                         let mut summary =
                             format!("{}图 · {}点", scheme.map_count, scheme.total_count);
@@ -929,7 +1224,21 @@ impl MapLibraryUi {
                                         self.scheme_confirm_delete = None;
                                     }
                                     if ui
-                                        .small_button(self.t("确认删除", view.chinese_script))
+                                        .add_enabled(
+                                            self.route_draft
+                                                .as_ref()
+                                                .is_none_or(|draft| draft.scheme_id != scheme.id),
+                                            egui::Button::new(
+                                                self.t("确认删除", view.chinese_script),
+                                            )
+                                            .small(),
+                                        )
+                                        .on_disabled_hover_text(
+                                            self.t(
+                                                "请先保存或取消当前路线草稿",
+                                                view.chinese_script,
+                                            ),
+                                        )
                                         .clicked()
                                     {
                                         actions.push(UiAction::DeleteAnnotationScheme(
@@ -1015,14 +1324,17 @@ impl MapLibraryUi {
                                     )
                                     .clicked()
                                 {
-                                    actions
-                                        .push(UiAction::SelectAnnotationScheme(scheme.id.clone()));
                                     if let Some(map_id) = &map.map_id {
-                                        actions.push(UiAction::OpenLibraryMap(map_id.clone()));
+                                        self.request_switch(
+                                            view,
+                                            LibrarySwitch::Map {
+                                                id: map_id.clone(),
+                                                scheme_id: Some(scheme.id.clone()),
+                                                target: None,
+                                            },
+                                            actions,
+                                        );
                                     }
-                                    self.annotation_mode = false;
-                                    self.selected_annotation = None;
-                                    self.pending_search_focus = None;
                                 }
                             });
                         }
@@ -1204,18 +1516,15 @@ impl MapLibraryUi {
                         response
                     };
                     if response.clicked() {
-                        let target = result.search_target.clone();
-                        if matches!(
-                            target.as_ref(),
-                            Some(LibrarySearchTarget::GatheringRecord(_))
-                        ) {
-                            actions.push(UiAction::SetLibraryGatheringFilter(None));
-                        }
-                        self.pending_search_focus = target.map(|target| PendingSearchFocus {
-                            map_id: result.id.clone(),
-                            target,
-                        });
-                        actions.push(UiAction::OpenLibraryMap(result.id.clone()));
+                        self.request_switch(
+                            view,
+                            LibrarySwitch::Map {
+                                id: result.id.clone(),
+                                scheme_id: None,
+                                target: result.search_target.clone(),
+                            },
+                            actions,
+                        );
                     }
                 }
             });
@@ -1281,8 +1590,17 @@ impl MapLibraryUi {
             }
             if let Some(mut draft_owned) = self.route_draft.take() {
                 let draft = &mut draft_owned;
-                let mut keep_draft = true;
+                let mut choice = None;
                 ui.group(|ui| {
+                    if !draft.belongs_to(view) {
+                        ui.colored_label(
+                            theme.route_unknown,
+                            self.t(
+                                "草稿属于其他地图或方案，不能在这里绘制或保存。",
+                                view.chinese_script,
+                            ),
+                        );
+                    }
                     ui.add(
                         egui::TextEdit::singleline(&mut draft.name)
                             .hint_text(self.t("路线名称", view.chinese_script))
@@ -1356,38 +1674,26 @@ impl MapLibraryUi {
                         {
                             draft.waypoints.pop();
                         }
-                        let can_save = !draft.name.trim().is_empty() && draft.waypoints.len() >= 2;
                         if ui
                             .add_enabled(
-                                can_save,
+                                draft.can_save(view),
                                 egui::Button::new(self.t("保存路线", view.chinese_script)).small(),
                             )
                             .clicked()
                         {
-                            self.pending_route_save_revision =
-                                Some(view.library.route_save_revision);
-                            actions.push(UiAction::SaveMapRoute {
-                                id: draft.id.clone(),
-                                scheme_id: draft.scheme_id.clone(),
-                                map_key: draft.map_key.clone(),
-                                name: draft.name.trim().to_owned(),
-                                note: draft.note.trim().to_owned(),
-                                waypoints: draft.waypoints.clone(),
-                                direction: draft.direction,
-                                style: draft.style,
-                            });
-                            keep_draft = false;
+                            choice = Some(DraftChoice::Save);
                         }
                         if ui
                             .small_button(self.t("取消", view.chinese_script))
                             .clicked()
                         {
-                            keep_draft = false;
+                            choice = Some(DraftChoice::Discard);
                         }
                     });
                 });
-                if keep_draft {
-                    self.route_draft = Some(draft_owned);
+                self.route_draft = Some(draft_owned);
+                if let Some(choice) = choice {
+                    self.resolve_draft(choice, view, actions);
                 }
             }
             if routes.is_empty() && self.route_draft.is_none() {
@@ -1456,10 +1762,18 @@ impl MapLibraryUi {
                                     self.selected_annotation = None;
                                 }
                                 if ui
-                                    .small_button(self.t("编辑", view.chinese_script))
+                                    .add_enabled(
+                                        self.route_draft.is_none(),
+                                        egui::Button::new(self.t("编辑", view.chinese_script))
+                                            .small(),
+                                    )
+                                    .on_disabled_hover_text(
+                                        self.t("请先保存或取消当前路线草稿", view.chinese_script),
+                                    )
                                     .clicked()
                                 {
                                     self.cancel_route_delete();
+                                    self.clear_library_navigation();
                                     self.route_draft = Some(RouteDraft {
                                         id: Some(route.id.clone()),
                                         scheme_id: route.scheme_id.clone(),
@@ -1645,7 +1959,7 @@ impl MapLibraryUi {
                         }
                         if response.clicked() {
                             if let Some(catalog_id) = catalog_id {
-                                actions.push(UiAction::OpenLibraryMap(catalog_id.to_owned()));
+                                self.request_switch(view, LibrarySwitch::map(catalog_id), actions);
                             }
                         }
                     }
@@ -2297,35 +2611,11 @@ impl MapLibraryUi {
                     self.center -= isometric_inverse(response.drag_delta(), cw, ch);
                 }
                 let origin = canvas.center() - isometric_raw(self.center.x, self.center.y, cw, ch);
-                if let Some((_, texture)) = &self.texture {
-                    let corners = [
-                        (origin, pos2(0.0, 0.0)),
-                        (
-                            origin + isometric_raw(map_size.x, 0.0, cw, ch),
-                            pos2(1.0, 0.0),
-                        ),
-                        (
-                            origin + isometric_raw(map_size.x, map_size.y, cw, ch),
-                            pos2(1.0, 1.0),
-                        ),
-                        (
-                            origin + isometric_raw(0.0, map_size.y, cw, ch),
-                            pos2(0.0, 1.0),
-                        ),
-                    ];
-                    let mut mesh = egui::Mesh::with_texture(texture.id());
-                    for (position, uv) in corners {
-                        mesh.vertices.push(egui::epaint::Vertex {
-                            pos: position,
-                            uv,
-                            color: Color32::WHITE,
-                        });
-                    }
-                    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
-                    painter.add(Shape::mesh(mesh));
-                }
                 let to_screen_world =
                     |east: f32, south: f32| origin + isometric_raw(east, south, cw, ch);
+                if let Some((_, texture)) = &self.texture {
+                    paint_isometric_map(&painter, texture, map_size, to_screen_world, theme);
+                }
                 let to_screen =
                     |east: i32, south: i32| to_screen_world(east as f32 + 0.5, south as f32 + 0.5);
                 let marker_centers =
@@ -2475,13 +2765,9 @@ impl MapLibraryUi {
                 } else {
                     None
                 };
-                if self.route_draft.is_some() {
+                if let Some(draft) = self.route_draft.as_mut() {
                     if let Some(cell) = clicked_cell {
-                        if let Some(draft) = self.route_draft.as_mut() {
-                            if draft.waypoints.last() != Some(&cell) {
-                                draft.waypoints.push(cell);
-                            }
-                        }
+                        draft.append(view, cell);
                         self.selected_marker = None;
                         self.selected_annotation = None;
                         self.selected_route = None;
@@ -2512,7 +2798,7 @@ impl MapLibraryUi {
                     ) {
                         Some(TeleportActivation::Open { catalog_id }) => {
                             self.teleport_choice_notice = None;
-                            actions.push(UiAction::OpenLibraryMap(catalog_id));
+                            self.request_switch(view, LibrarySwitch::map(&catalog_id), actions);
                         }
                         Some(TeleportActivation::NeedsChoice) => {
                             self.reveal_exits = true;
@@ -2558,7 +2844,11 @@ impl MapLibraryUi {
                         );
                     }
                 }
-                if let Some(draft) = self.route_draft.as_ref() {
+                if let Some(draft) = self
+                    .route_draft
+                    .as_ref()
+                    .filter(|draft| draft.belongs_to(view))
+                {
                     let points: Vec<Pos2> = draft
                         .waypoints
                         .iter()
@@ -2981,7 +3271,9 @@ impl MapLibraryUi {
             self.annotation_confirm_delete = None;
             self.library_navigation = None;
             self.library_route = None;
-            self.pending_route_save_revision = None;
+            if self.route_draft.is_none() {
+                self.pending_route_save_revision = None;
+            }
             self.pending_route_scroll = None;
             self.route_confirm_delete = None;
             self.teleport_choice_notice = None;
@@ -3390,7 +3682,11 @@ impl MapLibraryUi {
             cancel = true;
         }
         if let Some(action) = pending_action {
-            actions.push(action);
+            if matches!(action, UiAction::CreateAnnotationScheme { .. }) {
+                self.request_switch(view, LibrarySwitch::Action(action), actions);
+            } else {
+                actions.push(action);
+            }
             self.scheme_editor = None;
         } else if cancel {
             self.scheme_editor = None;
@@ -3560,7 +3856,11 @@ impl MapLibraryUi {
         if let Some(text) = import_text {
             match cg_guide::MarkerPackage::parse(&text) {
                 Ok(_) => {
-                    actions.push(UiAction::ImportMarkerSchemeText(text));
+                    self.request_switch(
+                        view,
+                        LibrarySwitch::Action(UiAction::ImportMarkerSchemeText(text)),
+                        actions,
+                    );
                     self.scheme_import = None;
                 }
                 Err(error) => {
@@ -3579,7 +3879,11 @@ impl MapLibraryUi {
                 )
                 .pick_file()
             {
-                actions.push(UiAction::ImportMarkerScheme(path.display().to_string()));
+                self.request_switch(
+                    view,
+                    LibrarySwitch::Action(UiAction::ImportMarkerScheme(path.display().to_string())),
+                    actions,
+                );
                 self.scheme_import = None;
             }
         } else if cancel {
@@ -5794,6 +6098,55 @@ mod tests {
         view
     }
 
+    #[test]
+    fn library_map_border_tracks_the_texture_when_zoomed_and_panned() {
+        let view = library_fixture();
+        let mut state = MapLibraryUi::default();
+        let ctx = egui::Context::default();
+        let theme = Theme::dark();
+        state.synchronize(&view.library.selected.as_ref().unwrap().scene);
+        for (zoom, center) in [(1.0, pos2(2.0, 2.0)), (4.0, pos2(0.5, 1.5))] {
+            state.zoom = zoom;
+            state.center = center;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420.0, 300.0))),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| state.map(ui, &view, &theme, &mut Vec::new()));
+            let id = state.texture.as_ref().unwrap().1.id();
+            let mesh = output
+                .shapes
+                .iter()
+                .find_map(|item| match &item.shape {
+                    Shape::Mesh(mesh) if mesh.texture_id == id => Some(mesh),
+                    _ => None,
+                })
+                .expect("library map texture");
+            let border = output
+                .shapes
+                .iter()
+                .find_map(|item| match &item.shape {
+                    Shape::Path(path)
+                        if path.closed && path.stroke.kind == egui::StrokeKind::Outside =>
+                    {
+                        Some(path)
+                    }
+                    _ => None,
+                })
+                .expect("library map border");
+            assert_eq!(
+                border.stroke,
+                egui::epaint::PathStroke::new(1.5, theme.map_border()).outside()
+            );
+            assert_eq!(border.points.len(), 4);
+            assert!(border
+                .points
+                .iter()
+                .copied()
+                .eq(mesh.vertices.iter().map(|v| v.pos)));
+        }
+    }
+
     fn sidebar_frame(
         ctx: &egui::Context,
         state: &mut MapLibraryUi,
@@ -6358,18 +6711,221 @@ mod tests {
         }
     }
 
+    fn drawing_route(id: Option<&str>) -> MapLibraryUi {
+        MapLibraryUi {
+            route_draft: Some(RouteDraft {
+                id: id.map(str::to_owned),
+                scheme_id: "personal".into(),
+                map_key: r"map\0\59500.dat".into(),
+                name: "路线草稿".into(),
+                note: "保留备注".into(),
+                waypoints: vec![Cell::new(0, 0), Cell::new(1, 1)],
+                direction: RouteDirection::Forward,
+                style: RouteStyle::Recommended,
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn route_draft_blocks_search_exit_and_scheme_clicks_until_confirmed() {
+        let mut view = library_fixture();
+        view.library.results = Arc::new(vec![crate::view_model::LibraryMapView {
+            id: "map:1000".into(),
+            name: "搜索目的地".into(),
+            category: "城镇".into(),
+            region: String::new(),
+            relative_path: "map/0/1000.dat".into(),
+            available: true,
+            gathering_count: 1,
+            gathering_pins: 1,
+            gathering_ranges: 0,
+            annotation_matches: vec![],
+            search_target: Some(LibrarySearchTarget::GatheringRecord("ore".into())),
+        }]);
+        view.library.selected.as_mut().unwrap().static_exits = Some(vec![MapExitView {
+            target_id: Some(1000),
+            target_catalog_id: Some("map:1000".into()),
+            target_name: "出口目的地".into(),
+            cells: vec![Cell::new(3, 3)],
+            caution: false,
+        }]);
+        for label in ["搜索目的地", "出口目的地", "任务标注"] {
+            let ctx = egui::Context::default();
+            Theme::light().apply(&ctx);
+            let mut state = drawing_route(None);
+            let size = vec2(1180.0, 1600.0);
+            let (_, labels) = sidebar_frame(&ctx, &mut state, &view, size, None);
+            let pos = labels
+                .iter()
+                .find(|(text, _)| text.contains(label))
+                .unwrap_or_else(|| panic!("missing {label}: {labels:?}"))
+                .1;
+            sidebar_frame(&ctx, &mut state, &view, size, Some(pos + vec2(4.0, 0.0)));
+            assert!(state.pending_switch.is_some(), "{label}");
+            assert!(state.pending_search_focus.is_none());
+            let mut actions = Vec::new();
+            state.resolve_draft(DraftChoice::Discard, &view, &mut actions);
+            assert!(state.route_draft.is_none());
+            match label {
+                "搜索目的地" => {
+                    assert!(
+                        matches!(actions.as_slice(), [UiAction::SetLibraryGatheringFilter(None), UiAction::OpenLibraryMap(id)] if id == "map:1000")
+                    );
+                    assert!(
+                        matches!(state.pending_search_focus.unwrap().target, LibrarySearchTarget::GatheringRecord(key) if key == "ore")
+                    );
+                }
+                "出口目的地" => assert!(
+                    matches!(actions.as_slice(), [UiAction::OpenLibraryMap(id)] if id == "map:1000")
+                ),
+                _ => assert!(
+                    matches!(actions.as_slice(), [UiAction::SelectAnnotationScheme(id)] if id == "scheme:task")
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn route_draft_waits_for_success_before_switching_scheme_and_map_once() {
+        let mut view = library_fixture();
+        let mut ui = drawing_route(Some("route:existing"));
+        let mut actions = Vec::new();
+        ui.request_switch(
+            &view,
+            LibrarySwitch::Map {
+                id: "map:1000".into(),
+                scheme_id: Some("scheme:task".into()),
+                target: None,
+            },
+            &mut actions,
+        );
+        assert!(actions.is_empty());
+        ui.resolve_draft(DraftChoice::Save, &view, &mut actions);
+        assert!(
+            matches!(actions.as_slice(), [UiAction::SaveMapRoute { id: Some(id), scheme_id, map_key, waypoints, .. }]
+            if id == "route:existing" && scheme_id == "personal" && map_key == r"map\0\59500.dat" && waypoints.len() == 2)
+        );
+        assert!(ui.route_draft.is_some());
+        actions.clear();
+        view.library.route_save_revision += 1;
+        view.library.last_saved_route_id = Some("route:existing".into());
+        ui.apply_route_save_result(&view, &mut actions);
+        ui.apply_route_save_result(&view, &mut actions);
+        assert!(ui.route_draft.is_none());
+        assert!(
+            matches!(actions.as_slice(), [UiAction::SelectAnnotationScheme(scheme), UiAction::OpenLibraryMap(id)]
+            if scheme == "scheme:task" && id == "map:1000")
+        );
+    }
+
+    #[test]
+    fn same_map_hidden_annotation_can_cancel_implicit_scheme_switch() {
+        let view = library_fixture();
+        let mut ui = drawing_route(None);
+        let mut actions = Vec::new();
+        let id = &view.library.selected.as_ref().unwrap().id;
+        ui.request_switch(
+            &view,
+            LibrarySwitch::Map {
+                id: id.clone(),
+                scheme_id: None,
+                target: Some(LibrarySearchTarget::Annotation("annotation:target".into())),
+            },
+            &mut actions,
+        );
+        assert!(ui.pending_switch.is_some());
+        ui.resolve_draft(DraftChoice::Cancel, &view, &mut actions);
+        assert!(ui.pending_search_focus.is_none());
+        assert!(actions.is_empty());
+        ui.request_switch(&view, LibrarySwitch::map(id), &mut actions);
+        assert!(matches!(actions.as_slice(), [UiAction::OpenLibraryMap(_)]));
+        assert!(ui.route_draft.is_some());
+    }
+
+    #[test]
+    fn invalid_or_failed_route_saves_preserve_draft_and_prevent_switch() {
+        let mut view = library_fixture();
+        let mut ui = drawing_route(None);
+        let mut actions = Vec::new();
+        ui.request_switch(&view, LibrarySwitch::map("map:1000"), &mut actions);
+        ui.route_draft.as_mut().unwrap().waypoints.pop();
+        ui.resolve_draft(DraftChoice::Save, &view, &mut actions);
+        assert!(actions.is_empty());
+        ui.route_draft
+            .as_mut()
+            .unwrap()
+            .append(&view, Cell::new(2, 2));
+        ui.resolve_draft(DraftChoice::Save, &view, &mut actions);
+        assert!(matches!(
+            actions.as_slice(),
+            [UiAction::SaveMapRoute { id: None, .. }]
+        ));
+        actions.clear();
+        view.library.route_save_revision += 1;
+        view.library.last_saved_route_id = None;
+        ui.apply_route_save_result(&view, &mut actions);
+        assert!(actions.is_empty());
+        assert!(ui.pending_switch.is_none());
+        assert_eq!(ui.route_draft.as_ref().unwrap().note, "保留备注");
+
+        // A synchronous rejection before disk I/O leaves the previous receipt intact.
+        view.library.last_saved_route_id = Some("route:old".into());
+        ui.resolve_draft(DraftChoice::Save, &view, &mut actions);
+        ui.apply_route_save_result(&view, &mut actions);
+        assert!(ui.route_draft.is_some());
+        assert!(ui.pending_route_save_revision.is_none());
+        assert!(ui.selected_route.is_none());
+
+        // Retrying from the editor must not replay the abandoned map switch.
+        actions.clear();
+        ui.resolve_draft(DraftChoice::Save, &view, &mut actions);
+        view.library.route_save_revision += 1;
+        view.library.last_saved_route_id = Some("route:new".into());
+        ui.apply_route_save_result(&view, &mut actions);
+        assert!(matches!(
+            actions.as_slice(),
+            [UiAction::SaveMapRoute { id: None, .. }]
+        ));
+        assert!(ui.route_draft.is_none());
+        assert_eq!(ui.pending_route_scroll.as_deref(), Some("route:new"));
+    }
+
+    #[test]
+    fn wrong_map_or_scheme_never_appends_or_saves_new_or_existing_route() {
+        for id in [None, Some("route:existing")] {
+            for wrong_map in [true, false] {
+                let mut ui = drawing_route(id);
+                let mut view = library_fixture();
+                if wrong_map {
+                    view.library.selected.as_mut().unwrap().map_key = r"map\0\1000.dat".into();
+                } else {
+                    view.library.selected_annotation_scheme = "scheme:task".into();
+                }
+                ui.route_draft
+                    .as_mut()
+                    .unwrap()
+                    .append(&view, Cell::new(2, 2));
+                let mut actions = Vec::new();
+                ui.resolve_draft(DraftChoice::Save, &view, &mut actions);
+                assert!(actions.is_empty());
+                assert_eq!(ui.route_draft.unwrap().waypoints.len(), 2);
+            }
+        }
+    }
+
     #[test]
     fn saved_route_revision_selects_and_requests_one_scroll_to_the_new_route() {
         let mut ui = MapLibraryUi::default();
         let mut view = ViewModel::default();
         view.library.route_save_revision = 4;
         ui.pending_route_save_revision = Some(4);
-        ui.apply_route_save_result(&view);
+        ui.apply_route_save_result(&view, &mut Vec::new());
         assert_eq!(ui.pending_route_save_revision, Some(4));
 
         view.library.route_save_revision = 5;
         view.library.last_saved_route_id = Some("route:new".to_owned());
-        ui.apply_route_save_result(&view);
+        ui.apply_route_save_result(&view, &mut Vec::new());
         assert_eq!(ui.pending_route_save_revision, None);
         assert_eq!(ui.selected_route.as_deref(), Some("route:new"));
         assert_eq!(ui.pending_route_scroll.as_deref(), Some("route:new"));
@@ -6377,7 +6933,7 @@ mod tests {
         ui.pending_route_save_revision = Some(5);
         view.library.route_save_revision = 6;
         view.library.last_saved_route_id = None;
-        ui.apply_route_save_result(&view);
+        ui.apply_route_save_result(&view, &mut Vec::new());
         assert_eq!(ui.pending_route_save_revision, None);
         assert_eq!(ui.pending_route_scroll.as_deref(), Some("route:new"));
     }

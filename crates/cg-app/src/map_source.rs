@@ -6,6 +6,7 @@ use cg_map::{
     StaticMapKey, TeleportGroup, TerrainMap,
 };
 use cg_route::WorldMapGraph;
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -238,10 +239,28 @@ pub fn classify_native_map(
     catalog_cache: &mut GraphicCatalogCache,
     collision_override: Option<CollisionMode>,
 ) -> (TerrainMap, Option<Arc<GraphicCatalog>>) {
+    classify_with_surface(
+        game_dir,
+        map,
+        map,
+        resources,
+        catalog_cache,
+        collision_override,
+    )
+}
+
+fn classify_with_surface(
+    game_dir: &Path,
+    map: &MapData,
+    surface: &MapData,
+    resources: Option<&ResourceProfile>,
+    catalog_cache: &mut GraphicCatalogCache,
+    collision_override: Option<CollisionMode>,
+) -> (TerrainMap, Option<Arc<GraphicCatalog>>) {
     let collision_mode = collision_override.unwrap_or_else(|| infer_collision_mode(map));
     if collision_mode == CollisionMode::GraphicInfo {
         let catalog = Arc::new(if let Some(resources) = resources {
-            catalog_cache.load_for_map(game_dir, map, resources)
+            catalog_cache.load_for_map(game_dir, surface, resources)
         } else {
             GraphicCatalog::new()
         });
@@ -277,11 +296,11 @@ fn base_from_terrain(map: &MapData, terrain: TerrainMap, dark_mode: bool) -> Loa
 /// explored cells. Without a usable imported map, the local map itself is the
 /// candidate. Dimensions must match the static document; otherwise no native
 /// cell is allowed to touch the static base.
-pub fn select_static_overlay_source(
+pub fn select_static_overlay_source<'a>(
     static_map: &StaticMap,
-    local: Option<&MapData>,
-    imported: Option<&MapData>,
-) -> Option<MapData> {
+    local: Option<&'a MapData>,
+    imported: Option<&'a MapData>,
+) -> Option<Cow<'a, MapData>> {
     let matches = |map: &&MapData| {
         map.width == static_map.width()
             && map.height == static_map.height()
@@ -292,9 +311,10 @@ pub fn select_static_overlay_source(
     let imported = imported.filter(matches);
     let local = local.filter(matches);
     match (local, imported) {
-        (Some(local), Some(imported)) => merge_live_updates_into_imported(local, imported),
-        (None, Some(imported)) => Some(imported.clone()),
-        (Some(local), None) => Some(local.clone()),
+        (Some(local), Some(imported)) => {
+            merge_live_updates_into_imported(local, imported).map(Cow::Owned)
+        }
+        (None, Some(map)) | (Some(map), None) => Some(Cow::Borrowed(map)),
         (None, None) => None,
     }
 }
@@ -313,17 +333,19 @@ pub fn build_static_map_base(
     collision_override: Option<CollisionMode>,
 ) -> LoadedMapBase {
     let native = select_static_overlay_source(static_map, local, imported);
-    let composite = match native.as_ref() {
+    let composite = match native.as_deref() {
         Some(native) => {
-            let (terrain, _) = classify_native_map(
+            let surface = static_map.select_surface(Some(native));
+            let (terrain, _) = classify_with_surface(
                 game_dir,
                 native,
+                &surface,
                 resources,
                 catalog_cache,
                 collision_override,
             );
             static_map
-                .overlay_native(native, &terrain)
+                .compose_surface(surface, Some(&terrain))
                 .unwrap_or_else(|| static_map.static_only())
         }
         None => static_map.static_only(),
@@ -336,20 +358,19 @@ pub fn build_static_composite_base(
     composite: &CompositeMap,
     dark_mode: bool,
 ) -> LoadedMapBase {
-    let terrain = composite.terrain().clone();
+    let terrain = composite.shared_terrain();
     let pixels = MapPixels::from_kinds(
         terrain.width() as usize,
         terrain.height() as usize,
         terrain.kinds(),
         map_colors(dark_mode),
     );
-    let map = composite.as_map_data();
     let mut teleports = find_teleports(&terrain);
     enrich_teleports_for_map(static_map.id(), Some(static_map), &mut teleports);
     LoadedMapBase {
         pixels: Arc::new(pixels),
-        terrain: Arc::new(terrain),
-        stairs: find_stairs(&map),
+        terrain,
+        stairs: find_stairs(composite.surface()),
         teleports,
     }
 }
@@ -538,6 +559,77 @@ mod tests {
         };
 
         assert!(merge_live_updates_into_imported(&local, &imported).is_none());
+    }
+
+    #[test]
+    fn static_overlay_borrows_single_sources_and_shares_the_selected_layers() {
+        let base = StaticMap::from_layers(
+            999_999,
+            0,
+            cg_map::StaticMapKind::Travel,
+            "fixture".to_owned(),
+            false,
+            3,
+            1,
+            vec![10, 11, 12],
+            vec![0; 3],
+            vec![0b101],
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+        let local = MapData {
+            width: 3,
+            height: 1,
+            ground: vec![1, 0, 0],
+            objects: vec![0; 3],
+            flags: vec![0xc100, 0, 0],
+        };
+        let imported = MapData {
+            width: 3,
+            height: 1,
+            ground: vec![2, 3, 0],
+            objects: vec![0, 12000, 0],
+            flags: vec![0xc000, 0xc003, 0],
+        };
+        assert!(select_static_overlay_source(&base, None, None).is_none());
+        for (live, shared, expected) in [
+            (Some(&local), None, &local),
+            (None, Some(&imported), &imported),
+        ] {
+            let source = select_static_overlay_source(&base, live, shared).unwrap();
+            assert!(std::ptr::eq(source.as_ref(), expected));
+        }
+        let merged = select_static_overlay_source(&base, Some(&local), Some(&imported)).unwrap();
+        let terrain =
+            TerrainMap::classify_with_mode(&merged, &GraphicCatalog::new(), CollisionMode::Flags);
+        let surface = base.select_surface(Some(&merged));
+        let pointers = (
+            surface.ground.as_ptr(),
+            surface.objects.as_ptr(),
+            surface.flags.as_ptr(),
+        );
+        let composite = base.compose_surface(surface, Some(&terrain)).unwrap();
+        assert_eq!(
+            pointers,
+            (
+                composite.ground().as_ptr(),
+                composite.objects().as_ptr(),
+                composite.flags().as_ptr()
+            )
+        );
+        assert_eq!(composite.ground(), &[1, 3, 12]);
+        assert_eq!(composite.flags(), &[0xc100, 0xc003, 0]);
+        assert_eq!(composite.explored_cells(), 2);
+        let loaded = build_static_composite_base(&base, &composite, false);
+        assert!(std::ptr::eq(loaded.terrain.as_ref(), composite.terrain()));
+        assert_eq!(loaded.stairs, vec![(Cell::new(1, 0), MarkerKind::StairUp)]);
+        use cg_core::CellKind::{Walkable, Wall};
+        assert_eq!(loaded.terrain.kinds(), &[Wall, Walkable, Walkable]);
+        assert_eq!(
+            base.static_only().terrain().kinds(),
+            &[Walkable, Wall, Walkable]
+        );
     }
 
     #[test]
