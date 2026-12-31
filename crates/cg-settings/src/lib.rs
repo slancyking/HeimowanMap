@@ -48,9 +48,11 @@ pub struct Settings {
     pub window_layout_version: u8,
     pub dark_mode: bool,
     pub npc_visible: bool,
+    pub ground_items_visible: bool,
     pub npc_finder_sound: bool,
     pub follow_player: bool,
     pub stair_guidance: bool,
+    pub sight_visible: bool,
     pub sync_enabled: bool,
     pub gathering_visible: bool,
     pub gathering_mining_visible: bool,
@@ -79,9 +81,11 @@ impl Default for Settings {
             window_layout_version: 0,
             dark_mode: false,
             npc_visible: true,
+            ground_items_visible: true,
             npc_finder_sound: true,
             follow_player: true,
             stair_guidance: true,
+            sight_visible: false,
             sync_enabled: true,
             gathering_visible: false,
             gathering_mining_visible: true,
@@ -320,6 +324,15 @@ mod tests {
             }
             assert_eq!(store.load(), settings);
         }
+    }
+
+    #[test]
+    fn ground_items_default_on_for_legacy_settings_but_respect_explicit_false() {
+        let legacy = decode_settings(r#"{"npc_visible":false}"#).unwrap();
+        assert!(legacy.ground_items_visible);
+        assert!(!legacy.npc_visible);
+        let disabled = decode_settings(r#"{"ground_items_visible":false}"#).unwrap();
+        assert!(!disabled.ground_items_visible);
     }
 
     #[test]

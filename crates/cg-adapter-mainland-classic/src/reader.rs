@@ -112,6 +112,7 @@ pub fn read_mainland_classic_snapshot(
         portals: Vec::new(),
         npc_list_valid: include_npcs && !npcs.is_empty(),
         npcs,
+        ground_items: Vec::new(),
     }
 }
 

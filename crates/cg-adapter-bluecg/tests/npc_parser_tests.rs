@@ -157,6 +157,66 @@ fn excludes_invalid_players_and_non_npc_records() {
 }
 
 #[test]
+fn ground_items_include_chests_and_drops_independently_of_npcs_and_portals() {
+    use cg_adapter_bluecg::reader::read_snapshot_with_items;
+    let mut table = empty_table();
+    set_unit(&mut table, 0, 2, 1, 1, 1, 0x1000, "士兵");
+    set_unit(&mut table, 1, 2, 1, 2, 2, 0x1000, "");
+    for (i, (valid, kind, flags, label, x)) in [
+        (2, 2, 0x400, "木桶", 3),
+        (2, 2, 0x400, "木桶", 3),
+        (2, 2, 0x400, "魔石", 3),
+        (2, 2, 0x400, "寶箱", 5),
+        (2, 8, 0x400, "木桶", 6),
+        (0, 2, 0x400, "木桶", 7),
+        (2, 2, 0x200, "木桶", 8),
+        (2, 2, 0x400, "木桶", -1),
+        (2, 2, 0x400, "黑色寶箱", 9),
+        (2, 2, 0x400, "白色寶箱", 10),
+        (2, 2, 0x400, "   ", 11),
+        (2, 2, 0x400, "", 12),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        set_unit(&mut table, i + 2, valid, kind, x, 3, flags, "");
+        let start = (i + 2) * BLUECG.map_unit_record_size + 201;
+        let bytes = encoding_rs::BIG5.encode(label).0;
+        table[start..start + bytes.len()].copy_from_slice(&bytes);
+    }
+    let mut scene = SceneMemory {
+        table,
+        actor: vec![],
+    };
+    let before = read_snapshot_with_items(&scene, &BLUECG, true, false);
+    assert!(before.ground_items.is_empty());
+    let items_only = read_snapshot_with_items(&scene, &BLUECG, false, true);
+    assert!(items_only.npcs.is_empty() && !items_only.npc_list_valid);
+    let after = read_snapshot_with_items(&scene, &BLUECG, true, true);
+    assert_eq!(items_only.ground_items, after.ground_items);
+    assert_eq!(before.npcs, after.npcs);
+    assert_eq!(before.portals, after.portals);
+    assert_eq!(
+        after
+            .ground_items
+            .iter()
+            .map(|n| (n.name.as_str(), n.cell.east, n.cell.south))
+            .collect::<Vec<_>>(),
+        [
+            ("木桶", 3, 3),
+            ("魔石", 3, 3),
+            ("寶箱", 5, 3),
+            ("黑色寶箱", 9, 3),
+            ("白色寶箱", 10, 3)
+        ]
+    );
+    scene.table.fill(0);
+    assert!(read_snapshot_with_items(&scene, &BLUECG, true, true)
+        .ground_items
+        .is_empty());
+}
+
+#[test]
 fn deduplicates_the_same_cell_and_orders_npcs_by_distance_to_the_player() {
     let mut raw = empty_table();
     set_unit(&mut raw, 0, 2, 1, 10, 10, 0x1000, "遠");

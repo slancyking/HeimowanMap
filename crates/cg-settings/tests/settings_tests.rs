@@ -16,6 +16,7 @@ fn missing_file_loads_defaults_without_creating_file() {
     let settings = store.load();
     assert_eq!(Settings::default(), settings);
     assert!(settings.npc_visible);
+    assert!(settings.ground_items_visible);
     assert!(settings.follow_player);
     assert!(settings.stair_guidance);
     assert!(!root.path().join("portable.json").exists());
@@ -263,6 +264,7 @@ fn missing_and_unknown_fields_are_tolerated() {
     assert!(loaded.npc_visible);
     assert!(loaded.follow_player);
     assert!(loaded.stair_guidance);
+    assert!(!loaded.sight_visible);
     assert!(loaded.map_zooms.is_empty());
 }
 

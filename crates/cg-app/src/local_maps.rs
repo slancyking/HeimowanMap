@@ -1609,6 +1609,7 @@ impl GuideState {
                 .collect(),
             teleports: loaded.base.teleports.clone(),
             npcs: Vec::new(),
+            ground_items: Vec::new(),
             clues: Vec::new(),
             gathering,
         };

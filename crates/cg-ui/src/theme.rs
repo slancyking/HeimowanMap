@@ -35,6 +35,22 @@ pub(crate) fn legend_swatch(ui: &mut egui::Ui, size: f32, color: Color32) {
 }
 
 impl Theme {
+    pub(crate) fn trail(&self) -> Color32 {
+        if self.dark {
+            Color32::from_rgb(255, 153, 213)
+        } else {
+            Color32::from_rgb(166, 33, 118)
+        }
+    }
+
+    pub(crate) fn sight(&self) -> Color32 {
+        if self.dark {
+            Color32::from_rgb(255, 225, 121)
+        } else {
+            Color32::from_rgb(154, 87, 0)
+        }
+    }
+
     pub fn map_border(&self) -> Color32 {
         if self.dark {
             self.muted

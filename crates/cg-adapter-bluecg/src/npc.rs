@@ -1,7 +1,7 @@
 //! Parsing for BlueCG's runtime `map_unit` entity table.
 
 use crate::profile_bluecg::{actor, MapUnitLayout, BLUECG};
-use cg_adapter_api::MemorySource;
+use cg_adapter_api::{GroundItem, MemorySource};
 pub use cg_adapter_api::{Npc, Portal};
 use cg_core::Cell;
 use std::collections::HashMap;
@@ -102,6 +102,54 @@ pub(crate) fn parse_units(
         });
     }
     npcs
+}
+
+/// Ground items, including chests, have their own NUL-terminated Big5 label.
+pub(crate) fn parse_items(raw: &[u8], layout: &MapUnitLayout) -> Vec<GroundItem> {
+    let mut items = Vec::new();
+    for unit in raw
+        .chunks_exact(layout.record_size)
+        .take(layout.max_records)
+    {
+        if read_i16(unit, layout.valid_offset) <= 0
+            || read_i16(unit, layout.type_offset) != layout.item_type
+            || read_i16(unit, layout.flags_offset) != layout.item_flag
+        {
+            continue;
+        }
+        let Some(field) = unit.get(layout.item_name_offset..layout.flags_offset) else {
+            continue;
+        };
+        let Some(end) = field.iter().position(|&byte| byte == 0) else {
+            continue;
+        };
+        let Some(decoded) =
+            encoding_rs::BIG5.decode_without_bom_handling_and_without_replacement(&field[..end])
+        else {
+            continue;
+        };
+        let name = decoded.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            continue;
+        }
+        let east =
+            read_i32(unit, layout.east_key_a_offset) ^ read_i32(unit, layout.east_key_b_offset);
+        let south =
+            read_i32(unit, layout.south_key_a_offset) ^ read_i32(unit, layout.south_key_b_offset);
+        if !(0..=10_000).contains(&east) || !(0..=10_000).contains(&south) {
+            continue;
+        }
+        items.push(GroundItem {
+            name: name.to_owned(),
+            cell: Cell::new(east, south),
+        });
+    }
+    // Distinct drops can share one tile.
+    items.sort_by(|a, b| {
+        (a.cell.south, a.cell.east, &a.name).cmp(&(b.cell.south, b.cell.east, &b.name))
+    });
+    items.dedup();
+    items
 }
 
 fn actor_cell(

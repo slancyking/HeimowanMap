@@ -9,6 +9,7 @@ use crate::maze::MazeSample;
 use crate::npc_finder::{FoundNpc, NpcFinder};
 use crate::online::Online;
 use crate::tasks::{ResolvedTaskMap, TaskState};
+use crate::trail::WalkTrail;
 use crate::update::{CheckOrigin, UpdateManager};
 use cg_clues::chat_log::ChatLogReader;
 use cg_clues::{find_farthest_excluding_arrival, ClueCache};
@@ -113,6 +114,7 @@ pub struct AppController {
     online: Online,
     overlay_cache: OverlayCache,
     snapshot: GameSnapshot,
+    trail: WalkTrail,
     npc_finder: NpcFinder,
     selected_npc: Option<FoundNpc>,
     route: Option<Arc<RoutePlan>>,
@@ -280,6 +282,7 @@ impl AppController {
             online,
             overlay_cache: OverlayCache::default(),
             snapshot: GameSnapshot::default(),
+            trail: WalkTrail::default(),
             npc_finder: NpcFinder::default(),
             selected_npc: None,
             route: None,
@@ -463,6 +466,7 @@ impl AppController {
                     self.window_title_for_log(process_id)
                 );
                 self.selected_process_id = Some(process_id);
+                self.trail = WalkTrail::default();
                 self.npc_finder.reset_session();
                 self.selected_npc = None;
                 self.tracker.start(process_id);
@@ -502,6 +506,7 @@ impl AppController {
                     self.selected_process_id
                 );
                 self.tracker.stop();
+                self.trail = WalkTrail::default();
                 self.target_from_sharing = false;
                 // Stop the session, including the transient fallback line, without opting out.
                 self.online = Online::from_settings(&self.settings);
@@ -530,6 +535,21 @@ impl AppController {
                 self.save_settings();
                 self.last_poll = None;
             }
+            UiAction::SetGroundItemsVisible(visible) => {
+                self.settings.ground_items_visible = visible;
+                if !visible {
+                    self.snapshot.ground_items.clear();
+                    if self
+                        .tracker
+                        .selected_item()
+                        .is_some_and(|key| key.starts_with("ground-item:"))
+                    {
+                        self.apply(UiAction::CancelNavigation);
+                    }
+                }
+                self.save_settings();
+                self.last_poll = None;
+            }
             UiAction::StartNpcFinder {
                 name,
                 exact,
@@ -540,7 +560,7 @@ impl AppController {
                         if self.npc_finder.start(&name, &path, exact, continuous) {
                             log::info!(
                                 target: "heimowan_map::runtime",
-                                "[操作] 开始寻找 NPC：name={name:?}，完整匹配={exact}，持续寻找={continuous}，map={path:?}"
+                                "[操作] 开始寻找 NPC：完整匹配={exact}，持续寻找={continuous}，map={path:?}"
                             );
                             self.last_poll = None;
                         }
@@ -580,6 +600,23 @@ impl AppController {
             UiAction::SetStairGuidance(enabled) => {
                 self.settings.stair_guidance = enabled;
                 self.save_settings();
+            }
+            UiAction::SetSightVisible(visible) => {
+                self.settings.sight_visible = visible;
+                self.save_settings();
+            }
+            UiAction::SetTrailRecording(recording) => {
+                self.trail.interrupt();
+                self.trail.recording = recording;
+                if recording {
+                    self.trail.hidden = false;
+                    self.record_trail_position();
+                }
+            }
+            UiAction::SetTrailVisible(visible) => self.trail.hidden = !visible,
+            UiAction::ClearCurrentTrail => {
+                self.trail.clear_current();
+                self.record_trail_position();
             }
             UiAction::SetGatheringVisible(visible) => {
                 self.settings.gathering_visible = visible;
@@ -1187,7 +1224,7 @@ impl AppController {
             self.selected_npc = None;
             return;
         }
-        npc.refresh(&self.snapshot.npcs);
+        npc.refresh_marker(&self.snapshot.npcs);
         let cell = npc.cell;
         if self.tracker.target() != Some(cell) {
             self.set_marker_target(format!("npc:{}:{}", cell.east, cell.south), cell);
@@ -1220,7 +1257,8 @@ impl AppController {
         };
         let current = self.npc_finder.visible_cell();
         let manual_route = !following && !self.automatic_target && self.tracker.target().is_some();
-        let auto_navigate = discovered && !(self.npc_finder.continuous() && manual_route);
+        let auto_navigate =
+            discovered && !(self.npc_finder.preserves_manual_route() && manual_route);
         if discovered {
             log::info!(
                 target: "heimowan_map::runtime",
@@ -1625,6 +1663,22 @@ impl AppController {
             } else {
                 Vec::new()
             };
+            let ground_items = if self.settings.ground_items_visible {
+                self.snapshot
+                    .ground_items
+                    .iter()
+                    .map(|item| NamedPoint {
+                        cell: item.cell,
+                        name: self.game_text(&item.name),
+                        key: format!(
+                            "ground-item:{}:{}:{}",
+                            item.cell.east, item.cell.south, item.name
+                        ),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let nearest_teleport_stone = self.snapshot.player.and_then(|player| {
                 loaded
                     .stairs
@@ -1673,6 +1727,7 @@ impl AppController {
                 stairs,
                 teleports: loaded.teleports.clone(),
                 npcs,
+                ground_items,
                 clues,
                 gathering: if profile_content_enabled {
                     live_gathering.clone()
@@ -1815,6 +1870,7 @@ impl AppController {
                 .unwrap_or_else(|| self.ui_text("只读检测运行中")),
             active_client: self.active_client(),
             npc_supported: client_capabilities(self.active_client()).dynamic_npcs,
+            ground_items_supported: client_capabilities(self.active_client()).ground_items,
             support_author_available: client_capabilities(self.active_client()).author_support,
             elevation_available: self.elevation_available,
             identity_display: self.game_text(&self.tracker.display_name()),
@@ -1826,10 +1882,13 @@ impl AppController {
             selected_key: self.selected_marker_key().map(str::to_owned),
             selected_cell: self.selected_cell,
             npc_visible: self.settings.npc_visible,
+            ground_items_visible: self.settings.ground_items_visible,
             npc_finder: self.npc_finder_view(),
             chinese_script: self.settings.game_text_script,
             follow_player: self.settings.follow_player,
             stair_guidance: self.settings.stair_guidance,
+            sight_visible: self.settings.sight_visible,
+            trail: self.trail.view(),
             gathering_visible: self.settings.gathering_visible,
             gathering_visibility,
             gathering_areas,
@@ -1929,6 +1988,14 @@ impl AppController {
         // A sample belongs to this read, never replay it as a second observation.
         self.maze_sample = None;
         let outcome = self.read_selected_window(now);
+        if outcome == PollOutcome::Fresh {
+            self.record_trail_position();
+        } else if let Some(path) = self.tracker.visible_map_path() {
+            // A map change can be known before the first valid player position.
+            self.trail.observe(path, self.tracker.identity(), None);
+        } else {
+            self.trail.interrupt();
+        }
         if outcome == PollOutcome::Unavailable && self.online.enabled() {
             self.online.pause("等待读取当前地图");
         }
@@ -2009,7 +2076,8 @@ impl AppController {
         let Some((_, reader)) = self.reader.as_ref() else {
             return PollOutcome::Unavailable;
         };
-        let mut snapshot = reader.read(self.should_read_npcs());
+        let mut snapshot =
+            reader.read_with_items(self.should_read_npcs(), self.settings.ground_items_visible);
         let raw_map_path = snapshot.map_path.clone();
         let title_line_name = extract_line_name(&title, "");
         let memory_line_name = snapshot.memory_identity.line_name.trim();
@@ -2094,6 +2162,7 @@ impl AppController {
             snapshot.player = self.snapshot.player;
             snapshot.portals = self.snapshot.portals.clone();
             snapshot.npcs = self.snapshot.npcs.clone();
+            snapshot.ground_items = self.snapshot.ground_items.clone();
             snapshot.npc_list_valid = false;
             snapshot.collision_mode = self.snapshot.collision_mode;
         }
@@ -2221,6 +2290,19 @@ impl AppController {
         }
     }
 
+    fn record_trail_position(&mut self) {
+        let Some(path) = self.tracker.visible_map_path() else {
+            self.trail.interrupt();
+            return;
+        };
+        let position = self.snapshot.player.filter(|cell| {
+            self.loaded.as_ref().is_some_and(|map| {
+                map.key.eq_ignore_ascii_case(path) && map.terrain.contains(cell.east, cell.south)
+            })
+        });
+        self.trail.observe(path, self.tracker.identity(), position);
+    }
+
     fn poll_player(&mut self) {
         if self.tracker.connection() != ConnectionState::Online {
             return;
@@ -2228,10 +2310,22 @@ impl AppController {
         let Some((_, reader)) = self.reader.as_ref() else {
             return;
         };
-        let Some(player) = reader.read_player_if_active() else {
+        let position = if self.trail.recording {
+            // Fast reads can run between a warp and the next full snapshot.
+            self.tracker
+                .visible_map_path()
+                .and_then(|path| reader.read_player_on_map(path))
+        } else {
+            reader.read_player_if_active()
+        };
+        let Some(player) = position else {
+            self.trail.interrupt();
             return;
         };
         self.snapshot.player = Some(player);
+        if self.trail.recording {
+            self.record_trail_position();
+        }
     }
 
     fn refresh_windows(&mut self) {
@@ -3105,6 +3199,10 @@ mod tests {
     use tempfile::TempDir;
 
     fn controller_with_map(temp: &TempDir) -> AppController {
+        controller_with_square_map(temp, 4)
+    }
+
+    fn controller_with_square_map(temp: &TempDir, side: usize) -> AppController {
         let mut controller = AppController {
             settings_store: SettingsStore::new(
                 temp.path().join("portable.json"),
@@ -3132,6 +3230,7 @@ mod tests {
                 player: Some(Cell::new(0, 0)),
                 ..GameSnapshot::default()
             },
+            trail: WalkTrail::default(),
             npc_finder: NpcFinder::default(),
             selected_npc: None,
             route: None,
@@ -3162,16 +3261,16 @@ mod tests {
             update: UpdateManager::new("test", ClientKind::BlueCg, temp.path().join("data")),
         };
         let map = MapData {
-            width: 4,
-            height: 4,
-            ground: vec![1; 16],
-            objects: vec![0; 16],
-            flags: vec![0xC000; 16],
+            width: side as i32,
+            height: side as i32,
+            ground: vec![1; side * side],
+            objects: vec![0; side * side],
+            flags: vec![0xC000; side * side],
         };
         let terrain = Arc::new(TerrainMap::classify(&map, &cg_map::GraphicCatalog::new()));
         let pixels = Arc::new(MapPixels::from_kinds(
-            4,
-            4,
+            side,
+            side,
             terrain.kinds(),
             MapColors::default(),
         ));
@@ -3197,6 +3296,63 @@ mod tests {
             map_path: Some("map\\0\\1.dat"),
         });
         controller
+    }
+
+    #[test]
+    fn ground_items_are_independent_of_npc_visibility_search_and_session() {
+        let temp = TempDir::new().unwrap();
+        let mut c = controller_with_map(&temp);
+        c.settings.npc_visible = false;
+        c.apply(UiAction::SetGroundItemsVisible(true));
+        assert!(!c.should_read_npcs());
+        let cell = Cell::new(1, 2);
+        c.snapshot.ground_items.push(cg_adapter_api::GroundItem {
+            name: "白色寶箱".into(),
+            cell,
+        });
+        c.apply(UiAction::StartNpcFinder {
+            name: "宝箱".into(),
+            exact: false,
+            continuous: true,
+        });
+        c.advance_npc_finder();
+        let view = c.view_model();
+        assert!(view.ground_items_visible && !view.npc_visible);
+        assert!(view.npc_finder.available_names.is_empty());
+        assert!(c.npc_finder.searching() && c.tracker.target().is_none());
+        let scene = view.scene.unwrap();
+        assert!(scene.npcs.is_empty());
+        assert_eq!(scene.ground_items.len(), 1);
+        let point = &scene.ground_items[0];
+        assert_eq!(point.cell, cell);
+        c.apply(UiAction::SelectItem {
+            key: point.key.clone(),
+            cell,
+        });
+        assert_eq!(c.tracker.target(), Some(cell));
+        assert!(c.selected_npc.is_none());
+        c.apply(UiAction::SetGroundItemsVisible(false));
+        assert!(c.tracker.target().is_none());
+        assert!(c.view_model().scene.unwrap().ground_items.is_empty());
+        assert!(c.npc_finder.searching());
+        c.apply(UiAction::SetGroundItemsVisible(true));
+        c.apply(UiAction::Stop);
+        assert!(c.view_model().ground_items_visible);
+        assert!(!c.view_model().npc_visible);
+    }
+
+    #[test]
+    fn hiding_ground_items_keeps_unrelated_navigation() {
+        let temp = TempDir::new().unwrap();
+        let mut c = controller_with_map(&temp);
+        c.apply(UiAction::SetGroundItemsVisible(true));
+        let cell = Cell::new(2, 2);
+        c.apply(UiAction::SelectItem {
+            key: "stair:2:2".into(),
+            cell,
+        });
+        c.apply(UiAction::SetGroundItemsVisible(false));
+        assert_eq!(c.tracker.target(), Some(cell));
     }
 
     #[test]
@@ -3315,13 +3471,13 @@ mod tests {
         assert_eq!(controller.npc_finder_notification_serial(), 1);
     }
 
-    fn start_continuous_search(temp: &TempDir) -> AppController {
+    fn start_doctor_search(temp: &TempDir, continuous: bool) -> AppController {
         let mut c = controller_with_map(temp);
         c.settings.npc_visible = false;
         c.apply(UiAction::StartNpcFinder {
             name: "医师".into(),
             exact: true,
-            continuous: true,
+            continuous,
         });
         c.snapshot.npcs = vec![cg_adapter_api::Npc {
             name: "医师".into(),
@@ -3332,14 +3488,53 @@ mod tests {
         }];
         c.advance_npc_finder();
         assert_eq!(c.npc_finder_notification_serial(), 1);
-        assert!(c.following_npc() && c.npc_finder_view().continuous);
+        assert!(c.following_npc());
+        assert_eq!(c.npc_finder_view().continuous, continuous);
         c
+    }
+
+    #[test]
+    fn npc_finder_releases_nearby_route_on_first_valid_absence_and_navigates_again() {
+        let temp = TempDir::new().unwrap();
+        let mut c = start_doctor_search(&temp, false);
+        let mut npc = c.snapshot.npcs.pop().unwrap();
+        c.snapshot.npc_list_valid = false;
+        c.advance_npc_finder();
+        assert_eq!(c.npc_finder.visible_cell(), Some(Cell::new(1, 2)));
+        c.snapshot.npc_list_valid = true;
+        let player = c.snapshot.player.take();
+        c.advance_npc_finder();
+        assert!(c.following_npc());
+        c.snapshot.player = player;
+        c.advance_npc_finder();
+        assert!(matches!(
+            c.npc_finder_view().state,
+            NpcFinderViewState::Searching { .. }
+        ));
+        assert!(c.should_read_npcs());
+        assert!(c.tracker.target().is_none() && c.tracker.selected_item().is_none());
+        assert!(c.route.is_none() && c.selected_cell.is_none());
+        assert_eq!(c.npc_finder_notification_serial(), 1);
+
+        npc.east = 3;
+        npc.unit_id = 42;
+        npc.model_id = 99;
+        c.snapshot.npcs.push(npc);
+        c.advance_npc_finder();
+        assert_eq!(c.view_model().route.unwrap().target, Cell::new(3, 2));
+        assert_eq!(c.npc_finder_notification_serial(), 2);
+        c.apply(UiAction::DismissNpcFinder);
+        c.snapshot.npcs.clear();
+        c.advance_npc_finder();
+        assert!(c.route.is_none() && c.npc_finder.searching());
+        c.apply(UiAction::StopNpcFinder);
+        assert!(!c.should_read_npcs());
     }
 
     #[test]
     fn continuous_search_waits_for_fresh_reads_then_releases_only_its_own_route() {
         let temp = TempDir::new().unwrap();
-        let mut c = start_continuous_search(&temp);
+        let mut c = start_doctor_search(&temp, true);
         c.apply(UiAction::DismissNpcFinder);
         let mut npc = c.snapshot.npcs.pop().unwrap();
         c.snapshot.npc_list_valid = false;
@@ -3382,9 +3577,15 @@ mod tests {
     }
 
     #[test]
-    fn continuous_search_keeps_a_manual_route_until_user_chooses_the_new_target() {
+    fn npc_finder_retries_keep_a_manual_route_until_user_chooses_the_new_target() {
+        for continuous in [false, true] {
+            check_manual_route_during_retry(continuous);
+        }
+    }
+
+    fn check_manual_route_during_retry(continuous: bool) {
         let temp = TempDir::new().unwrap();
-        let mut c = start_continuous_search(&temp);
+        let mut c = start_doctor_search(&temp, continuous);
         let manual = Cell::new(3, 3);
         c.apply(UiAction::Navigate(manual));
         let mut npc = c.snapshot.npcs.pop().unwrap();
@@ -3480,9 +3681,10 @@ mod tests {
     }
 
     #[test]
-    fn npc_finder_replans_when_the_only_matching_unit_is_recreated() {
+    fn npc_finder_replans_when_the_only_matching_distant_unit_is_recreated() {
         let temp = TempDir::new().unwrap();
-        let mut controller = controller_with_map(&temp);
+        let mut controller = controller_with_square_map(&temp, 10);
+        controller.snapshot.player = Some(Cell::new(9, 9));
         controller.settings.npc_visible = false;
         controller.apply(UiAction::StartNpcFinder {
             continuous: false,
@@ -3604,9 +3806,10 @@ mod tests {
     }
 
     #[test]
-    fn npc_finder_updates_route_and_keeps_last_seen_position_after_dismissal() {
+    fn npc_finder_updates_route_and_keeps_distant_position_after_dismissal() {
         let temp = TempDir::new().unwrap();
-        let mut controller = controller_with_map(&temp);
+        let mut controller = controller_with_square_map(&temp, 10);
+        controller.snapshot.player = Some(Cell::new(9, 9));
         controller.settings.npc_visible = false;
         controller.apply(UiAction::StartNpcFinder {
             continuous: false,
@@ -3937,6 +4140,45 @@ mod tests {
     }
 
     #[test]
+    fn trail_starts_here_and_preserves_navigation_when_hidden_paused_or_cleared() {
+        let temp = TempDir::new().unwrap();
+        let mut c = controller_with_map(&temp);
+        let goal = Cell::new(3, 3);
+        c.apply(UiAction::Navigate(goal));
+        let walk = |c: &mut AppController, x| {
+            c.snapshot.player = Some(Cell::new(x, 0));
+            c.record_trail_position();
+        };
+        walk(&mut c, 1);
+        c.apply(UiAction::SetTrailRecording(true));
+        walk(&mut c, 2);
+        assert_eq!(
+            *c.view_model().trail.segments,
+            [[Cell::new(1, 0), Cell::new(2, 0)]]
+        );
+        c.apply(UiAction::SetTrailVisible(false));
+        walk(&mut c, 3);
+        let view = c.view_model();
+        assert!(view.trail.hidden && view.trail.recording);
+        assert_eq!(view.trail.steps, 2);
+        c.apply(UiAction::SetTrailRecording(false));
+        walk(&mut c, 2);
+        c.apply(UiAction::SetTrailRecording(true));
+        assert_eq!(c.view_model().trail.steps, 2);
+        c.apply(UiAction::ClearCurrentTrail);
+        assert!(c.view_model().trail.segments.is_empty());
+        walk(&mut c, 1);
+        assert_eq!(c.view_model().trail.steps, 1);
+        assert_eq!(c.view_model().route.unwrap().target, goal);
+        walk(&mut c, -1);
+        walk(&mut c, 0);
+        assert_eq!(c.view_model().trail.steps, 1);
+        c.apply(UiAction::Stop);
+        let trail = c.view_model().trail;
+        assert!(!trail.recording && trail.map_count == 0);
+    }
+
+    #[test]
     fn checkbox_preferences_are_saved_and_reloaded() {
         let temp = TempDir::new().unwrap();
         let mut controller = controller_with_map(&temp);
@@ -3945,17 +4187,25 @@ mod tests {
             SettingsStore::new(settings_path.clone(), settings_path.clone());
 
         controller.apply(UiAction::SetNpcVisible(false));
+        assert!(controller.view_model().ground_items_visible);
+        controller.apply(UiAction::SetGroundItemsVisible(false));
         controller.apply(UiAction::SetFollow(false));
         controller.apply(UiAction::SetStairGuidance(false));
+        assert!(!controller.view_model().sight_visible);
+        controller.apply(UiAction::SetSightVisible(true));
 
         let view = controller.view_model();
         assert!(!view.npc_visible);
+        assert!(!view.ground_items_visible);
         assert!(!view.follow_player);
         assert!(!view.stair_guidance);
+        assert!(view.sight_visible);
         let reloaded = SettingsStore::new(settings_path.clone(), settings_path).load();
         assert!(!reloaded.npc_visible);
+        assert!(!reloaded.ground_items_visible);
         assert!(!reloaded.follow_player);
         assert!(!reloaded.stair_guidance);
+        assert!(reloaded.sight_visible);
         assert!(!temp.path().join("fallback.json").exists());
     }
 

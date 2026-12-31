@@ -3,8 +3,16 @@ use cg_core::chinese::{normalize_npc_name, NpcNameQuery};
 use cg_core::Cell;
 use std::collections::HashSet;
 
-// Only fresh NPC lists count. A transient loss of sight must not alert again.
+// A diagonal step counts as one tile, as in the map's direction hints.
+const NEARBY_TILES: u32 = 5;
+// Continuous mode retries at any distance, but ignores brief gaps.
 const MISSES_BEFORE_RETRY: u8 = 3;
+
+enum Tracking<'a> {
+    Keep,
+    Retry,
+    SwitchTo(&'a Npc),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoundNpc {
@@ -21,7 +29,7 @@ pub struct FoundNpc {
 }
 
 impl FoundNpc {
-    fn new(search: Search, npc: &Npc, mut matches: Vec<&Npc>) -> Self {
+    fn new(search: Search, npc: &Npc, matches: &[&Npc]) -> Self {
         let mut found = Self {
             search,
             unit_id: npc.unit_id,
@@ -34,8 +42,7 @@ impl FoundNpc {
             in_sight: true,
             missed_reads: 0,
         };
-        found.retain_same_name(&mut matches);
-        found.remember_neighbors(&matches);
+        found.remember_neighbors(matches);
         found
     }
 
@@ -48,16 +55,18 @@ impl FoundNpc {
             target_name: npc.name.clone(),
             query: NpcNameQuery::new(&npc.name, true)?,
             continuous: false,
+            retry: false,
         };
         let matches = search.matches(npcs);
-        Some(Self::new(search, npc, matches))
+        Some(Self::new(search, npc, &matches))
     }
 
     pub fn on_map(&self, path: &str) -> bool {
         self.search.map_key.eq_ignore_ascii_case(path)
     }
 
-    // Never adopt a known neighbour when the original unit disappears.
+    // Include partial matches so a known neighbour is not mistaken for a
+    // newly spawned target when the original leaves sight at a distance.
     fn remember_neighbors(&mut self, matches: &[&Npc]) {
         if self.unit_id != 0 {
             if self.in_sight && !self.search.continuous {
@@ -70,32 +79,75 @@ impl FoundNpc {
             }
         } else {
             self.other_cells.clear();
-            self.other_cells.extend(
-                matches
-                    .iter()
-                    .filter(|npc| npc.model_id == self.model_id)
-                    .map(|npc| Cell::new(npc.east, npc.south))
-                    .filter(|&cell| cell != self.cell),
-            );
+            for npc in matches {
+                let cell = Cell::new(npc.east, npc.south);
+                if cell != self.cell && npc.model_id == self.model_id && self.same_name(npc) {
+                    self.other_cells.push(cell);
+                }
+            }
         }
     }
 
     // After discovery track the full name, even for a partial search.
-    fn retain_same_name(&self, matches: &mut Vec<&Npc>) {
-        if !self.search.query.exact {
-            let full_name = normalize_npc_name(&self.name);
-            matches
-                .retain(|npc| npc.name == self.name || normalize_npc_name(&npc.name) == full_name);
-        }
+    fn same_name(&self, npc: &Npc) -> bool {
+        self.search.query.exact
+            || npc.name == self.name
+            || normalize_npc_name(&npc.name) == normalize_npc_name(&self.name)
     }
 
-    pub fn refresh(&mut self, npcs: &[Npc]) {
-        let mut matches = self.search.matches(npcs);
-        self.matching_count = matches.len();
-        self.retain_same_name(&mut matches);
-        let selected = matches
+    fn nearby(&self, player: Cell) -> bool {
+        self.cell
+            .east
+            .abs_diff(player.east)
+            .max(self.cell.south.abs_diff(player.south))
+            <= NEARBY_TILES
+    }
+
+    pub fn refresh_marker(&mut self, npcs: &[Npc]) {
+        self.refresh(&self.search.matches(npcs), true);
+    }
+
+    fn refresh_search<'a>(&mut self, matches: &[&'a Npc], player: Option<Cell>) -> Tracking<'a> {
+        let nearby = player.is_some_and(|cell| self.nearby(cell));
+        let had_neighbors = self.matching_count > usize::from(self.in_sight);
+        self.refresh(matches, !nearby && !self.search.continuous);
+        if self.in_sight {
+            return Tracking::Keep;
+        }
+        if self.search.continuous {
+            return if self.missed_reads >= MISSES_BEFORE_RETRY {
+                Tracking::Retry
+            } else {
+                Tracking::Keep
+            };
+        }
+        if nearby {
+            return Tracking::Retry;
+        }
+        let Some(player) = player else {
+            return Tracking::Keep;
+        };
+        // Keep the distant waypoint unless a new match appears. Without IDs
+        // we can only tell it is new if no other match was visible before.
+        matches
             .iter()
             .copied()
+            .filter(|npc| {
+                if npc.unit_id == 0 || self.unit_id == 0 {
+                    !had_neighbors
+                } else {
+                    !self.other_unit_ids.contains(&npc.unit_id)
+                }
+            })
+            .min_by_key(|npc| distance_key(npc, Some(player)))
+            .map_or(Tracking::Keep, Tracking::SwitchTo)
+    }
+
+    fn refresh(&mut self, matches: &[&Npc], allow_replacement: bool) {
+        self.matching_count = matches.len();
+        let same_name = matches.iter().copied().filter(|npc| self.same_name(npc));
+        let selected = same_name
+            .clone()
             .filter(|npc| {
                 if self.unit_id != 0 {
                     npc.unit_id == self.unit_id
@@ -108,12 +160,12 @@ impl FoundNpc {
             })
             .min_by_key(|npc| distance_key(npc, Some(self.cell)))
             .or_else(|| {
-                // Ordinary tracking accepts a unique replacement. Continuous
-                // searches must first confirm that the original ID disappeared.
-                if self.unit_id == 0 || self.search.continuous {
+                // A fresh search must rank all matches by the original query,
+                // not silently prefer a lookalike with a different ID.
+                if self.unit_id == 0 || !allow_replacement {
                     return None;
                 }
-                let mut replacements = matches.iter().copied().filter(|npc| {
+                let mut replacements = same_name.filter(|npc| {
                     npc.model_id == self.model_id && !self.other_unit_ids.contains(&npc.unit_id)
                 });
                 let replacement = replacements.next()?;
@@ -134,7 +186,7 @@ impl FoundNpc {
         } else if self.search.continuous {
             self.missed_reads = self.missed_reads.saturating_add(1);
         }
-        self.remember_neighbors(&matches);
+        self.remember_neighbors(matches);
     }
 }
 
@@ -144,6 +196,7 @@ struct Search {
     target_name: String,
     query: NpcNameQuery,
     continuous: bool,
+    retry: bool,
 }
 
 impl Search {
@@ -180,34 +233,52 @@ impl NpcFinder {
             target_name: name.trim().to_owned(),
             query,
             continuous,
+            retry: false,
         });
         true
     }
 
     /// Only a new discovery can take over navigation and trigger a notification.
     pub fn observe(&mut self, npcs: &[Npc], player: Option<Cell>) -> bool {
-        if let Some(found) = &mut self.tracked {
-            found.refresh(npcs);
-            // A pending user query always wins over a previous moving route.
-            if self.search.is_none() && found.missed_reads >= MISSES_BEFORE_RETRY {
-                log::info!(target: "heimowan_map::runtime",
-                    "[NPC 寻找] 连续 {} 次未见原目标，按原条件重新寻找", found.missed_reads);
-                self.alert_open = false;
-                self.search = self.tracked.take().map(|npc| npc.search);
+        if let Some(mut found) = self.tracked.take() {
+            let matches = found.search.matches(npcs);
+            match found.refresh_search(&matches, player) {
+                Tracking::Retry => {
+                    self.alert_open = false;
+                    // Drop the old route, but never replace a newer user query.
+                    if self.search.is_none() {
+                        found.search.retry = true;
+                        return self.select_nearest(found.search, &matches, player);
+                    }
+                }
+                Tracking::SwitchTo(npc) if self.search.is_none() => {
+                    found.search.retry = true;
+                    self.discover(found.search, npc, &matches);
+                    return true;
+                }
+                Tracking::Keep | Tracking::SwitchTo(_) => self.tracked = Some(found),
             }
         }
-        // Search this same list so a nearby replacement can be selected now.
-        if let Some(search) = self.search.take() {
-            let matches = search.matches(npcs);
-            if let Some(&npc) = matches.iter().min_by_key(|npc| distance_key(npc, player)) {
-                self.tracked = Some(FoundNpc::new(search, npc, matches));
-                self.alert_open = true;
-                self.notification_serial += 1;
-                return true;
-            }
-            self.search = Some(search);
+        let Some(search) = self.search.take() else {
+            return false;
+        };
+        let matches = search.matches(npcs);
+        self.select_nearest(search, &matches, player)
+    }
+
+    fn select_nearest(&mut self, search: Search, matches: &[&Npc], player: Option<Cell>) -> bool {
+        if let Some(&npc) = matches.iter().min_by_key(|npc| distance_key(npc, player)) {
+            self.discover(search, npc, matches);
+            return true;
         }
+        self.search = Some(search);
         false
+    }
+
+    fn discover(&mut self, search: Search, npc: &Npc, matches: &[&Npc]) {
+        self.tracked = Some(FoundNpc::new(search, npc, matches));
+        self.alert_open = true;
+        self.notification_serial += 1;
     }
 
     pub fn searching(&self) -> bool {
@@ -249,6 +320,11 @@ impl NpcFinder {
         self.current_search().is_some_and(|s| s.continuous)
     }
 
+    pub fn preserves_manual_route(&self) -> bool {
+        self.current_search()
+            .is_some_and(|s| s.continuous || s.retry)
+    }
+
     pub fn map_matches(&self, path: &str) -> bool {
         self.current_search()
             .is_some_and(|session| session.map_key.eq_ignore_ascii_case(path))
@@ -269,6 +345,7 @@ impl NpcFinder {
         }
         if let Some(search) = &mut self.search {
             search.map_key = path.to_owned();
+            search.retry = false;
         }
         self.alert_open = false;
     }
@@ -328,7 +405,7 @@ mod tests {
     }
 
     #[test]
-    fn partial_matches_choose_nearest_then_follow_only_the_selected_name() {
+    fn partial_matches_keep_the_selected_name_while_out_of_range() {
         let mut finder = NpcFinder::default();
         let player = Some(Cell::new(0, 0));
         assert!(!finder.start("　 ", "map-a", false, false));
@@ -337,7 +414,8 @@ mod tests {
         assert!(finder.observe(&others, player));
         assert_eq!(finder.found().unwrap().matching_count, 2);
         assert_eq!(finder.found().unwrap().name, "仓库管理员助手");
-        assert!(!finder.observe(&[npc("仓库管理员", 2, 2)], player));
+        let distant = Some(Cell::new(7, 2));
+        assert!(!finder.observe(&[npc("仓库管理员", 2, 2)], distant));
         assert!(!finder.found().unwrap().in_sight);
         assert_eq!(finder.tracked_cell(), Some(Cell::new(1, 2)));
         assert!(!finder.observe(&[npc("倉庫管理員助手", 3, 2)], player));
@@ -368,7 +446,7 @@ mod tests {
         assert_eq!(finder.notification_serial(), 1);
         assert_eq!(finder.found().unwrap().cell, Cell::new(3, 1));
         assert_eq!(finder.found().unwrap().matching_count, 2);
-        assert!(!finder.observe(&[], Some(Cell::new(0, 0))));
+        assert!(!finder.observe(&[], Some(Cell::new(9, 1))));
         assert_eq!(finder.notification_serial(), 1);
         assert!(finder.found().is_some());
     }
@@ -381,7 +459,7 @@ mod tests {
             unit_id,
             ..npc("医师", east, 1)
         };
-        let player = Some(Cell::new(0, 0));
+        let player = Some(Cell::new(0, 8));
         assert!(finder.observe(&[doctor(5, 2), doctor(6, 4)], player));
         assert!(!finder.observe(&[doctor(6, 1), doctor(5, 3)], player));
         assert_eq!(finder.found().unwrap().cell, Cell::new(3, 1));
@@ -447,6 +525,79 @@ mod tests {
             model_id: 31,
             ..npc("巡逻守卫", east, 2)
         }
+    }
+
+    #[test]
+    fn default_search_keeps_distant_position_until_within_five_steps() {
+        let mut finder = NpcFinder::default();
+        finder.start("巡逻守卫", "map-a", true, false);
+        let far = Some(Cell::new(2, 7));
+        assert!(finder.observe(&[guard(1, 8)], far));
+        for _ in 0..5 {
+            assert!(!finder.observe(&[], far));
+            assert_eq!(finder.tracked_cell(), Some(Cell::new(8, 2)));
+            assert!(!finder.found().unwrap().in_sight);
+        }
+        // Five diagonal steps from the last known tile count as nearby.
+        let near = Some(Cell::new(3, 7));
+        assert!(!finder.observe(&[], near));
+        assert!(finder.searching() && finder.exact() && !finder.continuous());
+        assert!(finder.found().is_none() && finder.tracked_cell().is_none());
+        assert!(!finder.observe(&[npc("巡逻守卫队长", 4, 7)], near));
+        assert!(finder.observe(&[guard(42, 4)], near));
+        assert_eq!(finder.visible_cell(), Some(Cell::new(4, 2)));
+        assert_eq!(finder.notification_serial(), 2);
+    }
+
+    #[test]
+    fn distant_waypoint_yields_to_a_new_keyword_match_but_not_a_known_neighbor() {
+        let mut finder = NpcFinder::default();
+        let player = Some(Cell::new(0, 0));
+        finder.start("守卫", "map-a", false, false);
+        assert!(finder.observe(&[guard(1, 7), guard(2, 9)], player));
+        assert!(!finder.observe(&[], player));
+        assert!(!finder.observe(&[guard(2, 1)], player));
+        assert_eq!(finder.tracked_cell(), Some(Cell::new(7, 2)));
+        let new_unit = Npc {
+            unit_id: 3,
+            model_id: 42,
+            ..npc("北门守卫", 4, 2)
+        };
+        assert!(finder.observe(&[guard(2, 1), new_unit], player));
+        assert_eq!(finder.visible_cell(), Some(Cell::new(4, 2)));
+        assert_eq!(finder.notification_serial(), 2);
+    }
+
+    #[test]
+    fn nearby_loss_reuses_the_original_query_on_the_same_read() {
+        let mut finder = NpcFinder::default();
+        let player = Some(Cell::new(0, 0));
+        finder.start("守卫", "map-a", false, false);
+        assert!(finder.observe(&[guard(1, 3)], player));
+        finder.dismiss();
+        // A new matching name must not distract from a still-visible unit.
+        assert!(!finder.observe(&[guard(1, 4), npc("北门守卫", 1, 1)], player));
+        assert_eq!(finder.visible_cell(), Some(Cell::new(4, 2)));
+        // Even a unique lookalike must not outrank a closer partial match.
+        assert!(finder.observe(&[guard(2, 7), npc("北門守衛", 1, 1)], player));
+        assert_eq!(finder.target_name(), Some("守卫"));
+        assert_eq!(finder.found().unwrap().name, "北門守衛");
+        assert_eq!(finder.found().unwrap().matching_count, 2);
+        assert!(!finder.observe(&[npc("北門守衛", 1, 1)], player));
+        assert_eq!(finder.notification_serial(), 2);
+    }
+
+    #[test]
+    fn nearby_loss_releases_old_target_without_replacing_new_query() {
+        let mut finder = NpcFinder::default();
+        let player = Some(Cell::new(0, 0));
+        finder.start("守卫", "map-a", false, false);
+        assert!(finder.observe(&[guard(1, 2)], player));
+        finder.start("商人", "map-a", true, false);
+        assert!(!finder.observe(&[guard(2, 2)], player));
+        assert!(finder.tracked_cell().is_none());
+        assert_eq!(finder.target_name(), Some("商人"));
+        assert!(finder.observe(&[npc("商人", 1, 1)], player));
     }
 
     #[test]

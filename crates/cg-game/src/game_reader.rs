@@ -22,8 +22,16 @@ impl GameReader {
         self.session.read(include_npcs)
     }
 
+    pub fn read_with_items(&self, include_npcs: bool, include_items: bool) -> GameSnapshot {
+        self.session.read_with_items(include_npcs, include_items)
+    }
+
     pub fn read_player_if_active(&self) -> Option<Cell> {
         self.session.read_player_if_active()
+    }
+
+    pub fn read_player_on_map(&self, expected: &str) -> Option<Cell> {
+        self.session.read_player_on_map(expected)
     }
 
     pub fn client(&self) -> ClientKind {

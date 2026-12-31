@@ -1,5 +1,6 @@
 //! Original egui presentation layer.
 
+use crate::exploration::{paint_sight, paint_trail, TrailPanel};
 use crate::icon_cache::GatheringIconCache;
 use crate::map_view::{
     annotation_color, annotation_glyph, annotation_kind_label, gathering_tooltip_text,
@@ -37,7 +38,7 @@ const COMPACT_DRAWER_MIN_WIDTH: f32 = 200.0;
 const COMPACT_DRAWER_MAX_WIDTH: f32 = 256.0;
 const WINDOW_PICKER_CHROME_HEIGHT: f32 = 104.0;
 const COMPACT_MAP_DOCK_HEIGHT: f32 = 33.0;
-const COMPACT_MAP_DOCK_WIDTH: f32 = 380.0;
+const COMPACT_MAP_DOCK_WIDTH: f32 = 480.0;
 const STAIR_GUIDANCE_LABEL: &str = "楼梯指引";
 const STAIR_GUIDANCE_HINT: &str =
     "靠近楼梯、洞口或传送点时显示方向和距离，点击提示条可导航。\n关闭指引后仍显示地图标记。";
@@ -160,7 +161,7 @@ const GUIDE_SECTIONS: [(&str, &str); 8] = [
     ),
     (
         "导航与提示",
-        "• 双击地图目标格；或单击楼梯、出口、传送点、NPC、精确采集坐标、道具坐标和玩家标注即可导航。\n• 按 Ctrl+Q 打开“坐标定位”，支持 123 123、123,123、全角数字，也能直接粘贴“NPC(561,387)”这类攻略片段。按 Esc 取消导航。\n• 蓝色实线表示已探明的路线，空心圆标出部分转弯。找不到完整的已探明通路时，经过未知区域的路线会整条显示为红色虚线。\n• 外框标出整张地图的范围，包括未探索区域。点击地图上方的缩放百分比可恢复 100%，查看角色在全图中的位置。鼠标停在长地图名上可查看全名。放大拖动后重新开启“跟随”，视图会移回角色位置。\n• 路线严格遵守当前真实通行模型；不可寻路目标保持“模糊方向”与红色虚线，不会放宽碰撞强行画成蓝色实线。\n• 点击底部“找NPC”，输入关键词即可查找名称包含该词的 NPC。勾选“完整匹配”可限定全名。换图后继续寻找，首次发现时提醒并导航到最近的匹配目标。目标移动时路线随之更新。\n• “持续寻找”默认关闭，目标离开视野后保留最后位置。勾选后，连续 3 次有效读取都未见原目标时，助手会按原条件重新寻找最近的匹配目标。原目标仍在场时不重复提醒。点击“知道了”只收起提醒，点击“停止寻找”才会结束寻找。\n• BlueCG 的传送点会按静态出口图显示目标地名，例如“◆ 芙蕾雅”“◆ 大聖堂的入口”，右侧列表、悬停提示和方向提示条使用同一名称；未识别目的地的传送点仍显示“传送点”。点击传送点只会在当前地图导航到该出口格。\n• 开启地图底部的“楼梯指引”后，靠近楼梯、洞口、传送石或传送点时会显示方向、剩余格数和高亮圈。点击提示条可导航。关闭指引后仍显示地图标记。",
+        "• 双击地图目标格；或单击楼梯、出口、传送点、NPC、精确采集坐标、道具坐标和玩家标注即可导航。\n• 按 Ctrl+Q 打开“坐标定位”，支持 123 123、123,123、全角数字，也能直接粘贴“NPC(561,387)”这类攻略片段。按 Esc 取消导航。\n• 蓝色实线表示已探明的路线，空心圆标出部分转弯。找不到完整的已探明通路时，经过未知区域的路线会整条显示为红色虚线。\n• 打开“视界”，金色虚线框会随角色移动，标出四向各 17 格的范围。\n• 点击“轨迹”从脚下开始记录，粉紫色线表示走过的路。换图后分别保留，回来可接着走。再点“轨迹”可隐藏、暂停或清空本图。停止读取会清空全部轨迹。\n• 外框标出整张地图的范围，包括未探索区域。点击地图上方的缩放百分比可恢复 100%，查看角色在全图中的位置。鼠标停在长地图名上可查看全名。放大拖动后重新开启“跟随”，视图会移回角色位置。\n• 路线严格遵守当前真实通行模型；不可寻路目标保持“模糊方向”与红色虚线，不会放宽碰撞强行画成蓝色实线。\n• 地图和右侧“道具”列表默认显示附近的宝箱和掉落物，点击标记即可导航。可在设置中关闭“显示地面物品”。\n• 点击底部“找NPC”，输入关键词即可查找名称包含该词的 NPC。勾选“完整匹配”可限定全名。换图后继续寻找，首次发现时提醒并导航到最近的匹配目标。目标移动时路线随之更新。\n• 默认在目标消失时保留远处的最后位置。距离该位置 5 格以内仍看不到目标时，立即清除旧路线并按原条件重找。勾选“持续寻找”后，任何距离都要连续 3 次有效读取未见原目标才会重找。重新找到时保留手动路线。点击“知道了”只收起提醒，点击“停止寻找”才会结束寻找。\n• BlueCG 的传送点会按静态出口图显示目标地名，例如“◆ 芙蕾雅”“◆ 大聖堂的入口”，右侧列表、悬停提示和方向提示条使用同一名称；未识别目的地的传送点仍显示“传送点”。点击传送点只会在当前地图导航到该出口格。\n• 开启地图底部的“楼梯指引”后，靠近楼梯、洞口、传送石或传送点时会显示方向、剩余格数和高亮圈。点击提示条可导航。关闭指引后仍显示地图标记。",
     ),
     (
         "地图库与地图包",
@@ -212,6 +213,7 @@ enum RightKind {
     Stair,
     Teleport,
     Npc,
+    GroundItem,
     Clue,
     Annotation(AnnotationKind),
 }
@@ -315,6 +317,7 @@ pub struct MapperUi {
     blink_epoch: Instant,
     show_right: bool,
     compact_legend_open: bool,
+    trail_panel: TrailPanel,
     hovered_map_marker: Option<String>,
     hover_cell: Option<Cell>,
     guide_section: usize,
@@ -352,6 +355,7 @@ impl Default for MapperUi {
             blink_epoch: Instant::now(),
             show_right: true,
             compact_legend_open: false,
+            trail_panel: TrailPanel::default(),
             hovered_map_marker: None,
             hover_cell: None,
             guide_section: 0,
@@ -763,12 +767,14 @@ impl MapperUi {
 
     fn synchronize_scene(&mut self, view: &ViewModel) {
         let Some(scene) = view.scene.as_ref() else {
+            self.trail_panel.close();
             self.scene_key = None;
             self.texture = None;
             self.last_player = None;
             return;
         };
         if self.scene_key.as_deref() != Some(scene.key.as_str()) {
+            self.trail_panel.close();
             self.scene_key = Some(scene.key.clone());
             self.texture = None;
             self.right_tab = RightTab::All;
@@ -796,6 +802,7 @@ impl MapperUi {
     }
 
     fn open_coordinate_popup(&mut self) {
+        self.trail_panel.close();
         self.npc_finder.close();
         self.coordinate_input.clear();
         self.coordinate_error = None;
@@ -819,6 +826,8 @@ impl MapperUi {
                 // The NPC finder popup consumes Escape before navigation.
             } else if self.modal.is_some() {
                 self.modal = None;
+            } else if self.trail_panel.open {
+                self.trail_panel.close();
             } else if self.compact_legend_open {
                 self.compact_legend_open = false;
             } else if view.selected_cell.is_some() {
@@ -1257,6 +1266,9 @@ impl MapperUi {
                 legend_row(ui, &self.t("楼梯 / 出口"), theme.selection);
                 legend_row(ui, &self.t("传送点"), theme.teleport);
                 legend_row(ui, "NPC", theme.npc);
+                if view.ground_items_visible {
+                    legend_row(ui, &self.t("地面物品"), GROUND_ITEM_COLOR);
+                }
                 legend_row(ui, &self.t("道具坐标"), theme.clue);
                 ui.add_space(12.0);
                 ui.separator();
@@ -1347,6 +1359,7 @@ impl MapperUi {
         let all_count = scene.stairs.len()
             + scene.teleports.len()
             + scene.npcs.len()
+            + scene.ground_items.len()
             + scene.clues.len()
             + annotation_count;
         let filters = [
@@ -1354,7 +1367,11 @@ impl MapperUi {
             (RightTab::Stairs, "楼梯", scene.stairs.len()),
             (RightTab::Teleports, "传送", scene.teleports.len()),
             (RightTab::Npcs, "NPC", scene.npcs.len()),
-            (RightTab::Clues, "道具", scene.clues.len()),
+            (
+                RightTab::Clues,
+                "道具",
+                scene.clues.len() + scene.ground_items.len(),
+            ),
             (RightTab::Annotations, "标注", annotation_count),
         ];
         ui.scope(|ui| {
@@ -1377,6 +1394,7 @@ impl MapperUi {
                         let hint = match tab {
                             RightTab::Stairs => "楼梯 / 出口",
                             RightTab::Teleports => "传送点",
+                            RightTab::Clues if view.ground_items_visible => "地面物品和道具坐标",
                             RightTab::Clues => "道具坐标",
                             RightTab::Annotations => "用户标注",
                             _ => title,
@@ -1477,6 +1495,15 @@ impl MapperUi {
                 note: String::new(),
             });
         }
+        for item in &scene.ground_items {
+            entries.push(RightEntry {
+                kind: RightKind::GroundItem,
+                key: item.key.clone(),
+                label: format!("■ {}", item.name),
+                cell: item.cell,
+                note: String::new(),
+            });
+        }
         for clue in &scene.clues {
             entries.push(RightEntry {
                 kind: RightKind::Clue,
@@ -1511,7 +1538,7 @@ impl MapperUi {
             RightTab::Stairs => entry.kind == RightKind::Stair,
             RightTab::Teleports => entry.kind == RightKind::Teleport,
             RightTab::Npcs => entry.kind == RightKind::Npc,
-            RightTab::Clues => entry.kind == RightKind::Clue,
+            RightTab::Clues => matches!(entry.kind, RightKind::Clue | RightKind::GroundItem),
             RightTab::Annotations => matches!(entry.kind, RightKind::Annotation(_)),
         });
         if selected_tab == RightTab::Annotations {
@@ -1542,6 +1569,7 @@ impl MapperUi {
                     let accent = match entry.kind {
                         RightKind::Stair => theme.selection,
                         RightKind::Teleport => theme.teleport,
+                        RightKind::GroundItem => theme.selection,
                         RightKind::Npc => theme.npc,
                         RightKind::Clue => theme.clue,
                         RightKind::Annotation(kind) => annotation_color(kind),
@@ -1885,15 +1913,25 @@ impl MapperUi {
                     })
                     .inner_margin(egui::Margin::symmetric(6, 4))
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                        let pad = if canvas.width() < 352.0 { 4.0 } else { 7.0 };
+                        let narrow = canvas.width() < 382.0;
+                        let (pad, gap) = if narrow {
+                            (2.0, 1.0)
+                        } else if show_shortcut {
+                            (7.0, 4.0)
+                        } else {
+                            (4.0, 3.0)
+                        };
+                        ui.spacing_mut().item_spacing = vec2(gap, 4.0);
                         ui.spacing_mut().button_padding = vec2(pad, 4.0);
                         ui.horizontal(|ui| {
                             let script = self.script;
+                            let text_size = if narrow { 12.0 } else { 13.0 };
                             let toggle = |label: &str, selected: bool| {
                                 let color = if selected { theme.accent } else { theme.text };
                                 egui::Button::new(
-                                    RichText::new(ui_text(label, script)).color(color),
+                                    RichText::new(ui_text(label, script))
+                                        .size(text_size)
+                                        .color(color),
                                 )
                                 .selected(selected)
                             };
@@ -1903,19 +1941,22 @@ impl MapperUi {
                                 "坐标"
                             };
                             if ui
-                                .button(self.t(coordinate_label))
+                                .button(RichText::new(self.t(coordinate_label)).size(text_size))
                                 .on_hover_text(self.t("按坐标定位并导航（Ctrl+Q）"))
                                 .clicked()
                             {
                                 self.open_coordinate_popup();
                             }
-                            ui.separator();
+                            if !narrow {
+                                ui.separator();
+                            }
                             if ui
                                 .add_enabled(view.npc_supported, toggle("NPC", view.npc_visible))
                                 .on_hover_text(self.t("显示或隐藏附近 NPC"))
                                 .clicked()
                             {
                                 self.npc_finder.close();
+                                self.trail_panel.close();
                                 actions.push(UiAction::SetNpcVisible(!view.npc_visible));
                             }
                             let finder_active = view.npc_finder.target_name().is_some();
@@ -1933,6 +1974,8 @@ impl MapperUi {
                                 })
                                 .clicked()
                             {
+                                self.trail_panel.close();
+                                self.compact_legend_open = false;
                                 if self.npc_finder.open {
                                     self.npc_finder.close();
                                 } else {
@@ -1945,7 +1988,49 @@ impl MapperUi {
                                 .clicked()
                             {
                                 self.npc_finder.close();
+                                self.trail_panel.close();
                                 actions.push(UiAction::SetFollow(!view.follow_player));
+                            }
+                            if ui
+                                .add(toggle("视界", view.sight_visible))
+                                .on_hover_text(self.t("虚线框标出角色东南西北各 17 格的范围"))
+                                .clicked()
+                            {
+                                self.trail_panel.close();
+                                self.npc_finder.close();
+                                actions.push(UiAction::SetSightVisible(!view.sight_visible));
+                            }
+                            let start_trail = !view.trail.recording && view.trail.map_count == 0;
+                            let trail_button = ui
+                                .add_enabled(
+                                    view.scene.is_some() && (!start_trail || view.player.is_some()),
+                                    toggle("轨迹", view.trail.recording || self.trail_panel.open),
+                                )
+                                .on_disabled_hover_text(self.t("读取到角色位置后可用"))
+                                .on_hover_text(self.t(if start_trail {
+                                    "从当前位置开始记录，跨图保留。再次点击管理轨迹"
+                                } else if view.trail.recording {
+                                    "正在记录，点击可暂停、隐藏或清空本图轨迹"
+                                } else {
+                                    "记录已暂停，点击管理轨迹"
+                                }));
+                            if view.trail.recording {
+                                let r = trail_button.rect.shrink(3.0);
+                                ui.painter().line_segment(
+                                    [r.left_bottom(), r.right_bottom()],
+                                    Stroke::new(1.8, theme.trail()),
+                                );
+                            }
+                            if trail_button.clicked() {
+                                self.npc_finder.close();
+                                self.compact_legend_open = false;
+                                if self.trail_panel.open {
+                                    self.trail_panel.close();
+                                } else if start_trail {
+                                    actions.push(UiAction::SetTrailRecording(true));
+                                } else {
+                                    self.trail_panel.open = true;
+                                }
                             }
                             if ui
                                 .add(toggle(STAIR_GUIDANCE_LABEL, view.stair_guidance))
@@ -1953,15 +2038,19 @@ impl MapperUi {
                                 .clicked()
                             {
                                 self.npc_finder.close();
+                                self.trail_panel.close();
                                 actions.push(UiAction::SetStairGuidance(!view.stair_guidance));
                             }
-                            ui.separator();
+                            if !narrow {
+                                ui.separator();
+                            }
                             if ui
                                 .add(toggle("图例", self.compact_legend_open))
                                 .on_hover_text(self.t("查看或隐藏地图图例"))
                                 .clicked()
                             {
                                 self.npc_finder.close();
+                                self.trail_panel.close();
                                 self.compact_legend_open = !self.compact_legend_open;
                             }
                         });
@@ -2022,7 +2111,12 @@ impl MapperUi {
                                 (self.t("传送点"), theme.teleport),
                                 (self.t("NPC"), theme.npc),
                                 (self.t("道具坐标"), theme.clue),
+                                (self.t("视界"), theme.sight()),
+                                (self.t("轨迹"), theme.trail()),
                             ];
+                            if view.ground_items_visible {
+                                entries.push((self.t("地面物品"), GROUND_ITEM_COLOR));
+                            }
                             if view.sharing.enabled {
                                 entries.extend([
                                     (self.t("共享道路"), theme.shared_road()),
@@ -2226,7 +2320,9 @@ impl MapperUi {
                 } else {
                     (Rect::NOTHING, None)
                 };
-                let npc_finder_rect = if self.npc_finder.open {
+                let tool_popup_rect = if self.trail_panel.open {
+                    self.trail_panel.show(&ctx, canvas, dock_rect, view, theme, actions)
+                } else if self.npc_finder.open {
                     show_search_popup(
                         &ctx,
                         canvas,
@@ -2250,6 +2346,7 @@ impl MapperUi {
                 };
                 self.ensure_texture(&ctx, scene);
                 let nearby_guidance = if view.stair_guidance
+                    && !self.trail_panel.open
                     && !view.npc_finder.overlays_map()
                     && !self.npc_finder.open
                 {
@@ -2343,11 +2440,11 @@ impl MapperUi {
                         .hover_pos()
                         .is_some_and(|pointer| rect.contains(pointer))
                 });
-                let pointer_on_npc_finder = response
+                let pointer_on_tool_popup = response
                     .hover_pos()
-                    .is_some_and(|pointer| npc_finder_rect.contains(pointer));
+                    .is_some_and(|pointer| tool_popup_rect.contains(pointer));
                 let pointer_on_map_chrome = pointer_on_guidance
-                    || pointer_on_npc_finder
+                    || pointer_on_tool_popup
                     || response
                         .hover_pos()
                         .is_some_and(|pointer| gathering_area_rect.is_some_and(|rect| rect.contains(pointer)))
@@ -2378,7 +2475,7 @@ impl MapperUi {
                 let (base_cw, base_ch) = fit_isometric_cells(map_size, viewport.size());
                 let mut cw = base_cw * self.zoom;
                 let mut ch = base_ch * self.zoom;
-                if response.hovered() && !pointer_on_guidance && !pointer_on_npc_finder {
+                if response.hovered() && !pointer_on_map_chrome {
                     let wheel_steps = ui.input(|input| {
                         input
                             .events
@@ -2428,7 +2525,7 @@ impl MapperUi {
                         self.center = self.center.lerp(target, 0.36);
                     }
                 }
-                if response.dragged() && !pointer_on_guidance && !pointer_on_npc_finder {
+                if response.dragged() && !pointer_on_map_chrome {
                     self.manual_pan = true;
                     let delta = isometric_inverse(response.drag_delta(), cw, ch);
                     self.center -= delta;
@@ -2442,7 +2539,6 @@ impl MapperUi {
 
                 if let Some(hover) = response.hover_pos().filter(|pointer| {
                     !pointer_on_map_chrome
-                        && !pointer_on_npc_finder
                         && !guidance_rect.is_some_and(|rect| rect.contains(*pointer))
                         && !gathering_area_rect.is_some_and(|rect| rect.contains(*pointer))
                 }) {
@@ -2460,6 +2556,10 @@ impl MapperUi {
                 let to_screen = |cell: Cell| {
                     to_screen_world(cell.east as f32 + 0.5, cell.south as f32 + 0.5)
                 };
+                paint_trail(&painter, &view.trail, to_screen, theme);
+                if let Some(player) = view.player.filter(|_| view.sight_visible) {
+                    paint_sight(&painter, player, map_size, to_screen_world, theme);
+                }
                 let marker_centers = overlapping_marker_centers(
                     &scene.gathering,
                     &view.live_annotations,
@@ -2469,9 +2569,27 @@ impl MapperUi {
                     scene.stairs.len()
                         + scene.teleports.len()
                         + scene.npcs.len()
+                        + scene.ground_items.len()
+                        + scene.clues.len()
                         + scene.gathering.len()
                         + view.live_annotations.len(),
                 );
+                for item in &scene.ground_items {
+                    hover_markers.push(HoveredMapMarker {
+                        key: item.key.clone(),
+                        cell: item.cell,
+                        position: to_screen(item.cell),
+                        radius: 12.0,
+                        priority: 35,
+                        tooltip: Some(format!(
+                            "{} · {} · {} {}, {} {}",
+                            self.t("地面物品"), item.name,
+                            self.t("东"), item.cell.east, self.t("南"), item.cell.south
+                        )),
+                        kind: HoveredMarkerKind::Standard,
+                        navigates_on_click: true,
+                    });
+                }
                 for point in &scene.stairs {
                     let name = stair_label(view, point);
                     hover_markers.push(HoveredMapMarker {
@@ -2673,6 +2791,9 @@ impl MapperUi {
                         annotation,
                         false,
                     );
+                }
+                for item in &scene.ground_items {
+                    paint_ground_item(&painter, to_screen(item.cell), &item.name, theme);
                 }
                 if view.npc_visible {
                     for npc in &scene.npcs {
@@ -3480,6 +3601,19 @@ impl MapperUi {
             .small(),
         );
         ui.add_space(8.0);
+        if view.ground_items_supported {
+            let mut visible = view.ground_items_visible;
+            if ui.checkbox(&mut visible, self.t("显示地面物品")).changed() {
+                actions.push(UiAction::SetGroundItemsVisible(visible));
+            }
+            ui.label(
+                RichText::new(
+                    self.t("在地图和右侧“道具”列表显示附近的宝箱和掉落物，点击即可导航。"),
+                )
+                .small(),
+            );
+            ui.add_space(8.0);
+        }
         if !view.gathering.available_skills.is_empty() {
             let mut gathering_visible = view.gathering_visible;
             if ui
@@ -3702,7 +3836,7 @@ fn kind_rank(kind: RightKind) -> u8 {
         RightKind::Stair => 0,
         RightKind::Npc => 1,
         RightKind::Teleport => 2,
-        RightKind::Clue => 3,
+        RightKind::GroundItem | RightKind::Clue => 3,
         RightKind::Annotation(_) => 4,
     }
 }
@@ -4252,6 +4386,31 @@ pub(crate) fn hover_tooltip_rect(cursor: Pos2, size: Vec2, canvas: Rect) -> Rect
     Rect::from_min_size(min, size)
 }
 
+const GROUND_ITEM_COLOR: Color32 = Color32::from_rgb(255, 191, 54);
+
+fn paint_ground_item(painter: &egui::Painter, center: Pos2, name: &str, theme: &Theme) {
+    let chest = name.ends_with("宝箱") || name.ends_with("寶箱");
+    let size = if chest {
+        vec2(14.0, 11.0)
+    } else {
+        Vec2::splat(9.0)
+    };
+    let frame = Rect::from_center_size(center, size);
+    let edge = Color32::from_rgb(91, 49, 9);
+    painter.rect_filled(frame.expand(1.0), 3.0, theme.surface);
+    painter.rect(
+        frame,
+        2.0,
+        GROUND_ITEM_COLOR,
+        Stroke::new(1.5, edge),
+        egui::StrokeKind::Inside,
+    );
+    if chest {
+        painter.hline(frame.x_range(), center.y - 1.0, Stroke::new(1.3, edge));
+        painter.rect_filled(Rect::from_center_size(center, vec2(3.0, 4.0)), 0.5, edge);
+    }
+}
+
 fn paint_layers(painter: &egui::Painter, center: Pos2, theme: &Theme) {
     let at = |x, y| center + vec2(x, y);
     for y in [5.0, 1.0] {
@@ -4517,6 +4676,9 @@ mod tests {
                 assert!(canvas.contains_rect(popup), "{label}: {popup:?}");
                 frame(mapper, view, click(&output, &ui_text(label, script))).1
             };
+            // Check the default distance rules fit before switching modes.
+            press(&mut mapper, &view, "继续");
+            press(&mut mapper, &view, "返回修改");
             press(&mut mapper, &view, "持续寻找");
             press(&mut mapper, &view, "继续");
             press(&mut mapper, &view, "返回修改");
@@ -4964,6 +5126,7 @@ mod tests {
         ctx.memory_mut(|m| m.set_everything_is_visible(true));
         let mut view = marker_test_view(vec![]);
         view.sharing.enabled = true;
+        view.ground_items_supported = true;
         let mut mapper = MapperUi::default();
         for (width, script, enabled) in [
             (280., ChineseScript::Simplified, false),
@@ -5006,6 +5169,7 @@ mod tests {
                 ),
                 ("检查更新", 18.),
                 ("找到 NPC 时播放提示音", 18.),
+                ("显示地面物品", 18.),
                 ("更新只替换程序", 16.),
             ] {
                 assert!(
@@ -5334,6 +5498,80 @@ mod tests {
     }
 
     #[test]
+    fn exploration_tools_fit_and_manage_the_current_trail_at_minimum_width() {
+        for (script, dark) in [
+            (ChineseScript::Simplified, false),
+            (ChineseScript::Traditional, true),
+        ] {
+            let ctx = egui::Context::default();
+            MapperUi::install_fonts(&ctx);
+            let mut mapper = MapperUi::default();
+            let mut view = marker_test_view(vec![]);
+            view.chinese_script = script;
+            view.dark_mode = dark;
+            let press = |mapper: &mut MapperUi, view: &ViewModel, label: &str| {
+                update_frame(&ctx, mapper, view, vec![]);
+                update_frame(&ctx, mapper, view, vec![]);
+                let (output, _) = update_frame(&ctx, mapper, view, vec![]);
+                let dock = ctx
+                    .memory(|m| m.area_rect(Id::new("compact-map-tools")))
+                    .unwrap();
+                assert!(dock.right() <= 320.0 && dock.left() >= 0.0, "{dock:?}");
+                if mapper.trail_panel.open {
+                    let panel = ctx
+                        .memory(|m| m.area_rect(Id::new("walk-trail-panel")))
+                        .unwrap();
+                    assert!(
+                        panel.left() >= 0.0
+                            && panel.right() <= 320.0
+                            && panel.bottom() < dock.top(),
+                        "{panel:?}, {dock:?}"
+                    );
+                }
+                update_frame(&ctx, mapper, view, click(&output, &ui_text(label, script))).1
+            };
+            assert!(matches!(
+                press(&mut mapper, &view, "视界").as_slice(),
+                [UiAction::SetSightVisible(true)]
+            ));
+            view.sight_visible = true;
+            assert!(matches!(
+                press(&mut mapper, &view, "轨迹").as_slice(),
+                [UiAction::SetTrailRecording(true)]
+            ));
+            view.trail.recording = true;
+            view.trail.steps = 42;
+            view.trail.map_count = 2;
+            press(&mut mapper, &view, "轨迹");
+            assert!(mapper.trail_panel.open);
+            assert!(matches!(
+                press(&mut mapper, &view, "暂停记录").as_slice(),
+                [UiAction::SetTrailRecording(false)]
+            ));
+            view.trail.recording = false;
+            assert!(matches!(
+                press(&mut mapper, &view, "继续记录").as_slice(),
+                [UiAction::SetTrailRecording(true)]
+            ));
+            view.trail.recording = true;
+            assert!(matches!(
+                press(&mut mapper, &view, "显示轨迹").as_slice(),
+                [UiAction::SetTrailVisible(false)]
+            ));
+            assert!(press(&mut mapper, &view, "清空本图").is_empty());
+            assert!(press(&mut mapper, &view, "取消").is_empty());
+            assert!(press(&mut mapper, &view, "清空本图").is_empty());
+            assert!(matches!(
+                press(&mut mapper, &view, "确认清空").as_slice(),
+                [UiAction::ClearCurrentTrail]
+            ));
+            assert!(!mapper.trail_panel.open);
+            press(&mut mapper, &view, "图例");
+            assert!(mapper.compact_legend_open);
+        }
+    }
+
+    #[test]
     fn stair_guidance_toggle_is_visible_and_clickable_at_minimum_width() {
         for script in [ChineseScript::Simplified, ChineseScript::Traditional] {
             let ctx = egui::Context::default();
@@ -5447,6 +5685,7 @@ mod tests {
                 .collect(),
             teleports: vec![teleport_group(&[Cell::new(2, 2)])],
             npcs: vec![],
+            ground_items: vec![],
             clues: vec![],
             gathering: vec![],
         }));
@@ -5776,6 +6015,7 @@ mod tests {
                 stairs: Vec::new(),
                 teleports,
                 npcs: Vec::new(),
+                ground_items: Vec::new(),
                 clues: Vec::new(),
                 gathering: Vec::new(),
             })),
@@ -5826,6 +6066,68 @@ mod tests {
         mapper.zoom = 1.0;
         frame(&mut mapper, &view);
         assert_eq!(mapper.center, pos2(4.0, 4.0));
+    }
+
+    #[test]
+    fn ground_items_appear_in_all_and_items_not_in_npc_results() {
+        let mut view = marker_test_view(vec![]);
+        view.ground_items_visible = true;
+        let scene = Arc::make_mut(view.scene.as_mut().unwrap());
+        scene.ground_items = vec![crate::view_model::NamedPoint {
+            name: "白色宝箱".into(),
+            key: "ground-item:2:3:白色寶箱".into(),
+            cell: Cell::new(2, 3),
+        }];
+        let mut mapper = MapperUi {
+            show_right: true,
+            ..Default::default()
+        };
+        mapper.synchronize_scene(&view);
+        for tab in [RightTab::All, RightTab::Clues] {
+            mapper.right_tab = tab;
+            let text = rendered_text_with_mapper(&view, &mut mapper).join(" ");
+            assert!(text.contains("■ 白色宝箱") && text.contains("(2, 3)"));
+            assert!(text.contains("道具 1") && text.contains("NPC 0"));
+        }
+        mapper.right_filter = "宝箱".into();
+        let text = rendered_text_with_mapper(&view, &mut mapper).join(" ");
+        assert!(text.contains("■ 白色宝箱"));
+        mapper.right_filter.clear();
+        mapper.right_tab = RightTab::Npcs;
+        let text = rendered_text_with_mapper(&view, &mut mapper).join(" ");
+        assert!(!text.contains("白色宝箱"));
+    }
+
+    #[test]
+    fn ground_item_checkbox_is_independent_of_the_npc_toggle() {
+        let ctx = egui::Context::default();
+        let mut view = marker_test_view(vec![]);
+        view.ground_items_supported = true;
+        let mut mapper = MapperUi {
+            script: ChineseScript::Simplified,
+            ..Default::default()
+        };
+        for enabled in [false, true] {
+            view.ground_items_visible = enabled;
+            let mut frame = |events| {
+                let mut actions = Vec::new();
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(520., 4200.))),
+                    events,
+                    ..Default::default()
+                };
+                let output = ctx.run_ui(input, |ui| {
+                    mapper.settings_modal(ui, &view, &mut actions);
+                });
+                (output, actions)
+            };
+            frame(vec![]);
+            let output = frame(vec![]).0;
+            let actions = frame(click(&output, "显示地面物品")).1;
+            assert!(
+                matches!(actions.as_slice(), [UiAction::SetGroundItemsVisible(value)] if *value != enabled)
+            );
+        }
     }
 
     #[test]

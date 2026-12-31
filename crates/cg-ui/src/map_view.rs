@@ -6029,6 +6029,7 @@ mod tests {
             stairs: Vec::new(),
             teleports: Vec::new(),
             npcs: Vec::new(),
+            ground_items: Vec::new(),
             clues: Vec::new(),
             gathering: Vec::new(),
         });

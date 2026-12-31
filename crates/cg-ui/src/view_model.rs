@@ -92,6 +92,7 @@ pub struct MapScene {
     pub stairs: Vec<StairPoint>,
     pub teleports: Vec<TeleportGroup>,
     pub npcs: Vec<NamedPoint>,
+    pub ground_items: Vec<NamedPoint>,
     pub clues: Vec<NamedPoint>,
     pub gathering: Vec<GatheringPointView>,
 }
@@ -552,6 +553,15 @@ pub struct ShareView {
 }
 
 #[derive(Clone, Default)]
+pub struct TrailView {
+    pub recording: bool,
+    pub hidden: bool,
+    pub steps: usize,
+    pub map_count: usize,
+    pub segments: Arc<Vec<[Cell; 2]>>,
+}
+
+#[derive(Clone, Default)]
 pub struct ViewModel {
     pub sharing: ShareView,
     pub version: String,
@@ -563,6 +573,7 @@ pub struct ViewModel {
     pub connection_detail: String,
     pub active_client: ClientKind,
     pub npc_supported: bool,
+    pub ground_items_supported: bool,
     pub support_author_available: bool,
     pub elevation_available: bool,
     pub identity_display: String,
@@ -574,10 +585,13 @@ pub struct ViewModel {
     pub selected_key: Option<String>,
     pub selected_cell: Option<Cell>,
     pub npc_visible: bool,
+    pub ground_items_visible: bool,
     pub npc_finder: NpcFinderView,
     pub chinese_script: ChineseScript,
     pub follow_player: bool,
     pub stair_guidance: bool,
+    pub sight_visible: bool,
+    pub trail: TrailView,
     pub dark_mode: bool,
     pub top_most: bool,
     pub zoom: f32,
@@ -625,6 +639,7 @@ pub enum UiAction {
     RelaunchElevated,
     Stop,
     SetNpcVisible(bool),
+    SetGroundItemsVisible(bool),
     StartNpcFinder {
         name: String,
         exact: bool,
@@ -637,6 +652,10 @@ pub enum UiAction {
     SetChineseScript(ChineseScript),
     SetFollow(bool),
     SetStairGuidance(bool),
+    SetSightVisible(bool),
+    SetTrailRecording(bool),
+    SetTrailVisible(bool),
+    ClearCurrentTrail,
     SetGatheringVisible(bool),
     SetGatheringSkillVisible(GatheringSkill, bool),
     SetDarkMode(bool),

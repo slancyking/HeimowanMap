@@ -13,6 +13,7 @@ mod online;
 mod runtime_log;
 mod system_locale;
 mod tasks;
+mod trail;
 mod update;
 mod wiki_fetch;
 

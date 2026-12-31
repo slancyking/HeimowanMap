@@ -1,6 +1,6 @@
 use cg_adapter_api::{MemorySource, ProcessError};
 use cg_adapter_bluecg::profile_bluecg::BLUECG;
-use cg_adapter_bluecg::reader::{read_active_player, read_snapshot};
+use cg_adapter_bluecg::reader::{read_active_player, read_player_on_map, read_snapshot};
 use cg_core::{Cell, CollisionMode};
 use std::collections::HashMap;
 
@@ -113,6 +113,14 @@ fn reads_identity_map_path_coordinates_and_npcs_from_memory() {
     put(&mut memory.0, BLUECG.map_unit_table_address, table);
 
     let snapshot = read_snapshot(&memory, &BLUECG, true);
+    assert_eq!(
+        read_player_on_map(&memory, &BLUECG, r"map\1\3\2855.dat"),
+        snapshot.player
+    );
+    assert_eq!(
+        read_player_on_map(&memory, &BLUECG, r"map\1\4\2855.dat"),
+        None
+    );
 
     assert_eq!(snapshot.memory_identity.line_name, "露比");
     assert_eq!(snapshot.memory_identity.character_name, "小黑-A");
